@@ -91,7 +91,8 @@ Python 3.11. Dependencies are pinned by version and SHA-256:
 
 ```sh
 python -m venv .venv
-.venv/Scripts/python -m pip install --require-hashes -r requirements.txt   # Windows
+.venv/Scripts/python -m pip install --require-hashes -r requirements.txt       # runtime (Windows)
+.venv/Scripts/python -m pip install --require-hashes -r requirements-dev.txt   # + pytest
 # .venv/bin/python ... on Linux/macOS
 ```
 
@@ -108,9 +109,13 @@ and analysed in memory.
    (`SCAN_DEADLINE_SECONDS` in `.env`, default 600) and prints a receipt:
    SHA-256 of the bytes sent, duration, scanner and signature version and
    date, declared limits, verdict and reasons;
-6. **pdfid** on the PDF: counts `/JS`, `/JavaScript`, `/OpenAction`, `/AA`,
-   `/Launch`, `/EmbeddedFile`. Lane is GREEN only if all are 0 and pdfid ran
-   without error, otherwise AMBER.
+6. **PDF active-content screen** (`ticketgate/pdf_screen.py`), two steps:
+   pdfid counts raw `/JS`, `/JavaScript`, `/OpenAction`, `/AA`, `/Launch`,
+   `/EmbeddedFile` tokens; then pypdf parses every object (all xref entries
+   at their own offsets, all objects in object streams, and orphan objects
+   no xref points to) and reports each name that is a real dictionary key
+   or name value, with its object number, key path and path from the
+   trailer. Lane rules are below.
 
 ```sh
 .venv/Scripts/python -I scripts/verify_input.py \
@@ -135,6 +140,40 @@ The limits in the receipt are those *declared* in `config/clamav/clamd.conf`.
 clamd does not report its effective limits over the socket; its startup log
 does (`docker compose logs clamav | grep Limits`).
 
-pdfid limitation: it tokenises the raw file and does not decompress object
-streams (`/ObjStm`), so keywords inside compressed object streams are not
-counted. Its counts also include names in streams and comments.
+### PDF lane rules
+
+- **AMBER** if pypdf finds any of the names as a real key or name value in
+  a parsed object (catalog, pages, annotations, form fields, anything else).
+- **GREEN** if pdfid's tokens are all explained: the locator, which
+  reproduces pdfid's tokenizer, finds the same count for each name, every
+  token lies inside stream data, and no parsed object has the names. The
+  receipt lists each token with the stream object holding it.
+- **AMBER** on any doubt: pdfid or parser error, a timeout
+  (`PDFID_DEADLINE_SECONDS`, `PDF_PARSE_DEADLINE_SECONDS`), a crashed
+  worker, an encrypted file, an unreadable object, any problem pypdf
+  reports while parsing (even one it worked around), counts that don't
+  match, or a token outside stream data.
+
+pdfid alone over-reports (it counts bytes inside compressed streams and
+images) and under-reports (it cannot see inside compressed object streams).
+The parsed step covers both.
+
+## Tests
+
+```sh
+.venv/Scripts/python -m pytest                     # fast tests
+CLAMD_TESTS=1 .venv/Scripts/python -m pytest       # + EICAR against the running clamd
+RUN_SLOW=1 .venv/Scripts/python -m pytest          # + full screen of the real PDF (pdfid: CPU-heavy)
+```
+
+- `tests/test_pdf_screen.py`: tiny PDFs built byte by byte in
+  `tests/pdfbuild.py` (clean, real /OpenAction, truncated, names only in
+  stream bytes, hex-obfuscated key, key hidden in a compressed object
+  stream, orphan object, annotation /AA, encrypted), timeouts, a crashed
+  worker, and the locator matching pdfid's counts.
+- `tests/test_clamd_failclosed.py`: a fake clamd in a thread acts out
+  unreachable, timeout waiting for a verdict, timeout while sending,
+  stream size limit, MaxFileSize alert, garbage reply, and a signature
+  database that changes mid-scan. All must be NOT_ADMITTED.
+- `tests/test_real_pdf.py`: PDFs attached to every `.eml` in `test_email/`
+  (or `TEST_EML_DIR`), read-only. No document-specific expected values.

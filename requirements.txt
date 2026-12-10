@@ -5,3 +5,8 @@
 # (https://github.com/mlodic/pdfid). No dependencies.
 pdfid==1.1.3 \
     --hash=sha256:9b9b72145a81759c6e9f327eb0e115a30a3fbd140fa5bd5da0d1956ec4c9f65a
+
+# pypdf: pure-Python PDF parser, used for the structural check. No
+# dependencies on Python >= 3.11.
+pypdf==7.3.1 \
+    --hash=sha256:2068a8b29c28e498eb1c1fe531c53ef8f9be323252cb42fb9b3d1d3190ea91c3

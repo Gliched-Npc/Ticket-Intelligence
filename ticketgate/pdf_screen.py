@@ -1,0 +1,567 @@
+"""Two-step active-content screen for PDFs.
+
+Step 1, pdfid: counts raw name tokens (/JS, /AA, ...) anywhere in the file,
+including inside stream bytes, so it over-reports. It cannot see inside
+compressed object streams, so it can also under-report.
+
+Step 2, structural (pypdf): parses every object in the file and reports
+where the names appear as real dictionary keys, or as name values in parsed
+dictionaries and arrays (for example /S /Launch), never in stream data. The
+objects come from:
+  * every in-use cross-reference entry, read at its own offset (this also
+    covers objects that a later revision overrides),
+  * every object inside object streams,
+  * every "N G obj" header in the raw file that no cross-reference entry
+    points to and that is not inside stream data (orphans).
+It also finds every raw token pdfid would count and records which stream
+data range each one lies in, to show why pdfid counted it.
+
+Lane rules:
+  GREEN : pdfid and the structural check both ran cleanly, no parsed hits,
+          and every raw token pdfid counted is accounted for: its count
+          agrees with pdfid's, and it lies inside stream data.
+  AMBER : anything else. That includes a parsed hit, a pdfid or parser
+          error, a timeout, an encrypted file, an unreadable object, any
+          problem pypdf reports while parsing (even one it worked around), or
+          a raw token that is not accounted for.
+
+Each step runs in a separate process with its own deadline. A timeout or
+crash in that process gives AMBER.
+"""
+
+from __future__ import annotations
+
+import bisect
+import io
+import logging
+import multiprocessing
+import multiprocessing.connection
+import re
+import time
+import warnings
+from collections import deque
+
+LANE_GREEN = "GREEN"
+LANE_AMBER = "AMBER"
+
+# Names pdfid counts for the lane (pdfid's own spellings).
+SCREEN_KEYWORDS = ("/JS", "/JavaScript", "/OpenAction", "/AA", "/Launch", "/EmbeddedFile")
+# Names the structural check looks for as keys or name values.
+# /EmbeddedFiles is the name-tree key; /EmbeddedFile is the stream /Type.
+PARSED_NAMES = ("/JS", "/JavaScript", "/OpenAction", "/AA", "/Launch",
+                "/EmbeddedFiles", "/EmbeddedFile")
+INFO_KEYWORDS = ("/Page", "/Encrypt", "/ObjStm", "/AcroForm", "/XFA", "/RichMedia",
+                 "/JBIG2Decode", "obj", "stream")
+
+DEFAULT_PDFID_DEADLINE_SECONDS = 300.0
+DEFAULT_PARSE_DEADLINE_SECONDS = 120.0
+MAX_NODES = 5_000_000          # direct objects visited, guards pathological files
+MAX_REPORTED_MESSAGES = 50     # parser messages kept in the receipt
+MAX_REPORTED_TOKENS = 200      # token evidence entries kept in the receipt
+
+_WS = b"\x00\t\n\x0c\r "
+
+
+# ---------------------------------------------------------------------------
+# Step 1: pdfid
+# ---------------------------------------------------------------------------
+
+def run_pdfid(pdf_bytes: bytes, name: str) -> dict:
+    """Run pdfid in memory and return its keyword counts."""
+    result: dict = {"tool": "pdfid", "tool_version": None, "package_version": None,
+                    "ok": False, "error": None, "is_pdf": None, "header": None,
+                    "counts": {}, "info": {}}
+    try:
+        from importlib.metadata import version as pkg_version
+        import pdfid.pdfid as pdfid_mod
+    except ImportError as exc:
+        result["error"] = f"pdfid not installed: {exc!r}"
+        return result
+    result["tool_version"] = pdfid_mod.__version__
+    result["package_version"] = pkg_version("pdfid")
+
+    try:
+        xml_doc = pdfid_mod.PDFiD(name, filebuffer=pdf_bytes)
+    except Exception as exc:  # third-party code: any crash fails closed
+        result["error"] = f"pdfid crashed: {exc!r}"
+        return result
+
+    root = xml_doc.documentElement
+    if root.getAttribute("ErrorOccured") != "False":
+        result["error"] = root.getAttribute("ErrorMessage") or "pdfid reported an error"
+        return result
+    result["is_pdf"] = root.getAttribute("IsPDF") == "True"
+    result["header"] = root.getAttribute("Header")
+
+    counts: dict[str, dict[str, int]] = {}
+    for node in xml_doc.getElementsByTagName("Keyword"):
+        counts[node.getAttribute("Name")] = {
+            "count": int(node.getAttribute("Count")),
+            "hexcode_count": int(node.getAttribute("HexcodeCount")),
+        }
+    for kw in SCREEN_KEYWORDS:
+        if kw in counts:
+            result["counts"][kw] = counts[kw]
+    for kw in INFO_KEYWORDS:
+        if kw in counts:
+            result["info"][kw] = counts[kw]
+    missing = [kw for kw in SCREEN_KEYWORDS if kw not in result["counts"]]
+    if missing:
+        result["error"] = f"pdfid did not report {missing}"
+        return result
+    result["ok"] = True
+    return result
+
+
+# ---------------------------------------------------------------------------
+# Raw token locator (reproduces pdfid's name tokenizer)
+# ---------------------------------------------------------------------------
+
+def _is_alnum(b: int) -> bool:
+    return 48 <= b <= 57 or 65 <= b <= 90 or 97 <= b <= 122
+
+
+def _is_hex(b: int) -> bool:
+    return 48 <= b <= 57 or 65 <= b <= 70 or 97 <= b <= 102
+
+
+def locate_name_tokens(data: bytes, wanted: tuple[str, ...] = SCREEN_KEYWORDS) -> list[dict]:
+    """Return every raw name token pdfid 0.2.7 would count, with its offset.
+
+    pdfid's rules: after '/', a word is a run of ASCII letters and digits;
+    '#xx' (two hex digits) adds the decoded character and marks the word as
+    hex-obfuscated; any other '#' ends the word but leaves the name state
+    on, so the following run is also a name. Matching is case-sensitive.
+    """
+    wanted_set = set(wanted)
+    found: list[dict] = []
+    n = len(data)
+    for m in re.finditer(rb"/", data):
+        i = m.start() + 1
+        start = m.start()
+        word: list[str] = []
+        hexed = False
+        while True:
+            while i < n:
+                b = data[i]
+                if _is_alnum(b):
+                    word.append(chr(b))
+                    i += 1
+                elif b == 0x23 and i + 2 < n and _is_hex(data[i + 1]) and _is_hex(data[i + 2]):
+                    word.append(chr(int(data[i + 1:i + 3], 16)))
+                    hexed = True
+                    i += 3
+                else:
+                    break
+            if word:
+                name = "/" + "".join(word)
+                if name in wanted_set:
+                    found.append({"offset": start, "name": name, "hex": hexed})
+            # pdfid quirk: an invalid '#' ends the word but keeps the slash state.
+            if i < n and data[i] == 0x23:
+                i += 1
+                start = i - 1
+                word, hexed = [], False
+                continue
+            break
+    return found
+
+
+# ---------------------------------------------------------------------------
+# Step 2: structural check (pypdf)
+# ---------------------------------------------------------------------------
+
+class _ListHandler(logging.Handler):
+    def __init__(self) -> None:
+        super().__init__(level=logging.WARNING)
+        self.messages: list[str] = []
+
+    def emit(self, record: logging.LogRecord) -> None:
+        try:
+            self.messages.append(f"{record.levelname} {record.name}: {record.getMessage()}")
+        except Exception:  # never let logging break the check
+            self.messages.append(f"{record.levelname} {record.name}: <unformattable>")
+
+
+def _skip_ws(data: bytes, off: int) -> int:
+    n = len(data)
+    while off < n:
+        b = data[off]
+        if b in _WS:
+            off += 1
+        elif b == 0x25:  # '%' comment to end of line
+            while off < n and data[off] not in b"\r\n":
+                off += 1
+        else:
+            break
+    return off
+
+
+_HEADER_RE = re.compile(rb"(?:^|(?<=[\x00\t\n\x0c\r ]))(\d{1,10})[\x00\t\n\x0c\r ]+(\d{1,5})[\x00\t\n\x0c\r ]+obj(?![A-Za-z0-9])")
+
+
+def _context_of(obj, logical_path: str | None) -> str:
+    from pypdf.generic import DictionaryObject
+    lp = logical_path or ""
+    if lp == "trailer/Root":
+        return "catalog"
+    if isinstance(obj, DictionaryObject):
+        typ = str(obj.raw_get("/Type")) if "/Type" in obj else ""
+        if typ == "/Annot" or "/Annots[" in lp:
+            return "annotation"
+        if "/FT" in obj or "/AcroForm/Fields" in lp:
+            return "form field"
+        if typ == "/Page":
+            return "page"
+        if typ == "/Catalog":
+            return "catalog"
+        if lp.startswith("trailer/Root"):
+            return "document"
+    return "other" if logical_path else "unreferenced"
+
+
+def structural_check(pdf_bytes: bytes) -> dict:
+    """Parse every object with pypdf and report parsed hits and token evidence."""
+    started = time.monotonic()
+    res: dict = {
+        "tool": "pypdf", "tool_version": None, "ok": False, "error": None,
+        "encrypted": None, "parser_messages": [], "parser_message_count": 0,
+        "objects": {"xref_entries": 0, "object_stream_entries": 0, "orphans": 0,
+                    "parsed": 0, "unreadable": []},
+        "hits": [], "tokens": [], "token_counts": {}, "tokens_outside_streams": 0,
+        "streams_located": 0, "streams_not_located": [], "duration_seconds": None,
+    }
+    try:
+        import pypdf
+        from pypdf import PdfReader
+        from pypdf.generic import (ArrayObject, DictionaryObject, IndirectObject,
+                                   NameObject, StreamObject, read_object)
+    except ImportError as exc:
+        res["error"] = f"pypdf not installed: {exc!r}"
+        return res
+    res["tool_version"] = pypdf.__version__
+
+    handler = _ListHandler()
+    logger = logging.getLogger("pypdf")
+    old_level = logger.level
+    logger.addHandler(handler)
+    logger.setLevel(logging.WARNING)
+    nodes = 0
+    try:
+        with warnings.catch_warnings(record=True) as caught:
+            warnings.simplefilter("always")
+            try:
+                reader = PdfReader(io.BytesIO(pdf_bytes), strict=False)
+                res["encrypted"] = bool(reader.is_encrypted)
+                if res["encrypted"]:
+                    res["error"] = "file is encrypted"
+                    return res
+
+                parsed: list[tuple[str, str, object]] = []   # (object id, source, obj)
+                stream_ranges: list[tuple[int, int, str, str]] = []  # (start, end, objid, filter)
+                unreadable = res["objects"]["unreadable"]
+
+                def parse_at(offset: int):
+                    stream = reader.stream
+                    stream.seek(offset)
+                    num, gen = reader.read_object_header(stream)
+                    return num, gen, read_object(stream, reader)
+
+                def add_stream_range(obj, offset: int, objid: str) -> None:
+                    if not isinstance(obj, StreamObject):
+                        return
+                    raw = obj._data  # encoded bytes as stored in the file
+                    if not raw:
+                        return
+                    pos = pdf_bytes.find(raw, offset, offset + len(raw) + (1 << 20))
+                    if pos < 0:
+                        res["streams_not_located"].append(objid)
+                        return
+                    filt = str(obj.raw_get("/Filter")) if "/Filter" in obj else "none"
+                    stream_ranges.append((pos, pos + len(raw), objid, filt))
+                    res["streams_located"] += 1
+
+                # (a) every in-use xref entry, at its own offset
+                header_offsets: set[int] = set()
+                for gen in list(reader.xref):
+                    for num in list(reader.xref[gen]):
+                        if gen in reader.xref_free_entry and num in reader.xref_free_entry[gen] \
+                                and reader.xref_free_entry[gen][num]:
+                            continue
+                        res["objects"]["xref_entries"] += 1
+                        offset = reader.xref[gen][num]
+                        objid = f"{num} {gen}"
+                        try:
+                            rnum, rgen, obj = parse_at(offset)
+                        except Exception as exc:
+                            unreadable.append({"object": objid, "offset": offset, "error": repr(exc)})
+                            continue
+                        if (rnum, rgen) != (num, gen):
+                            unreadable.append({"object": objid, "offset": offset,
+                                               "error": f"header at offset says {rnum} {rgen}"})
+                            continue
+                        header_offsets.add(_skip_ws(pdf_bytes, offset))
+                        parsed.append((objid, f"xref@{offset}", obj))
+                        add_stream_range(obj, offset, objid)
+
+                # (b) every object inside object streams
+                for num in list(reader.xref_objStm):
+                    res["objects"]["object_stream_entries"] += 1
+                    objid = f"{num} 0"
+                    try:
+                        obj = reader.get_object(IndirectObject(num, 0, reader))
+                    except Exception as exc:
+                        unreadable.append({"object": objid, "offset": None, "error": repr(exc)})
+                        continue
+                    if obj is None:
+                        unreadable.append({"object": objid, "offset": None, "error": "not found"})
+                        continue
+                    stm = reader.xref_objStm[num][0]
+                    parsed.append((objid, f"objstm {stm}", obj))
+
+                # (c) orphan headers: not pointed to by xref, not inside stream data
+                stream_ranges.sort()
+                starts = [r[0] for r in stream_ranges]
+
+                def in_stream(off: int):
+                    k = bisect.bisect_right(starts, off) - 1
+                    if k >= 0 and stream_ranges[k][0] <= off < stream_ranges[k][1]:
+                        return stream_ranges[k]
+                    return None
+
+                for m in _HEADER_RE.finditer(pdf_bytes):
+                    off = m.start(1)
+                    if off in header_offsets or in_stream(off) is not None:
+                        continue
+                    res["objects"]["orphans"] += 1
+                    objid = f"{int(m.group(1))} {int(m.group(2))}"
+                    try:
+                        rnum, rgen, obj = parse_at(off)
+                    except Exception as exc:
+                        unreadable.append({"object": objid, "offset": off, "error": f"orphan: {exc!r}"})
+                        continue
+                    parsed.append((objid, f"orphan@{off}", obj))
+                    before = len(stream_ranges)
+                    add_stream_range(obj, off, objid)
+                    if len(stream_ranges) != before:
+                        stream_ranges.sort()
+                        starts = [r[0] for r in stream_ranges]
+
+                # Logical paths from the trailer (first path to each object)
+                logical: dict[str, str] = {}
+                queue: deque = deque([(reader.trailer, "trailer")])
+                seen_direct = 0
+                while queue:
+                    node, path = queue.popleft()
+                    seen_direct += 1
+                    if seen_direct > MAX_NODES:
+                        raise RuntimeError("too many nodes while resolving paths")
+                    if isinstance(node, DictionaryObject):
+                        items = [(str(k), node.raw_get(k)) for k in node.keys()]
+                        children = [(v, f"{path}/{k[1:]}") for k, v in items]
+                    elif isinstance(node, ArrayObject):
+                        children = [(v, f"{path}[{i}]") for i, v in enumerate(node)]
+                    else:
+                        continue
+                    for child, cpath in children:
+                        if isinstance(child, IndirectObject):
+                            key = f"{child.idnum} {child.generation}"
+                            if key in logical:
+                                continue
+                            logical[key] = cpath
+                            try:
+                                target = reader.get_object(child)
+                            except Exception as exc:
+                                unreadable.append({"object": key, "offset": None,
+                                                   "error": f"reference {cpath}: {exc!r}"})
+                                continue
+                            queue.append((target, cpath))
+                        elif isinstance(child, (DictionaryObject, ArrayObject)):
+                            queue.append((child, cpath))
+
+                # Walk every parsed object (and the trailer) for real keys / name values
+                wanted = set(PARSED_NAMES)
+                targets = [("trailer", "trailer", reader.trailer)] + parsed
+                for objid, source, obj in targets:
+                    res["objects"]["parsed"] += 1
+                    lpath = "trailer" if objid == "trailer" else (logical[objid] if objid in logical else None)
+                    stack = [(obj, "")]
+                    while stack:
+                        node, kpath = stack.pop()
+                        nodes += 1
+                        if nodes > MAX_NODES:
+                            raise RuntimeError("too many nodes while walking objects")
+                        if isinstance(node, DictionaryObject):
+                            for k in list(node.keys()):
+                                ks = str(k)
+                                v = node.raw_get(k)
+                                here = f"{kpath}{ks}"
+                                if ks in wanted:
+                                    res["hits"].append(_hit(ks, "key", objid, source, here, lpath, obj))
+                                if isinstance(v, NameObject) and str(v) in wanted:
+                                    res["hits"].append(_hit(str(v), "name value", objid, source, here, lpath, obj))
+                                if isinstance(v, (DictionaryObject, ArrayObject)):
+                                    stack.append((v, here))
+                        elif isinstance(node, ArrayObject):
+                            for i, v in enumerate(node):
+                                here = f"{kpath}[{i}]"
+                                if isinstance(v, NameObject) and str(v) in wanted:
+                                    res["hits"].append(_hit(str(v), "name value", objid, source, here, lpath, obj))
+                                if isinstance(v, (DictionaryObject, ArrayObject)):
+                                    stack.append((v, here))
+
+                # Raw tokens (what pdfid counts) and where each one lies
+                tokens = locate_name_tokens(pdf_bytes, SCREEN_KEYWORDS)
+                for kw in SCREEN_KEYWORDS:
+                    res["token_counts"][kw] = sum(1 for t in tokens if t["name"] == kw)
+                for t in tokens:
+                    r = in_stream(t["offset"])
+                    t["inside_stream_of"] = r[2] if r else None
+                    t["stream_filter"] = r[3] if r else None
+                    t["stream_range"] = [r[0], r[1]] if r else None
+                    if r is None:
+                        res["tokens_outside_streams"] += 1
+                res["tokens"] = tokens[:MAX_REPORTED_TOKENS]
+                res["tokens_truncated"] = len(tokens) > MAX_REPORTED_TOKENS
+                res["ok"] = True
+            except Exception as exc:
+                res["error"] = f"parser error: {exc!r}"
+            for w in caught:
+                handler.messages.append(f"WARNING {w.category.__name__}: {w.message}")
+    finally:
+        logger.removeHandler(handler)
+        logger.setLevel(old_level)
+        res["parser_message_count"] = len(handler.messages)
+        res["parser_messages"] = handler.messages[:MAX_REPORTED_MESSAGES]
+        res["duration_seconds"] = round(time.monotonic() - started, 3)
+    return res
+
+
+def _hit(name: str, role: str, objid: str, source: str, key_path: str,
+         logical_path: str | None, obj) -> dict:
+    return {"name": name, "role": role, "object": objid, "source": source,
+            "key_path": key_path, "logical_path": logical_path,
+            "context": _context_of(obj, logical_path)}
+
+
+# ---------------------------------------------------------------------------
+# Isolation: run a step in a separate process with a deadline
+# ---------------------------------------------------------------------------
+
+def _child(conn, fn, args) -> None:
+    try:
+        conn.send(("ok", fn(*args)))
+    except BaseException as exc:  # report anything, including MemoryError
+        try:
+            conn.send(("error", repr(exc)))
+        except Exception:
+            pass
+    finally:
+        conn.close()
+
+
+def run_isolated(fn, args: tuple, timeout_s: float) -> tuple[str, object]:
+    """Run fn(*args) in a fresh process. Returns (status, payload).
+
+    status: "ok", "error", "timeout" or "crashed".
+    """
+    ctx = multiprocessing.get_context("spawn")
+    parent, child = ctx.Pipe(duplex=False)
+    proc = ctx.Process(target=_child, args=(child, fn, args), daemon=True)
+    proc.start()
+    child.close()
+    try:
+        # Wait for a result OR for the worker to die, whichever comes first,
+        # so a crashed worker is reported at once instead of at the deadline.
+        ready = multiprocessing.connection.wait([parent, proc.sentinel], timeout_s)
+        if not ready:
+            return "timeout", f"no result within {timeout_s:g}s"
+        if parent in ready or parent.poll(0.5):
+            try:
+                status, payload = parent.recv()
+            except (EOFError, OSError):
+                proc.join(5)
+                return "crashed", f"worker exited without a result (exit code {proc.exitcode})"
+            proc.join(5)
+            return status, payload
+        proc.join(5)
+        return "crashed", f"worker exited without a result (exit code {proc.exitcode})"
+    finally:
+        if proc.is_alive():
+            proc.kill()
+            proc.join(5)
+        parent.close()
+
+
+# ---------------------------------------------------------------------------
+# Lane decision
+# ---------------------------------------------------------------------------
+
+def decide_lane(pdfid_res: dict, struct_res: dict) -> tuple[str, list[str]]:
+    reasons: list[str] = []
+
+    if not pdfid_res["ok"]:
+        reasons.append(f"pdfid failed: {pdfid_res['error']}")
+    if not struct_res["ok"]:
+        reasons.append(f"structural check failed: {struct_res['error']}")
+    if struct_res["encrypted"]:
+        reasons.append("file is encrypted")
+    if struct_res["parser_message_count"]:
+        first = struct_res["parser_messages"][0] if struct_res["parser_messages"] else ""
+        reasons.append(f"parser reported {struct_res['parser_message_count']} problem(s), "
+                       f"first: {first}")
+    unreadable = struct_res["objects"]["unreadable"]
+    if unreadable:
+        reasons.append(f"{len(unreadable)} unreadable object(s), first: {unreadable[0]}")
+    for h in struct_res["hits"]:
+        reasons.append(f"parsed {h['role']} {h['name']} in object {h['object']} at "
+                       f"{h['key_path']} ({h['context']}, {h['logical_path'] or h['source']})")
+
+    if pdfid_res["ok"] and struct_res["ok"]:
+        for kw in SCREEN_KEYWORDS:
+            pc = pdfid_res["counts"][kw]["count"]
+            lc = struct_res["token_counts"][kw] if kw in struct_res["token_counts"] else None
+            if pc != lc:
+                reasons.append(f"cannot reconcile {kw}: pdfid counted {pc}, locator found {lc}")
+        if struct_res["tokens_outside_streams"]:
+            reasons.append(f"{struct_res['tokens_outside_streams']} raw token(s) outside "
+                           "any stream data are not explained")
+
+    return (LANE_GREEN if not reasons else LANE_AMBER), reasons
+
+
+def _failed_step(tool: str, status: str, payload) -> dict:
+    return {"tool": tool, "ok": False, "error": f"{status}: {payload}",
+            "encrypted": None, "parser_messages": [], "parser_message_count": 0,
+            "objects": {"unreadable": []}, "hits": [], "tokens": [], "token_counts": {},
+            "tokens_outside_streams": 0, "counts": {}}
+
+
+def screen_pdf(pdf_bytes: bytes, name: str = "attachment.pdf",
+               pdfid_deadline_s: float = DEFAULT_PDFID_DEADLINE_SECONDS,
+               parse_deadline_s: float = DEFAULT_PARSE_DEADLINE_SECONDS) -> dict:
+    """Run both steps, each in its own process with a deadline, and decide the lane."""
+    status, payload = run_isolated(run_pdfid, (pdf_bytes, name), pdfid_deadline_s)
+    pdfid_res = payload if status == "ok" else _failed_step("pdfid", status, payload)
+
+    status, payload = run_isolated(structural_check, (pdf_bytes,), parse_deadline_s)
+    struct_res = payload if status == "ok" else _failed_step("pypdf", status, payload)
+
+    lane, reasons = decide_lane(pdfid_res, struct_res)
+    evidence = None
+    if lane == LANE_GREEN and any(pdfid_res["counts"][kw]["count"] for kw in SCREEN_KEYWORDS):
+        evidence = {
+            "summary": "every raw token pdfid counted lies inside stream data; no parsed "
+                       "object has these names as keys or name values",
+            "objects_parsed": struct_res["objects"]["parsed"],
+            "tokens": [{k: t[k] for k in ("name", "offset", "hex", "inside_stream_of",
+                                          "stream_filter")} for t in struct_res["tokens"]],
+        }
+    return {
+        "lane": lane,
+        "reasons": reasons,
+        "green_evidence": evidence,
+        "deadlines_seconds": {"pdfid": pdfid_deadline_s, "parse": parse_deadline_s},
+        "pdfid": pdfid_res,
+        "structure": struct_res,
+    }

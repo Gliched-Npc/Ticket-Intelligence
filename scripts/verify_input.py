@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Verify a test email and its PDF attachment against clamd and pdfid.
+"""Verify a test email and its PDF attachment against clamd, pdfid and pypdf.
 
 Steps:
   1. SHA-256 (and size) of the .eml must match the expected value.
@@ -9,9 +9,9 @@ Steps:
   4. Stream the extracted PDF to clamd: verdict, scanner version, limit alerts.
   5. Door scan: stream the whole .eml to clamd under one overall deadline
      and print a receipt (duration, scanner version, signature date, limits).
-  6. Run pdfid on the extracted PDF (in memory) and assign a lane:
-     GREEN only if /JS, /JavaScript, /OpenAction, /AA, /Launch and
-     /EmbeddedFile are all zero and pdfid ran without error; else AMBER.
+  6. Two-step active-content screen of the PDF (ticketgate.pdf_screen):
+     pdfid raw tokens, then a pypdf parse of every object. GREEN or AMBER,
+     with object paths for parsed hits and evidence for a GREEN result.
 
 The .eml is opened read-only and nothing is written to disk.
 
@@ -19,465 +19,47 @@ Fail closed: a scanner that is unreachable, times out, misses the deadline,
 reports an error or a limit alert, or answers something unrecognised gives
 NOT_ADMITTED, never CLEAN.
 
-Configuration: SCAN_DEADLINE_SECONDS (default 600) is read from the process
-environment first, then from the .env file (--env-file).
+Configuration (process environment first, then .env, then default):
+  SCAN_DEADLINE_SECONDS       door scan deadline         (default 600)
+  PDFID_DEADLINE_SECONDS      pdfid step deadline        (default 300)
+  PDF_PARSE_DEADLINE_SECONDS  pypdf structural deadline  (default 120)
 
-Needs pdfid (see requirements.txt) for step 6; everything else is standard
-library. Exit code 0 only if every check passes.
+Exit code 0 only if every check passes. An AMBER lane is a routing outcome,
+not a failed check.
 """
 
 from __future__ import annotations
 
 import argparse
-import datetime as dt
 import email
 import email.policy
 import hashlib
 import json
 import os
-import re
-import socket
-import struct
 import sys
-import time
-from dataclasses import dataclass
-from typing import Iterable, Iterator
 
-CHUNK = 1024 * 1024  # bytes per INSTREAM chunk / hash read
-DEFAULT_SCAN_DEADLINE_SECONDS = 600.0
 PROJECT_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+if PROJECT_ROOT not in sys.path:
+    sys.path.insert(0, PROJECT_ROOT)  # our own package; works under python -I
 
-# ---------------------------------------------------------------------------
-# Configuration (.env)
-# ---------------------------------------------------------------------------
-
-
-def load_dotenv(path: str) -> dict[str, str]:
-    """Minimal KEY=VALUE parser. Missing file -> empty dict."""
-    values: dict[str, str] = {}
-    if not os.path.isfile(path):
-        return values
-    with open(path, "r", encoding="utf-8") as fh:
-        for line in fh:
-            line = line.strip()
-            if not line or line.startswith("#") or "=" not in line:
-                continue
-            key, _, val = line.partition("=")
-            key = key.strip()
-            if key.startswith("export "):
-                key = key[len("export "):].strip()
-            val = val.strip()
-            if len(val) >= 2 and val[0] == val[-1] and val[0] in "\"'":
-                val = val[1:-1]
-            values[key] = val
-    return values
-
-
-def resolve_setting(name: str, dotenv: dict[str, str], default: str) -> tuple[str, str]:
-    """Return (value, source). Process env wins over .env, .env over default."""
-    if name in os.environ:
-        return os.environ[name], "environment"
-    if name in dotenv:
-        return dotenv[name], ".env"
-    return default, "default"
-
-
-def parse_deadline(raw: str) -> float:
-    value = float(raw)
-    if not (value > 0) or value != value or value == float("inf"):
-        raise ValueError(f"SCAN_DEADLINE_SECONDS must be a positive finite number, got {raw!r}")
-    return value
-
-
-# ---------------------------------------------------------------------------
-# Declared clamd limits (from the clamd.conf we mount into the container)
-# ---------------------------------------------------------------------------
-
-LIMIT_KEYS = (
-    "StreamMaxLength", "MaxFileSize", "MaxScanSize", "PCREMaxFileSize",
-    "MaxScanTime", "AlertExceedsMax",
+from ticketgate.clamd import (  # noqa: E402
+    CHUNK,
+    VERDICT_INFECTED,
+    ScanResult,
+    build_eicar,
+    clamd_scan_bytes,
+    clamd_version,
 )
-_SIZE_RE = re.compile(r"^(\d+)([KkMm]?)$")
+from ticketgate.config import load_dotenv, parse_deadline, resolve_setting  # noqa: E402
+from ticketgate.door import door_scan, read_declared_limits  # noqa: E402
+from ticketgate.pdf_screen import (  # noqa: E402
+    DEFAULT_PARSE_DEADLINE_SECONDS,
+    DEFAULT_PDFID_DEADLINE_SECONDS,
+    SCREEN_KEYWORDS,
+    screen_pdf,
+)
 
-
-def _size_to_bytes(text: str) -> int | None:
-    m = _SIZE_RE.match(text)
-    if not m:
-        return None
-    mult = {"": 1, "k": 1024, "m": 1024 * 1024}[m.group(2).lower()]
-    return int(m.group(1)) * mult
-
-
-def read_declared_limits(conf_path: str) -> dict:
-    """Parse limit settings from clamd.conf.
-
-    These are the values we *declare*. clamd does not report its effective
-    limits over the socket, so this is not proof of what clamd loaded; the
-    clamd startup log is (see README).
-    """
-    out: dict = {"source": conf_path, "readable": False, "values": {}}
-    try:
-        with open(conf_path, "r", encoding="utf-8") as fh:
-            lines = fh.readlines()
-    except OSError as exc:
-        out["error"] = repr(exc)
-        return out
-    out["readable"] = True
-    for line in lines:
-        line = line.strip()
-        if not line or line.startswith("#"):
-            continue
-        parts = line.split(None, 1)
-        if len(parts) != 2 or parts[0] not in LIMIT_KEYS:
-            continue
-        key, val = parts[0], parts[1].strip()
-        entry: dict = {"raw": val}
-        if key in ("StreamMaxLength", "MaxFileSize", "MaxScanSize", "PCREMaxFileSize"):
-            entry["bytes"] = _size_to_bytes(val)
-        elif key == "MaxScanTime":
-            entry["milliseconds"] = int(val) if val.isdigit() else None
-        out["values"][key] = entry
-    return out
-
-
-# ---------------------------------------------------------------------------
-# clamd client (INSTREAM over TCP, null-terminated "z" commands)
-# ---------------------------------------------------------------------------
-
-VERDICT_CLEAN = "CLEAN"
-VERDICT_INFECTED = "INFECTED"
-VERDICT_NOT_ADMITTED = "NOT_ADMITTED"  # scanner error / limit / deadline / unknown
-
-LIMIT_ALERT_PREFIX = "Heuristics.Limits.Exceeded"
-
-
-@dataclass
-class ScanResult:
-    verdict: str          # one of the VERDICT_* constants
-    admitted: bool        # True only for a clean, complete scan
-    raw: str              # raw clamd reply (or error description)
-    signature: str = ""   # detection name, if any
-    limit_alert: bool = False
-    bytes_sent: int = 0
-    duration_s: float = 0.0
-    deadline_hit: bool = False
-
-
-class DeadlineExceeded(Exception):
-    pass
-
-
-class _Deadline:
-    def __init__(self, seconds: float) -> None:
-        self.seconds = seconds
-        self.start = time.monotonic()
-
-    def elapsed(self) -> float:
-        return time.monotonic() - self.start
-
-    def remaining(self) -> float:
-        left = self.seconds - self.elapsed()
-        if left <= 0:
-            raise DeadlineExceeded(f"overall deadline of {self.seconds:g}s exceeded")
-        return left
-
-
-def _recv_reply(sock: socket.socket, deadline: _Deadline | None = None) -> str:
-    buf = bytearray()
-    while True:
-        if deadline is not None:
-            sock.settimeout(deadline.remaining())
-        part = sock.recv(4096)
-        if not part:
-            break
-        buf.extend(part)
-        if buf.endswith(b"\0"):
-            break
-    return buf.rstrip(b"\0").decode("utf-8", errors="replace").strip()
-
-
-def clamd_version(host: str, port: int, timeout: float) -> str:
-    with socket.create_connection((host, port), timeout=timeout) as sock:
-        sock.sendall(b"zVERSION\0")
-        return _recv_reply(sock)
-
-
-def parse_clamd_version(raw: str) -> dict:
-    """'ClamAV 1.4.7/28207/Thu Dec 10 06:26:00 2026' -> parts."""
-    out = {"raw": raw, "engine": None, "engine_version": None,
-           "signature_db_version": None, "signature_date": None}
-    pieces = raw.split("/", 2)
-    if pieces and pieces[0].startswith("ClamAV "):
-        out["engine"] = "ClamAV"
-        out["engine_version"] = pieces[0][len("ClamAV "):].strip()
-    if len(pieces) == 3:
-        out["signature_db_version"] = pieces[1].strip()
-        out["signature_date"] = pieces[2].strip()
-    return out
-
-
-def clamd_scan_chunks(chunks: Iterable[bytes], host: str, port: int,
-                      deadline_s: float) -> ScanResult:
-    """Stream chunks to clamd with INSTREAM under one overall deadline.
-
-    Every socket operation (connect, each send, each receive) gets only the
-    time left before the deadline. Any failure gives NOT_ADMITTED.
-    """
-    dl = _Deadline(deadline_s)
-    sent = 0
-
-    def fail(msg: str, reason: str = "", deadline_hit: bool = False) -> ScanResult:
-        res = interpret_reply(reason) if reason else ScanResult(VERDICT_NOT_ADMITTED, False, "")
-        res.verdict, res.admitted = VERDICT_NOT_ADMITTED, False
-        res.raw = msg + (f"; clamd said: {reason}" if reason else "")
-        res.bytes_sent, res.duration_s, res.deadline_hit = sent, dl.elapsed(), deadline_hit
-        return res
-
-    try:
-        sock = socket.create_connection((host, port), timeout=dl.remaining())
-    except DeadlineExceeded as exc:
-        return fail(f"scanner error: {exc}", deadline_hit=True)
-    except OSError as exc:  # refused, unreachable, connect timeout
-        hit = isinstance(exc, TimeoutError) and dl.elapsed() >= dl.seconds - 0.05
-        return fail(f"scanner error: {exc!r}", deadline_hit=hit)
-
-    with sock:
-        try:
-            sock.settimeout(dl.remaining())
-            sock.sendall(b"zINSTREAM\0")
-            for chunk in chunks:
-                for off in range(0, len(chunk), CHUNK):
-                    piece = chunk[off:off + CHUNK]
-                    sock.settimeout(dl.remaining())
-                    sock.sendall(struct.pack(">I", len(piece)))
-                    sock.sendall(piece)
-                    sent += len(piece)
-            sock.settimeout(dl.remaining())
-            sock.sendall(struct.pack(">I", 0))
-            reply = _recv_reply(sock, dl)
-        except DeadlineExceeded as exc:
-            return fail(f"scanner error: {exc}", deadline_hit=True)
-        except OSError as send_exc:  # includes socket.timeout
-            # Socket timeouts are set to the time remaining, so a timeout at
-            # or past the deadline is the deadline, not a scanner fault.
-            if isinstance(send_exc, TimeoutError) and dl.elapsed() >= dl.seconds - 0.05:
-                return fail(f"scanner error: overall deadline of {dl.seconds:g}s exceeded "
-                            f"({send_exc!r})", deadline_hit=True)
-            # clamd may have rejected the stream (e.g. StreamMaxLength) and
-            # closed early; try briefly to read its reason. Either way: not admitted.
-            reason = ""
-            try:
-                sock.settimeout(min(2.0, max(0.1, dl.seconds - dl.elapsed())))
-                reason = _recv_reply(sock)
-            except OSError:
-                pass
-            return fail(f"scanner error: {send_exc!r}", reason)
-
-    res = interpret_reply(reply)
-    res.bytes_sent, res.duration_s = sent, dl.elapsed()
-    return res
-
-
-def clamd_scan_bytes(data: bytes, host: str, port: int, timeout: float) -> ScanResult:
-    return clamd_scan_chunks([memoryview(data)], host, port, timeout)
-
-
-def interpret_reply(reply: str) -> ScanResult:
-    """Map a clamd INSTREAM reply to a verdict. Unknown replies fail closed."""
-    if reply == "stream: OK":
-        return ScanResult(VERDICT_CLEAN, True, reply)
-    if reply.startswith("stream: ") and reply.endswith(" FOUND"):
-        sig = reply[len("stream: "):-len(" FOUND")].strip()
-        is_limit = sig.startswith(LIMIT_ALERT_PREFIX)
-        verdict = VERDICT_NOT_ADMITTED if is_limit else VERDICT_INFECTED
-        return ScanResult(verdict, False, reply, signature=sig, limit_alert=is_limit)
-    # "INSTREAM size limit exceeded. ERROR", empty reply, anything else.
-    return ScanResult(VERDICT_NOT_ADMITTED, False, reply or "empty reply from scanner",
-                      limit_alert="limit" in reply.lower())
-
-
-# ---------------------------------------------------------------------------
-# Door scan: whole .eml, with receipt
-# ---------------------------------------------------------------------------
-
-
-def _utc_now() -> str:
-    return dt.datetime.now(dt.timezone.utc).isoformat(timespec="milliseconds")
-
-
-def door_scan(path: str, host: str, port: int, deadline_s: float,
-              deadline_source: str, declared_limits: dict) -> dict:
-    """Stream the file at `path` to clamd and return a receipt dict.
-
-    The SHA-256 in the receipt is computed over exactly the bytes sent.
-    """
-    receipt: dict = {
-        "kind": "door_scan",
-        "object": {"path": path, "size_bytes": None, "sha256": None},
-        "scanner": None,
-        "limits": {
-            "deadline_seconds": deadline_s,
-            "deadline_source": deadline_source,
-            "clamd_declared": declared_limits,
-        },
-        "started_at_utc": _utc_now(),
-        "finished_at_utc": None,
-        "duration_seconds": None,
-        "bytes_sent": 0,
-        "clamd_reply": None,
-        "signature": None,
-        "limit_alert": False,
-        "deadline_hit": False,
-        "verdict": VERDICT_NOT_ADMITTED,
-        "admitted": False,
-        "reasons": [],
-    }
-    reasons = receipt["reasons"]
-
-    try:
-        size = os.path.getsize(path)
-        receipt["object"]["size_bytes"] = size
-    except OSError as exc:
-        reasons.append(f"cannot stat input: {exc!r}")
-        receipt["finished_at_utc"] = _utc_now()
-        return receipt
-
-    # Scanner identity first: without it the receipt cannot say what scanned.
-    try:
-        receipt["scanner"] = parse_clamd_version(clamd_version(host, port, min(30.0, deadline_s)))
-    except OSError as exc:
-        reasons.append(f"scanner version unavailable: {exc!r}")
-        receipt["finished_at_utc"] = _utc_now()
-        return receipt
-
-    # Refuse up front if the file is larger than the declared stream limit.
-    values = declared_limits["values"] if "values" in declared_limits else {}
-    if "StreamMaxLength" in values and values["StreamMaxLength"]["bytes"] is not None:
-        if size > values["StreamMaxLength"]["bytes"]:
-            receipt["limit_alert"] = True
-            reasons.append(f"size {size} exceeds declared StreamMaxLength "
-                           f"{values['StreamMaxLength']['bytes']}; not sent")
-            receipt["finished_at_utc"] = _utc_now()
-            return receipt
-
-    hasher = hashlib.sha256()
-
-    def chunks() -> Iterator[bytes]:
-        with open(path, "rb") as fh:  # read-only
-            while True:
-                block = fh.read(CHUNK)
-                if not block:
-                    return
-                hasher.update(block)
-                yield block
-
-    res = clamd_scan_chunks(chunks(), host, port, deadline_s)
-
-    receipt["finished_at_utc"] = _utc_now()
-    receipt["duration_seconds"] = round(res.duration_s, 3)
-    receipt["bytes_sent"] = res.bytes_sent
-    receipt["clamd_reply"] = res.raw
-    receipt["signature"] = res.signature or None
-    receipt["limit_alert"] = res.limit_alert
-    receipt["deadline_hit"] = res.deadline_hit
-    if res.bytes_sent == size:
-        receipt["object"]["sha256"] = hasher.hexdigest()
-    else:
-        reasons.append(f"only {res.bytes_sent} of {size} bytes sent")
-
-    # Signature DB must not change between identity check and verdict.
-    try:
-        after = parse_clamd_version(clamd_version(host, port, 30.0))
-        if after["raw"] != receipt["scanner"]["raw"]:
-            reasons.append(f"scanner version changed during scan: now {after['raw']}")
-    except OSError as exc:
-        reasons.append(f"scanner version re-check failed: {exc!r}")
-
-    if res.verdict == VERDICT_INFECTED:
-        reasons.append(f"malware detected: {res.signature}")
-    elif res.limit_alert:
-        reasons.append(f"limit alert: {res.signature or res.raw}")
-    elif res.deadline_hit:
-        reasons.append("deadline exceeded")
-    elif not res.admitted:
-        reasons.append(f"scanner did not return a clean verdict: {res.raw}")
-
-    if res.admitted and not reasons:
-        receipt["verdict"] = VERDICT_CLEAN
-        receipt["admitted"] = True
-    else:
-        receipt["verdict"] = VERDICT_INFECTED if res.verdict == VERDICT_INFECTED else VERDICT_NOT_ADMITTED
-        receipt["admitted"] = False
-    return receipt
-
-
-# ---------------------------------------------------------------------------
-# pdfid lane
-# ---------------------------------------------------------------------------
-
-LANE_GREEN = "GREEN"
-LANE_AMBER = "AMBER"
-LANE_KEYWORDS = ("/JS", "/JavaScript", "/OpenAction", "/AA", "/Launch", "/EmbeddedFile")
-INFO_KEYWORDS = ("/Page", "/Encrypt", "/ObjStm", "/AcroForm", "/XFA", "/RichMedia",
-                 "/JBIG2Decode", "obj", "stream")
-
-
-def pdfid_lane(pdf_bytes: bytes, name: str) -> dict:
-    """Run pdfid in memory. GREEN only if it ran cleanly and all lane keywords are 0."""
-    result: dict = {"tool": "pdfid", "tool_version": None, "package_version": None,
-                    "ok": False, "error": None, "is_pdf": None, "header": None,
-                    "lane_keywords": {}, "info_keywords": {}, "lane": LANE_AMBER,
-                    "reasons": []}
-    try:
-        from importlib.metadata import version as pkg_version
-        import pdfid.pdfid as pdfid_mod
-    except ImportError as exc:
-        result["error"] = f"pdfid not installed: {exc!r}"
-        result["reasons"].append("pdfid unavailable; lane cannot be GREEN")
-        return result
-    result["tool_version"] = pdfid_mod.__version__
-    result["package_version"] = pkg_version("pdfid")
-
-    try:
-        xml_doc = pdfid_mod.PDFiD(name, filebuffer=pdf_bytes)
-    except Exception as exc:  # pdfid is third-party; any crash fails closed
-        result["error"] = repr(exc)
-        result["reasons"].append("pdfid crashed; lane cannot be GREEN")
-        return result
-
-    root = xml_doc.documentElement
-    if root.getAttribute("ErrorOccured") != "False":
-        result["error"] = root.getAttribute("ErrorMessage") or "pdfid reported an error"
-        result["reasons"].append("pdfid reported an error; lane cannot be GREEN")
-        return result
-    result["is_pdf"] = root.getAttribute("IsPDF") == "True"
-    result["header"] = root.getAttribute("Header")
-
-    counts: dict[str, dict[str, int]] = {}
-    for node in xml_doc.getElementsByTagName("Keyword"):
-        counts[node.getAttribute("Name")] = {
-            "count": int(node.getAttribute("Count")),
-            "hexcode_count": int(node.getAttribute("HexcodeCount")),
-        }
-
-    for kw in LANE_KEYWORDS:
-        if kw not in counts:
-            result["reasons"].append(f"pdfid did not report {kw}; lane cannot be GREEN")
-            result["lane_keywords"][kw] = None
-            continue
-        result["lane_keywords"][kw] = counts[kw]
-        if counts[kw]["count"] != 0:
-            result["reasons"].append(f"{kw} count {counts[kw]['count']}")
-    for kw in INFO_KEYWORDS:
-        if kw in counts:
-            result["info_keywords"][kw] = counts[kw]
-
-    if not result["is_pdf"]:
-        result["reasons"].append("pdfid did not recognise a PDF header")
-
-    result["ok"] = True
-    result["lane"] = LANE_GREEN if not result["reasons"] else LANE_AMBER
-    return result
+DEFAULT_SCAN_DEADLINE_SECONDS = 600.0
 
 
 # ---------------------------------------------------------------------------
@@ -513,19 +95,6 @@ def extract_pdfs(path: str) -> list[tuple[str, bytes]]:
                 continue
             found.append((filename, payload))
     return found
-
-
-def build_eicar() -> bytes:
-    # Assembled at runtime so the full signature never appears in this source
-    # file (or anywhere on disk) and host antivirus leaves the script alone.
-    parts = [
-        "X5O!P%@AP[4\\PZX54(P^)7CC)7}$",
-        "EICAR-STANDARD-",
-        "ANTIVIRUS-TEST-",
-        "FILE!$H+H*",
-    ]
-    return "".join(parts).encode("ascii")
-
 
 class Report:
     def __init__(self) -> None:
@@ -572,8 +141,14 @@ def main() -> int:
     dotenv = load_dotenv(args.env_file)
     raw_deadline, deadline_source = resolve_setting(
         "SCAN_DEADLINE_SECONDS", dotenv, str(DEFAULT_SCAN_DEADLINE_SECONDS))
+    raw_pdfid, _ = resolve_setting(
+        "PDFID_DEADLINE_SECONDS", dotenv, str(DEFAULT_PDFID_DEADLINE_SECONDS))
+    raw_parse, _ = resolve_setting(
+        "PDF_PARSE_DEADLINE_SECONDS", dotenv, str(DEFAULT_PARSE_DEADLINE_SECONDS))
     try:
-        deadline_s = parse_deadline(raw_deadline)
+        deadline_s = parse_deadline(raw_deadline, "SCAN_DEADLINE_SECONDS")
+        pdfid_s = parse_deadline(raw_pdfid, "PDFID_DEADLINE_SECONDS")
+        parse_s = parse_deadline(raw_parse, "PDF_PARSE_DEADLINE_SECONDS")
     except ValueError as exc:
         print(f"config error: {exc}", file=sys.stderr)
         return 2
@@ -649,27 +224,40 @@ def main() -> int:
     rep.check("door scan admitted", receipt["admitted"], receipt["verdict"])
     rep.check("receipt hash matches .eml", receipt["object"]["sha256"] == eml_sha)
 
-    # 6. pdfid lane ----------------------------------------------------------
-    print("6. pdfid on extracted PDF (in memory)")
+
+    # 6. Two-step active-content screen --------------------------------------
+    print(f"6. PDF active-content screen (pdfid deadline {pdfid_s:g}s, "
+          f"parse deadline {parse_s:g}s)")
     if pdf_bytes:
-        lane = pdfid_lane(pdf_bytes, pdf_name or "attachment.pdf")
-        print(f"         pdfid       : {lane['tool_version']} (package {lane['package_version']})")
-        if lane["error"]:
-            print(f"         error       : {lane['error']}")
-        print(f"         header      : {lane['header']}")
-        for kw in LANE_KEYWORDS:
-            c = lane["lane_keywords"][kw] if kw in lane["lane_keywords"] else None
-            shown = "n/a" if c is None else f"{c['count']}" + (
-                f" ({c['hexcode_count']} hex-obfuscated)" if c["hexcode_count"] else "")
-            print(f"         {kw:<13}: {shown}")
-        print("         info        : " + ", ".join(
-            f"{k} {v['count']}" for k, v in lane["info_keywords"].items()))
-        print(f"         lane        : {lane['lane']}"
-              + (f"  ({'; '.join(lane['reasons'])})" if lane["reasons"] else ""))
-        rep.check("pdfid ran without error", lane["ok"], lane["error"] or "")
-        # An AMBER lane is a routing outcome, not a failed check.
+        scr = screen_pdf(pdf_bytes, pdf_name or "attachment.pdf",
+                         pdfid_deadline_s=pdfid_s, parse_deadline_s=parse_s)
+        p, s = scr["pdfid"], scr["structure"]
+        print(f"         pdfid       : ok={p['ok']} error={p['error']}")
+        for kw in SCREEN_KEYWORDS:
+            pc = p["counts"][kw]["count"] if kw in p["counts"] else "n/a"
+            lc = s["token_counts"][kw] if kw in s["token_counts"] else "n/a"
+            print(f"         {kw:<13}: pdfid {pc}, located {lc}")
+        objs = s["objects"]
+        print(f"         pypdf       : ok={s['ok']} error={s['error']} "
+              f"parser messages={s['parser_message_count']}")
+        if "xref_entries" in objs:
+            print(f"         objects     : {objs['xref_entries']} xref, "
+                  f"{objs['object_stream_entries']} in object streams, {objs['orphans']} orphans, "
+                  f"{len(objs['unreadable'])} unreadable")
+        print(f"         parsed hits : {len(s['hits'])}")
+        for h in s["hits"]:
+            print(f"           {h['role']} {h['name']} obj {h['object']} {h['key_path']} "
+                  f"({h['context']}, {h['logical_path'] or h['source']})")
+        print(f"         lane        : {scr['lane']}")
+        for r in scr["reasons"]:
+            print(f"           reason: {r}")
+        if scr["green_evidence"] is not None:
+            print("   green evidence =")
+            print("   " + json.dumps(scr["green_evidence"], indent=2).replace("\n", "\n   "))
+        rep.check("pdfid ran", p["ok"], p["error"] or "")
+        rep.check("structural check ran", s["ok"], s["error"] or "")
     else:
-        rep.check("pdfid", False, "no PDF to analyse")
+        rep.check("PDF screen", False, "no PDF to analyse")
 
     print()
     print("RESULT:", "ALL CHECKS PASSED" if rep.failures == 0
