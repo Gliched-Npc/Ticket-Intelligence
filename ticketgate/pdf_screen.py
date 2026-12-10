@@ -45,12 +45,16 @@ LANE_GREEN = "GREEN"
 LANE_AMBER = "AMBER"
 
 # Names pdfid counts for the lane (pdfid's own spellings).
-SCREEN_KEYWORDS = ("/JS", "/JavaScript", "/OpenAction", "/AA", "/Launch", "/EmbeddedFile")
+SCREEN_KEYWORDS = ("/JS", "/JavaScript", "/OpenAction", "/AA", "/Launch", "/EmbeddedFile",
+                   "/RichMedia", "/XFA", "/SubmitForm", "/ImportData")
+# pdfid reports these six even when zero; the rest only when present (allNames).
+_PDFID_ALWAYS = ("/JS", "/JavaScript", "/OpenAction", "/AA", "/Launch", "/EmbeddedFile")
 # Names the structural check looks for as keys or name values.
 # /EmbeddedFiles is the name-tree key; /EmbeddedFile is the stream /Type.
 PARSED_NAMES = ("/JS", "/JavaScript", "/OpenAction", "/AA", "/Launch",
-                "/EmbeddedFiles", "/EmbeddedFile")
-INFO_KEYWORDS = ("/Page", "/Encrypt", "/ObjStm", "/AcroForm", "/XFA", "/RichMedia",
+                "/EmbeddedFiles", "/EmbeddedFile", "/RichMedia", "/XFA",
+                "/SubmitForm", "/ImportData")
+INFO_KEYWORDS = ("/Page", "/Encrypt", "/ObjStm", "/AcroForm",
                  "/JBIG2Decode", "obj", "stream")
 
 DEFAULT_PDFID_DEADLINE_SECONDS = 300.0
@@ -81,7 +85,9 @@ def run_pdfid(pdf_bytes: bytes, name: str) -> dict:
     result["package_version"] = pkg_version("pdfid")
 
     try:
-        xml_doc = pdfid_mod.PDFiD(name, filebuffer=pdf_bytes)
+        # allNames: count every name, so keywords outside pdfid's default list
+        # (/SubmitForm, /ImportData) are counted too. Absent then means zero.
+        xml_doc = pdfid_mod.PDFiD(name, allNames=True, filebuffer=pdf_bytes)
     except Exception as exc:  # third-party code: any crash fails closed
         result["error"] = f"pdfid crashed: {exc!r}"
         return result
@@ -99,13 +105,12 @@ def run_pdfid(pdf_bytes: bytes, name: str) -> dict:
             "count": int(node.getAttribute("Count")),
             "hexcode_count": int(node.getAttribute("HexcodeCount")),
         }
+    missing = [kw for kw in _PDFID_ALWAYS if kw not in counts]
     for kw in SCREEN_KEYWORDS:
-        if kw in counts:
-            result["counts"][kw] = counts[kw]
+        result["counts"][kw] = counts[kw] if kw in counts else {"count": 0, "hexcode_count": 0}
     for kw in INFO_KEYWORDS:
         if kw in counts:
             result["info"][kw] = counts[kw]
-    missing = [kw for kw in SCREEN_KEYWORDS if kw not in result["counts"]]
     if missing:
         result["error"] = f"pdfid did not report {missing}"
         return result
@@ -229,6 +234,7 @@ def structural_check(pdf_bytes: bytes) -> dict:
         "objects": {"xref_entries": 0, "object_stream_entries": 0, "orphans": 0,
                     "parsed": 0, "unreadable": []},
         "hits": [], "tokens": [], "token_counts": {}, "tokens_outside_streams": 0,
+        "token_count_total": 0, "tokens_truncated": False,
         "streams_located": 0, "streams_not_located": [], "duration_seconds": None,
     }
     try:
@@ -421,6 +427,7 @@ def structural_check(pdf_bytes: bytes) -> dict:
                     t["stream_range"] = [r[0], r[1]] if r else None
                     if r is None:
                         res["tokens_outside_streams"] += 1
+                res["token_count_total"] = len(tokens)
                 res["tokens"] = tokens[:MAX_REPORTED_TOKENS]
                 res["tokens_truncated"] = len(tokens) > MAX_REPORTED_TOKENS
                 res["ok"] = True
@@ -497,44 +504,67 @@ def run_isolated(fn, args: tuple, timeout_s: float) -> tuple[str, object]:
 # Lane decision
 # ---------------------------------------------------------------------------
 
-def decide_lane(pdfid_res: dict, struct_res: dict) -> tuple[str, list[str]]:
-    reasons: list[str] = []
+# Structured reason codes for the PDF lane.
+C_PDFID_FAILED = "PDF_PDFID_FAILED"
+C_PARSE_FAILED = "PDF_PARSE_FAILED"
+C_ENCRYPTED = "PDF_ENCRYPTED"
+C_PARSER_PROBLEMS = "PDF_PARSER_PROBLEMS"
+C_UNREADABLE = "PDF_UNREADABLE_OBJECTS"
+C_ACTIVE = "PDF_ACTIVE_CONTENT"
+C_RECONCILE = "PDF_TOKEN_COUNT_MISMATCH"
+C_UNEXPLAINED = "PDF_TOKENS_OUTSIDE_STREAMS"
+
+
+def decide_lane_coded(pdfid_res: dict, struct_res: dict) -> tuple[str, list[str], list[str]]:
+    """Return (lane, distinct reason codes, human-readable reasons)."""
+    found: list[tuple[str, str]] = []
 
     if not pdfid_res["ok"]:
-        reasons.append(f"pdfid failed: {pdfid_res['error']}")
+        found.append((C_PDFID_FAILED, f"pdfid failed: {pdfid_res['error']}"))
     if not struct_res["ok"]:
-        reasons.append(f"structural check failed: {struct_res['error']}")
+        found.append((C_PARSE_FAILED, f"structural check failed: {struct_res['error']}"))
     if struct_res["encrypted"]:
-        reasons.append("file is encrypted")
+        found.append((C_ENCRYPTED, "file is encrypted"))
     if struct_res["parser_message_count"]:
         first = struct_res["parser_messages"][0] if struct_res["parser_messages"] else ""
-        reasons.append(f"parser reported {struct_res['parser_message_count']} problem(s), "
-                       f"first: {first}")
+        found.append((C_PARSER_PROBLEMS, f"parser reported {struct_res['parser_message_count']} "
+                                         f"problem(s), first: {first}"))
     unreadable = struct_res["objects"]["unreadable"]
     if unreadable:
-        reasons.append(f"{len(unreadable)} unreadable object(s), first: {unreadable[0]}")
+        found.append((C_UNREADABLE, f"{len(unreadable)} unreadable object(s), first: {unreadable[0]}"))
     for h in struct_res["hits"]:
-        reasons.append(f"parsed {h['role']} {h['name']} in object {h['object']} at "
-                       f"{h['key_path']} ({h['context']}, {h['logical_path'] or h['source']})")
+        found.append((C_ACTIVE, f"parsed {h['role']} {h['name']} in object {h['object']} at "
+                                f"{h['key_path']} ({h['context']}, {h['logical_path'] or h['source']})"))
 
     if pdfid_res["ok"] and struct_res["ok"]:
         for kw in SCREEN_KEYWORDS:
             pc = pdfid_res["counts"][kw]["count"]
             lc = struct_res["token_counts"][kw] if kw in struct_res["token_counts"] else None
             if pc != lc:
-                reasons.append(f"cannot reconcile {kw}: pdfid counted {pc}, locator found {lc}")
+                found.append((C_RECONCILE, f"cannot reconcile {kw}: pdfid counted {pc}, "
+                                           f"locator found {lc}"))
         if struct_res["tokens_outside_streams"]:
-            reasons.append(f"{struct_res['tokens_outside_streams']} raw token(s) outside "
-                           "any stream data are not explained")
+            found.append((C_UNEXPLAINED, f"{struct_res['tokens_outside_streams']} raw token(s) "
+                                         "outside any stream data are not explained"))
 
-    return (LANE_GREEN if not reasons else LANE_AMBER), reasons
+    codes: list[str] = []
+    for c, _ in found:
+        if c not in codes:
+            codes.append(c)
+    return (LANE_GREEN if not found else LANE_AMBER), codes, [t for _, t in found]
+
+
+def decide_lane(pdfid_res: dict, struct_res: dict) -> tuple[str, list[str]]:
+    lane, _, reasons = decide_lane_coded(pdfid_res, struct_res)
+    return lane, reasons
 
 
 def _failed_step(tool: str, status: str, payload) -> dict:
     return {"tool": tool, "ok": False, "error": f"{status}: {payload}",
             "encrypted": None, "parser_messages": [], "parser_message_count": 0,
             "objects": {"unreadable": []}, "hits": [], "tokens": [], "token_counts": {},
-            "tokens_outside_streams": 0, "counts": {}}
+            "tokens_outside_streams": 0, "token_count_total": 0, "tokens_truncated": False,
+            "counts": {}}
 
 
 def screen_pdf(pdf_bytes: bytes, name: str = "attachment.pdf",
@@ -547,7 +577,7 @@ def screen_pdf(pdf_bytes: bytes, name: str = "attachment.pdf",
     status, payload = run_isolated(structural_check, (pdf_bytes,), parse_deadline_s)
     struct_res = payload if status == "ok" else _failed_step("pypdf", status, payload)
 
-    lane, reasons = decide_lane(pdfid_res, struct_res)
+    lane, codes, reasons = decide_lane_coded(pdfid_res, struct_res)
     evidence = None
     if lane == LANE_GREEN and any(pdfid_res["counts"][kw]["count"] for kw in SCREEN_KEYWORDS):
         evidence = {
@@ -559,6 +589,7 @@ def screen_pdf(pdf_bytes: bytes, name: str = "attachment.pdf",
         }
     return {
         "lane": lane,
+        "reason_codes": codes,
         "reasons": reasons,
         "green_evidence": evidence,
         "deadlines_seconds": {"pdfid": pdfid_deadline_s, "parse": parse_deadline_s},

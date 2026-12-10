@@ -1,0 +1,259 @@
+"""Database: persistence, per-user access, the release gate, append-only lanes.
+
+Runs against the separate test database (conftest.TEST_DATABASE), as the
+limited roles tg_app and tg_worker. The superuser connection is used only
+to prove that the triggers hold even for it.
+"""
+
+from __future__ import annotations
+
+import uuid
+
+import psycopg
+import pytest
+
+import make_fixtures as F
+from fakeclamd import FAKE_IMAGE, FAKE_SETTINGS, FakeClamd
+from ticketgate import lanes as L
+from ticketgate import pipeline as P
+from ticketgate import runrecord
+from ticketgate import scan as S
+from ticketgate import store
+from ticketgate.clamd import build_eicar
+
+
+@pytest.fixture(scope="module")
+def clamd():
+    srv = FakeClamd("detect")
+    yield srv
+    srv.close()
+
+
+def _ingest(conn, raw: bytes, srv, *, user="alice", run_record=None) -> P.TicketResult:
+    sess = S.ScannerSession(host="127.0.0.1", port=srv.port, deadline_s=10,
+                            settings_provider=lambda: FAKE_SETTINGS,
+                            image_provider=lambda: FAKE_IMAGE, git_commit="test").start()
+    res = P.process_email(raw, session=sess, submitted_by=user,
+                          pdfid_deadline_s=60, parse_deadline_s=60)
+    store.persist(conn, raw, res, sess, run_record=run_record)
+    return res
+
+
+def _part(res: P.TicketResult, filename: str) -> str:
+    return next(p.part_id for p in res.intake.leaves() if p.filename == filename)
+
+
+def _insert_decision(conn, ticket, part, decision, actor="system", by="system:test"):
+    with conn.transaction():
+        conn.execute("INSERT INTO tg.lane_decisions (ticket_id, target_kind, part_id, decision, "
+                     "actor_kind, decided_by) VALUES (%s, 'part', %s, %s, %s, %s)",
+                     (uuid.UUID(ticket), uuid.UUID(part), decision, actor, by))
+
+
+# --- roles ------------------------------------------------------------------------
+
+def test_app_and_worker_are_limited_roles(app_conn, worker_conn):
+    for conn, name in ((app_conn, "tg_app"), (worker_conn, "tg_worker")):
+        user, superuser, createrole, createdb = conn.execute(
+            "SELECT current_user, rolsuper, rolcreaterole, rolcreatedb FROM pg_roles "
+            "WHERE rolname = current_user").fetchone()
+        assert (user, superuser, createrole, createdb) == (name, False, False, False)
+
+
+def test_worker_cannot_read_raw_email_bytes(worker_conn):
+    with pytest.raises(psycopg.errors.InsufficientPrivilege):
+        worker_conn.execute("SELECT bytes FROM tg.raw_emails LIMIT 1")
+    worker_conn.rollback()
+
+
+def test_app_cannot_change_or_delete_history(app_conn, clamd):
+    res = _ingest(app_conn, F.three_messages_eml(), clamd)
+    for stmt in ("UPDATE tg.lane_decisions SET decision = 'GREEN'",
+                 "DELETE FROM tg.lane_decisions",
+                 "DELETE FROM tg.scan_receipts",
+                 "UPDATE tg.raw_emails SET bytes = ''::bytea",
+                 "TRUNCATE tg.lane_decisions"):
+        with pytest.raises(psycopg.errors.InsufficientPrivilege):
+            app_conn.execute(stmt)
+        app_conn.rollback()
+    assert res.ticket_lane == L.GREEN
+
+
+def test_triggers_hold_even_for_superuser(super_conn, app_conn, clamd):
+    _ingest(app_conn, F.duplicate_pdf_eml(), clamd)
+    for stmt in ("UPDATE tg.lane_decisions SET decision = 'GREEN'",
+                 "DELETE FROM tg.lane_decisions", "TRUNCATE tg.scan_receipts CASCADE"):
+        with pytest.raises(psycopg.errors.InsufficientPrivilege):
+            super_conn.execute(stmt)
+        super_conn.rollback()
+
+
+# --- 19 stored: messages, parts, receipts, recovery through the gate -------------
+
+def test_three_messages_stored_and_released_byte_identical(app_conn, worker_conn, clamd):
+    raw = F.three_messages_eml()
+    rr = runrecord.collect()
+    res = _ingest(app_conn, raw, clamd, run_record=rr)
+    t = res.ticket_id
+    rows = store.list_parts(app_conn, "alice", t)
+    leaves = {r["filename"]: r for r in rows if r["kind"] == "leaf" and r["filename"]}
+    assert {n: leaves[n]["header_message_id"] for n in leaves} == {
+        "brief.docx": "<m1@example.test>", "statement_a.pdf": "<m2@example.test>",
+        "statement_b.pdf": "<m3@example.test>"}
+    assert leaves["statement_b.pdf"]["header_date"] == "Tue, 01 Dec 2026 08:00:00 +0000"
+    assert all(r["lane"] == "GREEN" for r in leaves.values())
+    n_receipts = app_conn.execute("SELECT count(*) FROM tg.scan_receipts WHERE ticket_id = %s "
+                                  "AND target_kind = 'part'", (uuid.UUID(t),)).fetchone()[0]
+    assert n_receipts == len(res.intake.leaves())
+    for name, payload in (("brief.docx", F.DOCX), ("statement_a.pdf", F.PDF_A),
+                          ("statement_b.pdf", F.PDF_B)):
+        got = store.fetch_released_part(worker_conn, "alice", t, str(leaves[name]["part_id"]))
+        assert got == payload
+    stored = app_conn.execute("SELECT record FROM tg.run_records WHERE ticket_id = %s",
+                              (uuid.UUID(t),)).fetchone()[0]
+    assert "cpu" in stored and "packages" in stored and "pypdf" in stored["packages"]
+
+
+def test_receipt_columns_have_no_paths_and_full_counts(app_conn, clamd):
+    res = _ingest(app_conn, F.three_messages_eml(), clamd)
+    cols = [r[0] for r in app_conn.execute(
+        "SELECT column_name FROM information_schema.columns "
+        "WHERE table_schema = 'tg' AND table_name = 'scan_receipts'").fetchall()]
+    assert not any("path" in c for c in cols)
+    for needed in ("receipt_id", "ticket_id", "message_ref", "git_commit", "clamd_image",
+                   "loaded_settings", "reason_codes", "reason_count", "reason_detail_truncated"):
+        assert needed in cols
+    row = app_conn.execute("SELECT token_count_total, tokens_stored, tokens_truncated, "
+                           "parser_message_count, parser_messages_truncated FROM tg.pdf_screens "
+                           "WHERE ticket_id = %s LIMIT 1", (uuid.UUID(res.ticket_id),)).fetchone()
+    assert row is not None and row[2] is False and row[4] is False
+
+
+# --- per-user access ----------------------------------------------------------------
+
+def test_access_is_per_user_and_ticket(app_conn, worker_conn, clamd):
+    res = _ingest(app_conn, F.three_messages_eml(), clamd, user="alice")
+    other = _ingest(app_conn, F.duplicate_pdf_eml(), clamd, user="bob")
+    assert store.list_parts(app_conn, "mallory", res.ticket_id) == []
+    assert store.list_parts(app_conn, "bob", res.ticket_id) == []          # bob's own ticket only
+    assert store.list_parts(app_conn, "bob", other.ticket_id) != []
+    part = _part(res, "brief.docx")
+    with pytest.raises(store.NotReleased, match="access denied"):
+        store.fetch_released_part(worker_conn, "bob", res.ticket_id, part)
+    # knowing a valid ticket id and part id is not enough
+    with pytest.raises(store.NotReleased, match="access denied"):
+        store.fetch_released_part(worker_conn, "mallory", res.ticket_id, part)
+
+
+# --- 23 stored: RED is final, never released --------------------------------------
+
+def test_red_part_never_released_and_cannot_be_changed(app_conn, worker_conn, super_conn, clamd):
+    res = _ingest(app_conn, F.eicar_eml(), clamd)
+    t = res.ticket_id
+    store.grant_access(app_conn, t, "rita", can_review=True, granted_by="admin")
+    bad = _part(res, "eicar.com")
+    assert app_conn.execute("SELECT tg.part_lane(%s, %s)", (uuid.UUID(t), uuid.UUID(bad))).fetchone()[0] == "RED"
+    with pytest.raises(store.NotReleased, match="RED"):
+        store.fetch_released_part(worker_conn, "alice", t, bad)
+    with pytest.raises(store.ReviewRefused):
+        store.review(app_conn, "rita", t, bad, L.APPROVED, "trying to release")
+    for decision, actor in (("GREEN", "system"), ("AMBER", "system"), ("APPROVED", "human"),
+                            ("REJECTED", "human"), ("RED", "system")):
+        for conn in (app_conn, super_conn):
+            with pytest.raises(psycopg.errors.InsufficientPrivilege, match="final"):
+                _insert_decision(conn, t, bad, decision, actor, "rita")
+    # the other attachments still go through
+    assert store.fetch_released_part(worker_conn, "alice", t, _part(res, "clean.pdf")) == F.PDF_A
+    assert store.fetch_released_part(worker_conn, "alice", t, _part(res, "clean.docx")) == F.DOCX
+    # and the infected bytes are inside the stored original only, never returned
+    with pytest.raises(store.NotReleased):
+        store.fetch_released_part(worker_conn, "alice", t, bad)
+    assert build_eicar() not in b"".join(
+        bytes(r[0]) for r in app_conn.execute("SELECT result::text::bytea FROM tg.pdf_screens "
+                                              "WHERE ticket_id = %s", (uuid.UUID(t),)).fetchall())
+
+
+# --- AMBER: logged approve / reject -------------------------------------------------
+
+def test_amber_needs_logged_review(app_conn, worker_conn, clamd):
+    res = _ingest(app_conn, F.unsupported_and_archive_eml(), clamd)
+    t = res.ticket_id
+    z, g = _part(res, "bundle.zip"), _part(res, "log.gz")
+    with pytest.raises(store.NotReleased, match="AMBER"):
+        store.fetch_released_part(worker_conn, "alice", t, z)
+    with pytest.raises(store.ReviewRefused, match="may not review"):
+        store.review(app_conn, "alice", t, z, L.APPROVED)      # submitter is not a reviewer
+    store.grant_access(app_conn, t, "rita", can_review=True, granted_by="admin")
+    store.review(app_conn, "rita", t, z, L.APPROVED, "checked the archive by hand")
+    store.review(app_conn, "rita", t, g, L.REJECTED, "not needed")
+    assert store.fetch_released_part(worker_conn, "alice", t, z) == F.zip_bytes()
+    with pytest.raises(store.NotReleased, match="REJECTED"):
+        store.fetch_released_part(worker_conn, "alice", t, g)
+    with pytest.raises(store.ReviewRefused):
+        store.review(app_conn, "rita", t, g, L.APPROVED)       # REJECTED is final
+    who, when = app_conn.execute(
+        "SELECT decided_by, decided_at FROM tg.lane_decisions WHERE ticket_id = %s AND part_id = %s "
+        "AND actor_kind = 'human'", (uuid.UUID(t), uuid.UUID(z))).fetchone()
+    assert who == "rita" and when is not None
+
+
+def test_system_cannot_relax_and_humans_cannot_set_lanes(app_conn, clamd):
+    res = _ingest(app_conn, F.unsupported_and_archive_eml(), clamd)
+    t, z = res.ticket_id, _part(res, "bundle.zip")
+    store.grant_access(app_conn, t, "rita", can_review=True, granted_by="admin")
+    with pytest.raises(psycopg.errors.InsufficientPrivilege, match="only tighten"):
+        _insert_decision(app_conn, t, z, "GREEN")
+    with pytest.raises(psycopg.errors.CheckViolation):
+        _insert_decision(app_conn, t, z, "GREEN", actor="human", by="rita")
+    with pytest.raises(psycopg.errors.CheckViolation):
+        _insert_decision(app_conn, t, z, "APPROVED", actor="system")
+
+
+def test_green_without_clean_receipt_refused(app_conn, clamd):
+    raw = F.eicar_eml()
+    sess = S.ScannerSession(host="127.0.0.1", port=clamd.port, deadline_s=10,
+                            settings_provider=lambda: FAKE_SETTINGS,
+                            image_provider=lambda: FAKE_IMAGE).start()
+    res = P.process_email(raw, session=sess, submitted_by="alice")
+    bad = _part(res, "eicar.com")
+    res.part_lanes[bad] = (L.GREEN, [])               # a buggy caller trying to release it
+    with pytest.raises(psycopg.errors.RaiseException, match="CLEAN receipt"):
+        store.persist(app_conn, raw, res, sess)
+    app_conn.rollback()
+    n = app_conn.execute("SELECT count(*) FROM tg.tickets WHERE ticket_id = %s",
+                         (uuid.UUID(res.ticket_id),)).fetchone()[0]
+    assert n == 0                                       # whole ticket rolled back
+
+
+def test_receipt_must_match_part_bytes(app_conn, clamd):
+    raw = F.duplicate_pdf_eml()
+    sess = S.ScannerSession(host="127.0.0.1", port=clamd.port, deadline_s=10,
+                            settings_provider=lambda: FAKE_SETTINGS,
+                            image_provider=lambda: FAKE_IMAGE).start()
+    res = P.process_email(raw, session=sess, submitted_by="alice")
+    pid = _part(res, "a.pdf")
+    res.receipts[pid]["sha256"] = "0" * 64
+    with pytest.raises(psycopg.errors.RaiseException, match="covers sha256"):
+        store.persist(app_conn, raw, res, sess)
+    app_conn.rollback()
+
+
+def test_store_refuses_to_run_inside_an_open_transaction(app_conn, clamd):
+    raw = F.duplicate_pdf_eml()
+    sess = S.ScannerSession(host="127.0.0.1", port=clamd.port, deadline_s=10,
+                            settings_provider=lambda: FAKE_SETTINGS,
+                            image_provider=lambda: FAKE_IMAGE).start()
+    res = P.process_email(raw, session=sess, submitted_by="alice")
+    with app_conn.transaction():          # caller's transaction: persist would become a savepoint
+        with pytest.raises(RuntimeError, match="no open transaction"):
+            store.persist(app_conn, raw, res, sess)
+
+
+def test_review_is_committed_and_visible_to_other_connections(app_conn, worker_conn, clamd):
+    res = _ingest(app_conn, F.unsupported_and_archive_eml(), clamd)
+    t, z = res.ticket_id, _part(res, "data.bin")
+    store.grant_access(app_conn, t, "rita", can_review=True, granted_by="admin")
+    store.list_parts(app_conn, "rita", t)                       # a read first (the old trap)
+    store.review(app_conn, "rita", t, z, L.APPROVED, "ok")
+    lane = worker_conn.execute("SELECT tg.part_lane(%s, %s)", (uuid.UUID(t), uuid.UUID(z))).fetchone()[0]
+    assert lane == "APPROVED"

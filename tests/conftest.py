@@ -27,3 +27,48 @@ def real_emails() -> list[str]:
     if not found:
         pytest.skip(f"no .eml files in {folder}")
     return found
+
+
+# --- database (separate test database; never the real one) --------------------
+
+TEST_DATABASE = os.environ["TEST_DATABASE"] if "TEST_DATABASE" in os.environ else "tickets_test"
+
+
+@pytest.fixture(scope="session")
+def pg():
+    """Fresh test database with all migrations applied. Skips if Postgres is down."""
+    from ticketgate import db
+    s = db.settings()
+    if not TEST_DATABASE.endswith("_test") or TEST_DATABASE == s["database"]:
+        pytest.fail(f"refusing to use {TEST_DATABASE!r} as the test database")
+    try:
+        db.drop_test_database(s, TEST_DATABASE)
+        db.ensure_database(s, TEST_DATABASE)
+        db.apply_migrations(s, TEST_DATABASE)
+    except Exception as exc:  # Postgres not running or not configured
+        pytest.skip(f"test database unavailable: {exc!r}")
+    return s
+
+
+@pytest.fixture
+def app_conn(pg):
+    from ticketgate import db
+    conn = db.connect(pg, database=TEST_DATABASE, role="app")
+    yield conn
+    conn.close()
+
+
+@pytest.fixture
+def worker_conn(pg):
+    from ticketgate import db
+    conn = db.connect(pg, database=TEST_DATABASE, role="worker")
+    yield conn
+    conn.close()
+
+
+@pytest.fixture
+def super_conn(pg):
+    from ticketgate import db
+    conn = db.connect(pg, database=TEST_DATABASE, role="super")
+    yield conn
+    conn.close()

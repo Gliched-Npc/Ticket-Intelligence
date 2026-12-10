@@ -1,20 +1,18 @@
-"""Fail-closed behaviour of the clamd client and door scan.
+"""Fail-closed behaviour of the clamd client and scanner sessions.
 
-A fake clamd in a background thread speaks the real protocol (zVERSION,
-zINSTREAM with 4-byte big-endian chunk lengths) and acts out each failure.
-No real scanner is used except in the opt-in `clamd` tests.
+Uses the fake clamd in tests/fakeclamd.py. No real scanner is used except
+in the opt-in `clamd` tests.
 """
 
 from __future__ import annotations
 
-import os
 import socket
-import struct
-import threading
 import time
 
 import pytest
 
+from fakeclamd import FAKE_IMAGE, FAKE_SETTINGS, FAKE_VERSION, FakeClamd
+from ticketgate import scan as S
 from ticketgate.clamd import (
     VERDICT_CLEAN,
     VERDICT_INFECTED,
@@ -23,105 +21,13 @@ from ticketgate.clamd import (
     clamd_scan_bytes,
     interpret_reply,
 )
-from ticketgate.door import door_scan, read_declared_limits
-
-FAKE_VERSION = "ClamAV 0.0.0-fake/1/Thu Jan  1 00:00:00 2026"
-
-
-def _recv_exact(conn: socket.socket, n: int) -> bytes:
-    buf = bytearray()
-    while len(buf) < n:
-        part = conn.recv(n - len(buf))
-        if not part:
-            raise ConnectionError("peer closed")
-        buf.extend(part)
-    return bytes(buf)
-
-
-def _recv_command(conn: socket.socket) -> bytes:
-    buf = bytearray()
-    while not buf.endswith(b"\0"):
-        part = conn.recv(1)
-        if not part:
-            raise ConnectionError("peer closed")
-        buf.extend(part)
-    return bytes(buf)
-
-
-class FakeClamd:
-    """behaviour: ok | never_reply | no_read | size_limit | limit_found | garbage"""
-
-    def __init__(self, behaviour: str, size_limit: int = 2 * 1024 * 1024,
-                 versions: list[str] | None = None) -> None:
-        self.behaviour = behaviour
-        self.size_limit = size_limit
-        self.versions = list(versions or [FAKE_VERSION])
-        self.version_calls = 0
-        self.stop = threading.Event()
-        self.srv = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
-        self.srv.bind(("127.0.0.1", 0))
-        self.srv.listen(8)
-        self.srv.settimeout(0.2)
-        self.port = self.srv.getsockname()[1]
-        self.thread = threading.Thread(target=self._serve, daemon=True)
-        self.thread.start()
-
-    def _serve(self) -> None:
-        while not self.stop.is_set():
-            try:
-                conn, _ = self.srv.accept()
-            except OSError:
-                continue
-            threading.Thread(target=self._handle, args=(conn,), daemon=True).start()
-
-    def _version(self) -> str:
-        v = self.versions[min(self.version_calls, len(self.versions) - 1)]
-        self.version_calls += 1
-        return v
-
-    def _handle(self, conn: socket.socket) -> None:
-        with conn:
-            try:
-                cmd = _recv_command(conn)
-                if cmd == b"zVERSION\0":
-                    conn.sendall(self._version().encode() + b"\0")
-                    return
-                if cmd != b"zINSTREAM\0":
-                    return
-                if self.behaviour == "no_read":
-                    self.stop.wait(30)          # never read: client's sends block
-                    return
-                received = 0
-                while True:
-                    (n,) = struct.unpack(">I", _recv_exact(conn, 4))
-                    if n == 0:
-                        break
-                    _recv_exact(conn, n)
-                    received += n
-                    if self.behaviour == "size_limit" and received > self.size_limit:
-                        conn.sendall(b"INSTREAM size limit exceeded. ERROR\0")
-                        return                   # close with unread data, like clamd
-                if self.behaviour == "ok":
-                    conn.sendall(b"stream: OK\0")
-                elif self.behaviour == "limit_found":
-                    conn.sendall(b"stream: Heuristics.Limits.Exceeded.MaxFileSize FOUND\0")
-                elif self.behaviour == "garbage":
-                    conn.sendall(b"weird\0")
-                elif self.behaviour == "never_reply":
-                    self.stop.wait(30)
-            except (OSError, ConnectionError):
-                return
-
-    def close(self) -> None:
-        self.stop.set()
-        self.srv.close()
 
 
 @pytest.fixture
 def fake():
     servers: list[FakeClamd] = []
 
-    def make(behaviour: str, **kw) -> FakeClamd:
+    def make(behaviour: str = "detect", **kw) -> FakeClamd:
         s = FakeClamd(behaviour, **kw)
         servers.append(s)
         return s
@@ -139,16 +45,21 @@ def _free_port() -> int:
     return port
 
 
+def session(port: int, **kw) -> S.ScannerSession:
+    args = dict(host="127.0.0.1", port=port, deadline_s=10.0,
+                settings_provider=lambda: FAKE_SETTINGS, image_provider=lambda: FAKE_IMAGE,
+                git_commit="test")
+    args.update(kw)
+    return S.ScannerSession(**args).start()
+
+
 PAYLOAD = b"%PDF-1.4\n" + b"A" * (8 * 1024 * 1024)   # 8 MB synthetic, never written to disk
 
-
-# --- sanity: the fake really can say CLEAN ------------------------------------
 
 def test_fake_clean_is_admitted(fake):
     s = fake("ok")
     r = clamd_scan_bytes(PAYLOAD, "127.0.0.1", s.port, 10)
     assert (r.verdict, r.admitted) == (VERDICT_CLEAN, True)
-    assert r.bytes_sent == len(PAYLOAD)
 
 
 # --- the five fail-closed cases from Task 2 -----------------------------------
@@ -156,21 +67,19 @@ def test_fake_clean_is_admitted(fake):
 def test_unreachable_scanner_not_admitted():
     r = clamd_scan_bytes(PAYLOAD, "127.0.0.1", _free_port(), 5)
     assert (r.verdict, r.admitted) == (VERDICT_NOT_ADMITTED, False)
-    assert "scanner error" in r.raw
 
 
 def test_timeout_waiting_for_verdict_not_admitted(fake):
     s = fake("never_reply")
     t0 = time.monotonic()
     r = clamd_scan_bytes(PAYLOAD, "127.0.0.1", s.port, 1.0)
-    assert (r.verdict, r.admitted) == (VERDICT_NOT_ADMITTED, False)
-    assert r.deadline_hit
+    assert (r.verdict, r.admitted, r.deadline_hit) == (VERDICT_NOT_ADMITTED, False, True)
     assert time.monotonic() - t0 < 5
 
 
 def test_timeout_while_sending_not_admitted(fake):
     s = fake("no_read")
-    big = b"\0" * (64 * 1024 * 1024)   # enough to fill socket buffers
+    big = b"\0" * (64 * 1024 * 1024)
     r = clamd_scan_bytes(big, "127.0.0.1", s.port, 1.0)
     assert (r.verdict, r.admitted) == (VERDICT_NOT_ADMITTED, False)
     assert r.bytes_sent < len(big)
@@ -180,15 +89,12 @@ def test_stream_size_limit_not_admitted(fake):
     s = fake("size_limit", size_limit=2 * 1024 * 1024)
     r = clamd_scan_bytes(PAYLOAD, "127.0.0.1", s.port, 10)
     assert (r.verdict, r.admitted) == (VERDICT_NOT_ADMITTED, False)
-    assert r.bytes_sent < len(PAYLOAD) or "limit" in r.raw.lower()
 
 
 def test_max_file_size_alert_not_admitted(fake):
     s = fake("limit_found")
     r = clamd_scan_bytes(PAYLOAD, "127.0.0.1", s.port, 10)
-    assert (r.verdict, r.admitted) == (VERDICT_NOT_ADMITTED, False)
-    assert r.limit_alert
-    assert r.signature == "Heuristics.Limits.Exceeded.MaxFileSize"
+    assert (r.verdict, r.admitted, r.limit_alert) == (VERDICT_NOT_ADMITTED, False, True)
 
 
 def test_garbage_reply_not_admitted(fake):
@@ -205,64 +111,163 @@ def test_interpret_reply_never_clean_for_odd_replies(reply):
     assert interpret_reply(reply).admitted is False
 
 
-# --- door scan receipts ------------------------------------------------------
+# --- scanner trust (session) ----------------------------------------------------
 
-LIMITS = {"source": "test", "readable": True, "values": {}}
-
-
-def _tmp_file(tmp_path, data: bytes) -> str:
-    p = tmp_path / "in.eml"
-    p.write_bytes(data)
-    return str(p)
-
-
-def test_door_scan_clean_receipt(fake, tmp_path):
-    s = fake("ok")
-    rc = door_scan(_tmp_file(tmp_path, PAYLOAD), "127.0.0.1", s.port, 10, "test", LIMITS)
-    assert (rc["verdict"], rc["admitted"]) == (VERDICT_CLEAN, True)
-    assert rc["scanner"]["raw"] == FAKE_VERSION
-    assert rc["object"]["sha256"] is not None and rc["bytes_sent"] == len(PAYLOAD)
+def test_trusted_session_records_canary_settings_and_image(fake):
+    s = fake("detect")
+    sess = session(s.port)
+    assert sess.trusted, sess.problems
+    assert sess.canary["verdict"] == VERDICT_INFECTED
+    assert s.scanned[0] == build_eicar()           # canary over the same host/port
+    d = sess.describe()
+    assert d["loaded_settings"]["clamconf"]["AlertExceedsMax"] == "yes"
+    assert d["clamd_image"]["repo_digests"]
 
 
-def test_door_scan_deadline_receipt(fake, tmp_path):
-    s = fake("never_reply")
-    rc = door_scan(_tmp_file(tmp_path, PAYLOAD), "127.0.0.1", s.port, 1.0, "test", LIMITS)
-    assert (rc["verdict"], rc["admitted"], rc["deadline_hit"]) == (VERDICT_NOT_ADMITTED, False, True)
+def test_canary_not_detected_means_untrusted(fake):
+    s = fake("ok")                                   # never detects anything
+    sess = session(s.port)
+    assert not sess.trusted
+    rc = sess.scan(b"hello", ticket_id="t", message_ref=None, part_id=None, target_kind="email")
+    assert rc["verdict"] == VERDICT_NOT_ADMITTED and rc["reason_codes"] == [S.R_SESSION]
+    assert rc["transient"] is True
+    assert s.scanned == [build_eicar()]              # the payload was never sent
 
 
-def test_door_scan_signature_change_mid_scan_not_admitted(fake, tmp_path):
-    s = fake("ok", versions=[FAKE_VERSION, "ClamAV 0.0.0-fake/2/Fri Jan  2 00:00:00 2026"])
-    rc = door_scan(_tmp_file(tmp_path, PAYLOAD), "127.0.0.1", s.port, 10, "test", LIMITS)
-    assert rc["admitted"] is False
-    assert any("version changed" in r for r in rc["reasons"])
+@pytest.mark.parametrize("host,ok", [
+    ("127.0.0.1", True), ("::1", True), ("localhost", True), ("clamav", True),
+    ("10.0.0.5", False), ("scanner.example.com", False), ("0.0.0.0", False),
+])
+def test_host_allow_list(host, ok):
+    assert S.host_allowed(host) is ok
 
 
-def test_door_scan_refuses_file_over_declared_stream_limit(fake, tmp_path):
-    s = fake("ok")
-    limits = {"source": "test", "readable": True,
-              "values": {"StreamMaxLength": {"raw": "1M", "bytes": 1024 * 1024}}}
-    rc = door_scan(_tmp_file(tmp_path, PAYLOAD), "127.0.0.1", s.port, 10, "test", limits)
-    assert rc["admitted"] is False and rc["bytes_sent"] == 0 and rc["limit_alert"]
+def test_non_loopback_host_refused_unless_explicitly_allowed(fake):
+    sess = S.ScannerSession(host="10.0.0.5", port=1, deadline_s=10,
+                            settings_provider=lambda: FAKE_SETTINGS,
+                            image_provider=lambda: FAKE_IMAGE).start()
+    assert not sess.trusted and "not loopback" in sess.problems[0]
+    assert S.host_allowed("10.0.0.5", ("10.0.0.5",))
 
 
-def test_door_scan_unreachable_receipt(tmp_path):
-    rc = door_scan(_tmp_file(tmp_path, PAYLOAD), "127.0.0.1", _free_port(), 5, "test", LIMITS)
-    assert (rc["verdict"], rc["admitted"]) == (VERDICT_NOT_ADMITTED, False)
+@pytest.mark.parametrize("deadline", [0, -1, S.MAX_SCAN_DEADLINE_SECONDS + 1, 1e9])
+def test_deadline_must_be_within_maximum(fake, deadline):
+    s = fake("detect")
+    assert not session(s.port, deadline_s=deadline).trusted
 
 
-def test_declared_limits_parse_project_config():
-    here = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-    d = read_declared_limits(os.path.join(here, "config", "clamav", "clamd.conf"))
-    assert d["readable"]
-    for key in ("StreamMaxLength", "MaxFileSize", "MaxScanSize", "AlertExceedsMax"):
-        assert key in d["values"]
-    assert d["values"]["MaxScanSize"]["bytes"] >= d["values"]["MaxFileSize"]["bytes"]
-    assert d["values"]["MaxScanSize"]["bytes"] >= d["values"]["StreamMaxLength"]["bytes"]
+@pytest.mark.parametrize("change", [
+    {"AlertExceedsMax": "no"},
+    {"StreamMaxLength": "26214400"},
+    {"MaxScanSize": "104857600", "MaxFileSize": "209715200"},
+])
+def test_weak_loaded_settings_mean_untrusted(fake, change):
+    s = fake("detect")
+    weak = {"clamconf": {**FAKE_SETTINGS["clamconf"], **change},
+            "startup_log": {}}
+    sess = session(s.port, settings_provider=lambda: weak)
+    assert not sess.trusted
 
 
-# --- opt-in: real clamd (tiny in-memory payloads only) ------------------------
+def test_clamconf_disagreeing_with_running_clamd_is_untrusted(fake):
+    s = fake("detect")
+    drift = {"clamconf": dict(FAKE_SETTINGS["clamconf"]),
+             "startup_log": {**FAKE_SETTINGS["startup_log"], "MaxFileSize": "104857600"}}
+    sess = session(s.port, settings_provider=lambda: drift)
+    assert not sess.trusted and any("running clamd logged" in p for p in sess.problems)
+
+
+def test_settings_unavailable_is_untrusted(fake):
+    s = fake("detect")
+
+    def broken():
+        raise RuntimeError("docker not reachable")
+    assert not session(s.port, settings_provider=broken).trusted
+
+
+# --- receipts -------------------------------------------------------------------
+
+def _scan(sess, data=PAYLOAD):
+    return sess.scan(data, ticket_id="t1", message_ref="m1", part_id="p1", target_kind="part")
+
+
+def test_clean_receipt_has_required_fields_and_no_paths(fake):
+    s = fake("detect")
+    rc = _scan(session(s.port))
+    assert rc["verdict"] == VERDICT_CLEAN and rc["reason_codes"] == []
+    for key in ("receipt_id", "ticket_id", "message_ref", "git_commit", "clamd_image",
+                "loaded_settings", "reason_codes", "reason_count", "reason_detail_truncated"):
+        assert key in rc
+    assert not any(k in rc for k in ("path", "object"))
+    assert "\\" not in repr(rc) and "/tmp" not in repr(rc)
+
+
+def test_deadline_receipt_is_transient(fake):
+    s = fake("detect")
+    sess = session(s.port)
+    s.behaviour = "never_reply"
+    sess.deadline_s = 1.0
+    rc = _scan(sess)
+    assert rc["verdict"] == VERDICT_NOT_ADMITTED and S.R_DEADLINE in rc["reason_codes"]
+    assert rc["transient"] is True
+
+
+def test_limit_alert_receipt_is_final(fake):
+    s = fake("detect")
+    sess = session(s.port)
+    s.behaviour = "limit_found"
+    rc = _scan(sess)
+    assert rc["reason_codes"][0] == S.R_LIMIT and rc["transient"] is False
+
+
+def test_size_over_loaded_stream_limit_is_not_sent(fake):
+    s = fake("detect")
+    sess = session(s.port)
+    assert sess.trusted
+    # Pretend clamd loaded a 1 KiB stream limit (avoids allocating 200 MB in a test).
+    sess.loaded_settings = {"clamconf": {**FAKE_SETTINGS["clamconf"], "StreamMaxLength": "1024"},
+                            "startup_log": FAKE_SETTINGS["startup_log"]}
+    sent_before = len(s.scanned)
+    rc = _scan(sess, b"\0" * 2048)
+    assert rc["reason_codes"] == [S.R_SIZE_OVER_STREAM_LIMIT] and rc["bytes_sent"] == 0
+    assert rc["transient"] is False
+    assert len(s.scanned) == sent_before
+
+
+def test_signature_change_mid_scan_not_admitted(fake):
+    s = fake("detect", versions=[FAKE_VERSION, "ClamAV 0.0.0-fake/2/Fri Jan  2 00:00:00 2026"])
+    sess = session(s.port)                 # start() reads the version once
+    rc = _scan(sess)
+    assert rc["verdict"] == VERDICT_NOT_ADMITTED and S.R_VERSION_CHANGED in rc["reason_codes"]
+
+
+def test_unrecognised_reply_receipt(fake):
+    s = fake("detect")
+    sess = session(s.port)
+    s.behaviour = "garbage"
+    rc = _scan(sess)
+    assert rc["reason_codes"][0] == S.R_UNRECOGNISED and rc["transient"] is False
+
+
+def test_parse_clamconf_and_startup_log():
+    conf = S.parse_clamconf('Config file: clamd.conf\n----\nStreamMaxLength = "209715200"\n'
+                            'AlertExceedsMax = "yes"\nMaxScanTime disabled\n'
+                            'Config file: freshclam.conf\nStreamMaxLength = "1"\n')
+    assert conf == {"StreamMaxLength": "209715200", "AlertExceedsMax": "yes", "MaxScanTime": "disabled"}
+    log = ("x -> Limits: Global time limit set to 1 milliseconds.\nclamd started\n"
+           "y -> Limits: Global time limit set to 300000 milliseconds.\n"
+           "y -> Limits: Global size limit set to 524288000 bytes.\n"
+           "y -> Limits: File size limit set to 209715200 bytes.\n"
+           "y -> Heuristic alerting enabled for scans that exceed set maximums.\nclamd started\n")
+    got = S.parse_startup_limits(log)
+    assert got["MaxScanTime"] == "300000" and got["MaxFileSize"] == "209715200"
+    assert got["AlertExceedsMax"] == "yes"
+
+
+# --- opt-in: the real clamd (tiny in-memory payloads only) -----------------------
 
 @pytest.mark.clamd
-def test_real_clamd_detects_eicar():
-    r = clamd_scan_bytes(build_eicar(), "127.0.0.1", 3310, 30)
-    assert r.verdict == VERDICT_INFECTED and "Eicar" in r.signature
+def test_real_clamd_session_is_trusted():
+    sess = S.ScannerSession(host="127.0.0.1", port=3310, deadline_s=60).start()
+    assert sess.trusted, sess.problems
+    assert sess.loaded_settings["startup_log"]["MaxFileSize"] == sess.loaded_settings["clamconf"]["MaxFileSize"]

@@ -1,38 +1,34 @@
 #!/usr/bin/env python3
-"""Verify a test email and its PDF attachment against clamd, pdfid and pypdf.
+"""Run one email through the ticket gate and print what happened.
 
-Steps:
-  1. SHA-256 (and size) of the .eml must match the expected value.
-  2. Extract the PDF attachment in memory with the standard `email` library
-     and check its size and SHA-256.
-  3. Send an EICAR test string, built in memory, to clamd and confirm detection.
-  4. Stream the extracted PDF to clamd: verdict, scanner version, limit alerts.
-  5. Door scan: stream the whole .eml to clamd under one overall deadline
-     and print a receipt (duration, scanner version, signature date, limits).
-  6. Two-step active-content screen of the PDF (ticketgate.pdf_screen):
-     pdfid raw tokens, then a pypdf parse of every object. GREEN or AMBER,
-     with object paths for parsed hits and evidence for a GREEN result.
+Works on any .eml: zero, one or many attachments, any type, nested
+messages. The file is opened read-only; nothing is written to disk.
 
-The .eml is opened read-only and nothing is written to disk.
-
-Fail closed: a scanner that is unreachable, times out, misses the deadline,
-reports an error or a limit alert, or answers something unrecognised gives
-NOT_ADMITTED, never CLEAN.
+Order (fail closed at every step):
+  1. Scanner session: host allow-list, deadline maximum, settings clamd
+     actually loaded (clamconf + startup log), image digest, version, and an
+     EICAR canary over the same host and port. Untrusted session -> nothing
+     is admitted.
+  2. Door scan of the whole email. Only CLEAN or INFECTED lets the MIME
+     structure be split; anything else stops here (pending or RED).
+  3. Every MIME part is scanned on its own. A part that is not CLEAN is never
+     read again; only CLEAN parts reach the PDF screen or quoted-text parsing.
+  4. Lanes: GREEN, AMBER, RED (final). Optional --persist stores everything
+     through the limited tg_app role.
 
 Configuration (process environment first, then .env, then default):
-  SCAN_DEADLINE_SECONDS       door scan deadline         (default 600)
-  PDFID_DEADLINE_SECONDS      pdfid step deadline        (default 300)
-  PDF_PARSE_DEADLINE_SECONDS  pypdf structural deadline  (default 120)
+  SCAN_DEADLINE_SECONDS       per-scan deadline, at most 1800  (default 600)
+  PDFID_DEADLINE_SECONDS      pdfid step deadline             (default 300)
+  PDF_PARSE_DEADLINE_SECONDS  pypdf structural deadline       (default 120)
+  CLAMD_HOST / CLAMD_PORT     scanner address      (default 127.0.0.1:3310)
+  CLAMD_ALLOWED_HOSTS         extra allowed hosts, comma separated
 
-Exit code 0 only if every check passes. An AMBER lane is a routing outcome,
-not a failed check.
+Exit 0 only if the ticket is GREEN and every part has a GREEN or AMBER lane.
 """
 
 from __future__ import annotations
 
 import argparse
-import email
-import email.policy
 import hashlib
 import json
 import os
@@ -42,227 +38,149 @@ PROJECT_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 if PROJECT_ROOT not in sys.path:
     sys.path.insert(0, PROJECT_ROOT)  # our own package; works under python -I
 
-from ticketgate.clamd import (  # noqa: E402
-    CHUNK,
-    VERDICT_INFECTED,
-    ScanResult,
-    build_eicar,
-    clamd_scan_bytes,
-    clamd_version,
-)
+from ticketgate import pipeline as P  # noqa: E402
+from ticketgate import runrecord  # noqa: E402
 from ticketgate.config import load_dotenv, parse_deadline, resolve_setting  # noqa: E402
-from ticketgate.door import door_scan, read_declared_limits  # noqa: E402
+from ticketgate.lanes import AMBER, GREEN  # noqa: E402
 from ticketgate.pdf_screen import (  # noqa: E402
     DEFAULT_PARSE_DEADLINE_SECONDS,
     DEFAULT_PDFID_DEADLINE_SECONDS,
-    SCREEN_KEYWORDS,
-    screen_pdf,
 )
+from ticketgate.scan import MAX_SCAN_DEADLINE_SECONDS, ScannerSession  # noqa: E402
 
 DEFAULT_SCAN_DEADLINE_SECONDS = 600.0
 
 
-# ---------------------------------------------------------------------------
-# Helpers
-# ---------------------------------------------------------------------------
+def _short(value, width: int = 60) -> str:
+    text = "" if value is None else str(value)
+    return text if len(text) <= width else text[: width - 3] + "..."
 
-def sha256_file(path: str) -> tuple[int, str]:
-    h = hashlib.sha256()
-    size = 0
-    with open(path, "rb") as fh:  # read-only
-        while True:
-            block = fh.read(CHUNK)
-            if not block:
-                break
-            size += len(block)
-            h.update(block)
-    return size, h.hexdigest()
-
-
-def extract_pdfs(path: str) -> list[tuple[str, bytes]]:
-    """Return (filename, decoded bytes) for every PDF part in the message."""
-    with open(path, "rb") as fh:  # read-only
-        msg = email.message_from_binary_file(fh, policy=email.policy.default)
-    found = []
-    for part in msg.walk():
-        if part.is_multipart():
-            continue
-        filename = part.get_filename() or ""
-        ctype = part.get_content_type()
-        if ctype == "application/pdf" or filename.lower().endswith(".pdf"):
-            payload = part.get_payload(decode=True)
-            if payload is None:
-                continue
-            found.append((filename, payload))
-    return found
-
-class Report:
-    def __init__(self) -> None:
-        self.failures = 0
-
-    def check(self, label: str, ok: bool, detail: str = "") -> bool:
-        status = "PASS" if ok else "FAIL"
-        if not ok:
-            self.failures += 1
-        print(f"  [{status}] {label}" + (f": {detail}" if detail else ""))
-        return ok
-
-
-def print_scan(res: ScanResult) -> None:
-    print(f"         verdict     : {res.verdict}")
-    print(f"         admitted    : {res.admitted}")
-    print(f"         clamd reply : {res.raw}")
-    if res.signature:
-        print(f"         signature   : {res.signature}")
-    print(f"         limit alert : {'YES' if res.limit_alert else 'none'}")
-    print(f"         duration    : {res.duration_s:.1f} s")
-
-
-# ---------------------------------------------------------------------------
-# Main
-# ---------------------------------------------------------------------------
 
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__,
                                  formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--eml", required=True, help="path to the .eml (opened read-only)")
-    ap.add_argument("--eml-sha256", required=True)
-    ap.add_argument("--eml-size", type=int, default=None)
-    ap.add_argument("--pdf-sha256", required=True)
-    ap.add_argument("--pdf-size", type=int, required=True)
-    ap.add_argument("--clamd-host", default="127.0.0.1")
-    ap.add_argument("--clamd-port", type=int, default=3310)
-    ap.add_argument("--timeout", type=float, default=300.0,
-                    help="overall deadline in seconds for the EICAR and PDF scans")
+    ap.add_argument("--expect-sha256", default=None, help="fail unless the email has this SHA-256")
+    ap.add_argument("--user", default="cli", help="submitting user id (recorded, gets access)")
+    ap.add_argument("--persist", action="store_true", help="store the result in Postgres as tg_app")
+    ap.add_argument("--database", default=None, help="database for --persist (default POSTGRES_DB)")
     ap.add_argument("--env-file", default=os.path.join(PROJECT_ROOT, ".env"))
-    ap.add_argument("--clamd-conf", default=os.path.join(PROJECT_ROOT, "config", "clamav", "clamd.conf"))
+    ap.add_argument("--json", default=None, help="also write the full result as JSON to this path")
     args = ap.parse_args()
 
     dotenv = load_dotenv(args.env_file)
-    raw_deadline, deadline_source = resolve_setting(
-        "SCAN_DEADLINE_SECONDS", dotenv, str(DEFAULT_SCAN_DEADLINE_SECONDS))
-    raw_pdfid, _ = resolve_setting(
-        "PDFID_DEADLINE_SECONDS", dotenv, str(DEFAULT_PDFID_DEADLINE_SECONDS))
-    raw_parse, _ = resolve_setting(
-        "PDF_PARSE_DEADLINE_SECONDS", dotenv, str(DEFAULT_PARSE_DEADLINE_SECONDS))
+    raw_scan, scan_src = resolve_setting("SCAN_DEADLINE_SECONDS", dotenv,
+                                         str(DEFAULT_SCAN_DEADLINE_SECONDS))
+    raw_pdfid, _ = resolve_setting("PDFID_DEADLINE_SECONDS", dotenv,
+                                   str(DEFAULT_PDFID_DEADLINE_SECONDS))
+    raw_parse, _ = resolve_setting("PDF_PARSE_DEADLINE_SECONDS", dotenv,
+                                   str(DEFAULT_PARSE_DEADLINE_SECONDS))
+    host, _ = resolve_setting("CLAMD_HOST", dotenv, "127.0.0.1")
+    raw_port, _ = resolve_setting("CLAMD_PORT", dotenv, "3310")
+    raw_allowed, _ = resolve_setting("CLAMD_ALLOWED_HOSTS", dotenv, "")
     try:
-        deadline_s = parse_deadline(raw_deadline, "SCAN_DEADLINE_SECONDS")
+        scan_s = parse_deadline(raw_scan, "SCAN_DEADLINE_SECONDS")
         pdfid_s = parse_deadline(raw_pdfid, "PDFID_DEADLINE_SECONDS")
         parse_s = parse_deadline(raw_parse, "PDF_PARSE_DEADLINE_SECONDS")
+        if scan_s > MAX_SCAN_DEADLINE_SECONDS:
+            raise ValueError(f"SCAN_DEADLINE_SECONDS must be at most {MAX_SCAN_DEADLINE_SECONDS:g}")
+        port = int(raw_port)
     except ValueError as exc:
         print(f"config error: {exc}", file=sys.stderr)
         return 2
+    allowed = tuple(h.strip() for h in raw_allowed.split(",") if h.strip())
 
-    rep = Report()
-
-    # 1. Email hash ----------------------------------------------------------
-    print("1. Email integrity")
-    try:
-        eml_size, eml_sha = sha256_file(args.eml)
-    except OSError as exc:
-        rep.check("read .eml", False, repr(exc))
+    with open(args.eml, "rb") as fh:  # read-only
+        raw = fh.read()
+    sha = hashlib.sha256(raw).hexdigest()
+    print("Email")
+    print(f"  size   : {len(raw):,} bytes")
+    print(f"  sha256 : {sha}")
+    if args.expect_sha256 is not None and sha != args.expect_sha256.lower():
+        print("  [FAIL] SHA-256 differs from --expect-sha256")
         return 1
-    print(f"         path   : {args.eml}")
-    print(f"         size   : {eml_size:,} bytes")
-    print(f"         sha256 : {eml_sha}")
-    rep.check("SHA-256 matches expected", eml_sha == args.eml_sha256.lower())
-    if args.eml_size is not None:
-        rep.check("size matches expected", eml_size == args.eml_size,
-                  f"{eml_size:,} vs {args.eml_size:,}")
 
-    # 2. PDF extraction ------------------------------------------------------
-    print("2. PDF attachment (extracted in memory)")
-    pdfs = extract_pdfs(args.eml)
-    rep.check("exactly one PDF attachment", len(pdfs) == 1, f"found {len(pdfs)}")
-    pdf_bytes = b""
-    pdf_name = ""
-    if pdfs:
-        pdf_name, pdf_bytes = pdfs[0]
-        pdf_sha = hashlib.sha256(pdf_bytes).hexdigest()
-        print(f"         filename : {pdf_name!r}")
-        print(f"         size     : {len(pdf_bytes):,} bytes")
-        print(f"         sha256   : {pdf_sha}")
-        print(f"         magic    : {pdf_bytes[:8]!r}")
-        rep.check("starts with %PDF-", pdf_bytes.startswith(b"%PDF-"))
-        rep.check("size matches expected", len(pdf_bytes) == args.pdf_size,
-                  f"{len(pdf_bytes):,} vs {args.pdf_size:,}")
-        rep.check("SHA-256 matches expected", pdf_sha == args.pdf_sha256.lower())
+    run = runrecord.collect()
+    commit = run["git"]["commit"] if "git" in run and isinstance(run["git"], dict) \
+        and "commit" in run["git"] else None
 
-    # Scanner version --------------------------------------------------------
-    print("   Scanner")
-    try:
-        version = clamd_version(args.clamd_host, args.clamd_port, 30.0)
-        rep.check("clamd reachable", bool(version), version)
-    except OSError as exc:
-        version = ""
-        rep.check("clamd reachable", False, repr(exc))
+    session = ScannerSession(host=host, port=port, deadline_s=scan_s,
+                             allowed_hosts=allowed, git_commit=commit).start()
+    d = session.describe()
+    print(f"Scanner session (deadline {scan_s:g}s from {scan_src})")
+    print(f"  trusted  : {d['trusted']}")
+    print(f"  scanner  : {d['scanner']}")
+    print(f"  image    : {d['clamd_image']}")
+    print(f"  canary   : {d['canary']}")
+    if d["loaded_settings"] is not None and "clamconf" in d["loaded_settings"]:
+        cc = d["loaded_settings"]["clamconf"]
+        for key in ("StreamMaxLength", "MaxFileSize", "MaxScanSize", "AlertExceedsMax"):
+            print(f"  loaded {key:<16}: {cc[key] if key in cc else 'n/a'}")
+    for prob in d["problems"]:
+        print(f"  problem  : {prob}")
 
-    # 3. EICAR ---------------------------------------------------------------
-    print("3. EICAR test (in memory)")
-    eicar = clamd_scan_bytes(build_eicar(), args.clamd_host, args.clamd_port, args.timeout)
-    print_scan(eicar)
-    rep.check("EICAR detected", eicar.verdict == VERDICT_INFECTED and "Eicar" in eicar.signature)
+    res = P.process_email(raw, session=session, submitted_by=args.user,
+                          pdfid_deadline_s=pdfid_s, parse_deadline_s=parse_s)
+    door = res.door_receipt
+    print("Door scan (whole email)")
+    print(f"  verdict  : {door['verdict']}  codes={door['reason_codes']}  "
+          f"{door['duration_ms']} ms  reply={door['clamd_reply']!r}")
+    print(f"Ticket {res.ticket_id}")
+    print(f"  status   : {res.status}")
+    print(f"  lane     : {res.ticket_lane}  codes={res.ticket_codes}")
 
-    # 4. Real PDF ------------------------------------------------------------
-    print("4. Extracted PDF scan")
-    if pdf_bytes:
-        res = clamd_scan_bytes(pdf_bytes, args.clamd_host, args.clamd_port, args.timeout)
-        print(f"         scanner     : {version or 'unknown'}")
-        print(f"         bytes sent  : {res.bytes_sent:,}")
-        print_scan(res)
-        rep.check("PDF admitted (clean, complete scan)", res.admitted, res.verdict)
-    else:
-        rep.check("PDF scan", False, "no PDF to scan")
+    failed = res.ticket_lane != GREEN
+    if res.intake is not None:
+        msg_index = {m.message_ref: i for i, m in enumerate(res.intake.messages)}
+        print("Messages")
+        for i, m in enumerate(res.intake.messages):
+            print(f"  [{i}] pos={m.thread_position} {m.source:<11} depth={m.depth} "
+                  f"id={_short(m.header_message_id, 40)}")
+            print(f"       from={_short(m.header_from)}  date={m.header_date!r}")
+        print("Parts (leaves)")
+        for p in res.intake.leaves():
+            rc = res.receipts[p.part_id]
+            lane, codes = res.part_lanes[p.part_id] if p.part_id in res.part_lanes else (None, [])
+            if lane not in (GREEN, AMBER):
+                failed = True
+            print(f"  {p.part_path:<8} msg[{msg_index[p.message_ref]}] {p.role:<10} "
+                  f"{_short(p.filename, 28)!r}")
+            print(f"           {p.declared_type} -> {p.detected_type}  {p.size:,} bytes  "
+                  f"sha256={p.sha256[:16]}...")
+            print(f"           scan={rc['verdict']} {rc['reason_codes']}  lane={lane} {codes}  "
+                  f"flags={p.flags}")
+        if res.mentions:
+            print("Attachments named in quoted text")
+            for mn in res.mentions:
+                print(f"  {mn.mentioned_name!r}: {mn.status} "
+                      f"(msg[{msg_index[mn.message_ref]}], same-name parts: "
+                      f"{len(mn.same_name_part_ids)})")
+        same = sum(1 for r in res.recovery if r["identical"])
+        print(f"Recovery from stored email bytes: {same}/{len(res.recovery)} byte-identical")
+        if same != len(res.recovery):
+            failed = True
+        print(f"Content reads: {[(a['part_id'][:8], a['purpose']) for a in res.access_log]}")
 
-    # 5. Door scan of the whole .eml ----------------------------------------
-    print(f"5. Door scan (whole .eml, deadline {deadline_s:g}s from {deadline_source})")
-    declared = read_declared_limits(args.clamd_conf)
-    receipt = door_scan(args.eml, args.clamd_host, args.clamd_port,
-                        deadline_s, deadline_source, declared)
-    print("   receipt =")
-    print("   " + json.dumps(receipt, indent=2).replace("\n", "\n   "))
-    rep.check("door scan admitted", receipt["admitted"], receipt["verdict"])
-    rep.check("receipt hash matches .eml", receipt["object"]["sha256"] == eml_sha)
+    if args.json:
+        out = {"session": d, "ticket_id": res.ticket_id, "status": res.status,
+               "ticket_lane": res.ticket_lane, "ticket_codes": res.ticket_codes,
+               "door_receipt": door, "receipts": res.receipts,
+               "part_lanes": {k: list(v) for k, v in res.part_lanes.items()},
+               "screens": res.screens, "recovery": res.recovery, "run_record": run}
+        with open(args.json, "w", encoding="utf-8", newline="\n") as fh:
+            json.dump(out, fh, indent=2, default=str)
 
-
-    # 6. Two-step active-content screen --------------------------------------
-    print(f"6. PDF active-content screen (pdfid deadline {pdfid_s:g}s, "
-          f"parse deadline {parse_s:g}s)")
-    if pdf_bytes:
-        scr = screen_pdf(pdf_bytes, pdf_name or "attachment.pdf",
-                         pdfid_deadline_s=pdfid_s, parse_deadline_s=parse_s)
-        p, s = scr["pdfid"], scr["structure"]
-        print(f"         pdfid       : ok={p['ok']} error={p['error']}")
-        for kw in SCREEN_KEYWORDS:
-            pc = p["counts"][kw]["count"] if kw in p["counts"] else "n/a"
-            lc = s["token_counts"][kw] if kw in s["token_counts"] else "n/a"
-            print(f"         {kw:<13}: pdfid {pc}, located {lc}")
-        objs = s["objects"]
-        print(f"         pypdf       : ok={s['ok']} error={s['error']} "
-              f"parser messages={s['parser_message_count']}")
-        if "xref_entries" in objs:
-            print(f"         objects     : {objs['xref_entries']} xref, "
-                  f"{objs['object_stream_entries']} in object streams, {objs['orphans']} orphans, "
-                  f"{len(objs['unreadable'])} unreadable")
-        print(f"         parsed hits : {len(s['hits'])}")
-        for h in s["hits"]:
-            print(f"           {h['role']} {h['name']} obj {h['object']} {h['key_path']} "
-                  f"({h['context']}, {h['logical_path'] or h['source']})")
-        print(f"         lane        : {scr['lane']}")
-        for r in scr["reasons"]:
-            print(f"           reason: {r}")
-        if scr["green_evidence"] is not None:
-            print("   green evidence =")
-            print("   " + json.dumps(scr["green_evidence"], indent=2).replace("\n", "\n   "))
-        rep.check("pdfid ran", p["ok"], p["error"] or "")
-        rep.check("structural check ran", s["ok"], s["error"] or "")
-    else:
-        rep.check("PDF screen", False, "no PDF to analyse")
+    if args.persist:
+        from ticketgate import db, store
+        s = db.settings(args.env_file)
+        database = args.database or s["database"]
+        with db.connect(s, database=database, role="app") as conn:
+            store.persist(conn, raw, res, session, run)
+        print(f"Stored ticket {res.ticket_id} in database {database!r} as tg_app")
 
     print()
-    print("RESULT:", "ALL CHECKS PASSED" if rep.failures == 0
-          else f"{rep.failures} CHECK(S) FAILED")
-    return 0 if rep.failures == 0 else 1
+    print("RESULT:", "NOT RELEASED (see lanes above)" if failed else "TICKET GREEN, ALL PARTS LANED")
+    return 1 if failed else 0
 
 
 if __name__ == "__main__":

@@ -22,3 +22,6 @@ Thumbs.db
 
 # Real test input: private and 50 MB, keep out of git
 test_email/
+
+# Generated test fixtures (re-create with tests/fixtures/make_fixtures.py)
+tests/fixtures/out/
