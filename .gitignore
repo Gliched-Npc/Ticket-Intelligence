@@ -1,0 +1,24 @@
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+.pytest_cache/
+
+# Local secrets / overrides
+.env
+docker-compose.override.yml
+
+# Pipeline scratch output (never commit extracted attachments)
+work/
+out/
+*.log
+
+# Editors / OS
+.vscode/
+.idea/
+Thumbs.db
+.DS_Store
+
+# Real test input: private and 50 MB, keep out of git
+test_email/

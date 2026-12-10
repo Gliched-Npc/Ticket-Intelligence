@@ -1,0 +1,7 @@
+# Pinned by version and SHA-256. Install with:
+#   python -m pip install --require-hashes -r requirements.txt
+#
+# pdfid: Didier Stevens' pdfid 0.2.7, packaged as a library by Matteo Lodi
+# (https://github.com/mlodic/pdfid). No dependencies.
+pdfid==1.1.3 \
+    --hash=sha256:9b9b72145a81759c6e9f327eb0e115a30a3fbd140fa5bd5da0d1956ec4c9f65a
