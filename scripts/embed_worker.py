@@ -1,0 +1,174 @@
+"""Embedding worker. Runs in the worker venv (work/.venv-embed), not the app venv.
+
+Protocol: one JSON object per line on stdin, one JSON reply per line on
+stdout. Texts arrive in a JSON file, vectors leave as a .npy file.
+
+    {"op": "count", "in": "texts.json"}            -> {"counts": [...]}
+    {"op": "embed", "in": "texts.json", "out": "v.npy"}
+                                                    -> {"n", "dim", "sha256", "max_tokens", ...}
+    {"op": "stats"}                                 -> peak GPU memory, timings
+    {"op": "quit"}
+
+Before loading, every model file is hashed and compared with --expect; any
+difference stops the worker. A text longer than --max-length tokens is an
+error (never silently truncated). Deterministic settings: float32, no TF32,
+torch deterministic algorithms, fixed batching (texts sorted by length).
+"""
+
+from __future__ import annotations
+
+import argparse
+import hashlib
+import json
+import os
+import platform
+import sys
+import time
+
+_PROTO = sys.stdout
+sys.stdout = sys.stderr          # library output must never reach the protocol stream
+
+
+def reply(obj: dict) -> None:
+    _PROTO.write(json.dumps(obj) + "\n")
+    _PROTO.flush()
+
+
+def sha256_file(path: str) -> str:
+    h = hashlib.sha256()
+    with open(path, "rb") as fh:
+        for chunk in iter(lambda: fh.read(1 << 20), b""):
+            h.update(chunk)
+    return h.hexdigest()
+
+
+def main() -> int:
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--model-dir", required=True)
+    ap.add_argument("--expect", required=True, help="JSON {file: sha256}")
+    ap.add_argument("--revision", required=True)
+    ap.add_argument("--batch-size", type=int, default=16)
+    ap.add_argument("--max-batch-tokens", type=int, default=16384)
+    ap.add_argument("--max-length", type=int, default=8192)
+    ap.add_argument("--device", default="cuda")
+    args = ap.parse_args()
+
+    expect = json.loads(args.expect)
+    bad = []
+    for rel, want in sorted(expect.items()):
+        path = os.path.join(args.model_dir, *rel.split("/"))
+        if not os.path.isfile(path):
+            bad.append(f"{rel}: missing")
+        elif sha256_file(path) != want:
+            bad.append(f"{rel}: hash differs")
+    if bad:
+        reply({"error": "model files do not match the pins: " + "; ".join(bad)})
+        return 2
+
+    os.environ.setdefault("CUBLAS_WORKSPACE_CONFIG", ":4096:8")
+    import numpy as np
+    import torch
+    import transformers
+    from transformers import AutoModel, AutoTokenizer
+
+    torch.backends.cuda.matmul.allow_tf32 = False
+    torch.backends.cudnn.allow_tf32 = False
+    torch.backends.cudnn.benchmark = False
+    torch.use_deterministic_algorithms(True)
+
+    if args.device == "cuda" and not torch.cuda.is_available():
+        reply({"error": "CUDA requested but not available"})
+        return 2
+    device = torch.device(args.device)
+    t0 = time.perf_counter()
+    tok = AutoTokenizer.from_pretrained(args.model_dir, local_files_only=True)
+    model = AutoModel.from_pretrained(args.model_dir, local_files_only=True,
+                                      dtype=torch.float32, attn_implementation="eager")
+    model.eval().to(device)
+    load_s = time.perf_counter() - t0
+    if device.type == "cuda":
+        torch.cuda.reset_peak_memory_stats()
+    stats = {"load_seconds": round(load_s, 3), "embed_seconds": 0.0, "texts_embedded": 0}
+
+    reply({"ready": True, "model_dir_files": expect, "revision": args.revision,
+           "torch": torch.__version__, "transformers": transformers.__version__,
+           "numpy": np.__version__, "python": platform.python_version(),
+           "device": torch.cuda.get_device_name(0) if device.type == "cuda" else "cpu",
+           "cuda": torch.version.cuda, "dtype": "float32", "pooling": "cls",
+           "normalise": "l2", "dim": int(model.config.hidden_size),
+           "max_length": args.max_length, "batch_size": args.batch_size,
+           "max_batch_tokens": args.max_batch_tokens, "attn_implementation": "eager",
+           "deterministic": True, "load_seconds": stats["load_seconds"]})
+
+    def lengths(texts):
+        enc = tok(texts, add_special_tokens=True, truncation=False)
+        return [len(ids) for ids in enc["input_ids"]]
+
+    for line in sys.stdin:
+        line = line.strip()
+        if not line:
+            continue
+        try:
+            msg = json.loads(line)
+            op = msg["op"]
+            if op == "quit":
+                reply({"bye": True})
+                return 0
+            if op == "stats":
+                out = dict(stats)
+                if device.type == "cuda":
+                    out["peak_gpu_mb"] = round(torch.cuda.max_memory_allocated() / 2**20, 1)
+                    out["peak_gpu_reserved_mb"] = round(torch.cuda.max_memory_reserved() / 2**20, 1)
+                reply(out)
+                continue
+            with open(msg["in"], "r", encoding="utf-8") as fh:
+                texts = json.load(fh)
+            if not isinstance(texts, list) or not all(isinstance(t, str) for t in texts):
+                reply({"error": "input must be a JSON list of strings"})
+                continue
+            lens = lengths(texts)
+            if op == "count":
+                reply({"counts": lens})
+                continue
+            if op != "embed":
+                reply({"error": f"unknown op {op!r}"})
+                continue
+            too_long = [i for i, n in enumerate(lens) if n > args.max_length]
+            if too_long:
+                reply({"error": f"{len(too_long)} texts exceed {args.max_length} tokens "
+                                f"(first index {too_long[0]}); refusing to truncate"})
+                continue
+            t1 = time.perf_counter()
+            order = sorted(range(len(texts)), key=lambda i: (lens[i], i))
+            out = np.zeros((len(texts), model.config.hidden_size), dtype=np.float32)
+            batches = []
+            cur = []
+            for i in order:
+                if cur and (len(cur) >= args.batch_size
+                            or (len(cur) + 1) * lens[i] > args.max_batch_tokens):
+                    batches.append(cur)
+                    cur = []
+                cur.append(i)
+            if cur:
+                batches.append(cur)
+            with torch.inference_mode():
+                for b in batches:
+                    enc = tok([texts[i] for i in b], padding=True, truncation=False,
+                              return_tensors="pt").to(device)
+                    h = model(**enc).last_hidden_state[:, 0]
+                    h = torch.nn.functional.normalize(h, p=2, dim=-1)
+                    out[b] = h.float().cpu().numpy()
+            np.save(msg["out"], out, allow_pickle=False)
+            secs = time.perf_counter() - t1
+            stats["embed_seconds"] += secs
+            stats["texts_embedded"] += len(texts)
+            reply({"n": len(texts), "dim": int(out.shape[1]), "sha256": sha256_file(msg["out"]),
+                   "max_tokens": max(lens) if lens else 0, "batches": len(batches),
+                   "seconds": round(secs, 3)})
+        except Exception as exc:  # noqa: BLE001 - reported to the client, which fails closed
+            reply({"error": f"{type(exc).__name__}: {exc}"})
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

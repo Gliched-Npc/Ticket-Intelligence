@@ -1,0 +1,67 @@
+{
+  "version": 1,
+  "created": "2026-12-11",
+  "purpose": "Expected evidence for the synthetic ticket (Task 5b, M8). Not used by any retrieval code.",
+  "document": {
+    "pdf_sha256": "851cae90b7dd6cb19206335bbe75292e2f75b8bf914f3763cbe5e97b7bd05cee",
+    "physical_pages": 3,
+    "page_numbering": "Physical pages 1-3 as built by tests/fixtures/make_fixtures.py synthetic_report_pdf()."
+  },
+  "email_sha256": "c44d3409f29073b7d4d0b9f0531b1fd7e9ce302bec37f972bdd303eae301d7e2",
+  "method": "Every expected item is taken from the fixture source (tests/fixtures/make_fixtures.py: synthetic_report_pdf and SYN_TOP_BODY), which defines the page text and table cells exactly. Written before the retriever was run on these questions; no entry changed after.",
+  "match_rules": {
+    "email": "a hit of kind email_message whose thread_position equals the expected one (0 = top message, 1 = quoted 4 July message)",
+    "pdf": "as in tests/retrieval_gold.json"
+  },
+  "questions": [
+    {
+      "id": "S1",
+      "tags": ["table", "number"],
+      "question": "What were total operating costs in 2031?",
+      "expected": [{"type": "pdf", "page": 2, "kinds": ["table_row", "table"], "row_any": ["Total"]}],
+      "derivation": "Fixture page 2, row 'Total': 900 (2031), 920 (2030), unit £000."
+    },
+    {
+      "id": "S2",
+      "tags": ["table", "bracket_negative"],
+      "question": "How much depreciation was charged in 2030?",
+      "expected": [{"type": "pdf", "page": 2, "kinds": ["table_row", "table"], "row_any": ["Depreciation"]}],
+      "derivation": "Fixture page 2, row 'Depreciation': (300) 2031, (280) 2030."
+    },
+    {
+      "id": "S3",
+      "tags": ["table", "dash"],
+      "question": "Were any grants received in 2031?",
+      "expected": [{"type": "pdf", "page": 2, "kinds": ["table_row", "table"], "row_any": ["Grants received"]}],
+      "derivation": "Fixture page 2, row 'Grants received': '-' in 2031, 50 in 2030."
+    },
+    {
+      "id": "S4",
+      "tags": ["text"],
+      "question": "Why did revenue grow during the year?",
+      "expected": [{"type": "pdf", "page": 1, "kinds": ["paragraph"], "text_any": ["new depots"]}],
+      "derivation": "Fixture page 1, first paragraph: two new depots opened in the north region."
+    },
+    {
+      "id": "S5",
+      "tags": ["text", "number"],
+      "question": "By how much are staff costs expected to rise in 2032?",
+      "expected": [{"type": "pdf", "page": 3, "kinds": ["paragraph"], "text_any": ["4%"]}],
+      "derivation": "Fixture page 3 paragraph: staff costs to rise by 4% in 2032."
+    },
+    {
+      "id": "S6",
+      "tags": ["email"],
+      "question": "Which year's figures should be used for the operating cost review, and what was the original question?",
+      "expected": [{"type": "email", "thread_position": 0}, {"type": "email", "thread_position": 1}],
+      "derivation": "SYN_TOP_BODY: top message says use the 2031 figures; the quoted 4 July 2031 message asks which year to use."
+    },
+    {
+      "id": "S7",
+      "tags": ["no_answer"],
+      "question": "How many full-time employees did the Trust have at year end?",
+      "expected": [],
+      "derivation": "Not in the fixture: no page states a headcount."
+    }
+  ]
+}

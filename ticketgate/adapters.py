@@ -1,0 +1,880 @@
+"""Adapters: fill the standard document model (ticketgate.docmodel).
+
+NativeTextAdapter  reads a PDF's own text layer with pypdfium2.
+FrozenRunAdapter   reads a frozen extraction run (OCR + two table readers)
+                   and binds it to the PDF bytes by SHA-256.
+
+Both take the PDF *bytes* the caller got from the release gate
+(ticketgate.store.fetch_released_part); neither opens a part by path.
+
+Everything here is generic: no page numbers, words or values of any
+particular document. The frozen run's own files say which page is which.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import os
+import statistics
+from dataclasses import dataclass
+
+from ticketgate import docmodel as D
+
+NATIVE_VERSION = "native-text/1"
+FROZEN_VERSION = "frozen-run/1"
+
+
+class AdapterError(Exception):
+    """The source cannot be turned into a document model. Fail closed."""
+
+
+class FrozenRunMismatch(AdapterError):
+    """A frozen file differs from its pinned hash, or the run is not for these bytes."""
+
+
+def _sha256_file(path: str) -> str:
+    h = hashlib.sha256()
+    with open(path, "rb") as fh:
+        for chunk in iter(lambda: fh.read(1 << 20), b""):
+            h.update(chunk)
+    return h.hexdigest()
+
+
+def _read_json(path: str):
+    with open(path, "r", encoding="utf-8") as fh:
+        return json.load(fh)
+
+
+# ---------------------------------------------------------------------------
+# Reading order (generic: one or two columns, full-width blocks break bands)
+# ---------------------------------------------------------------------------
+
+def reading_order(blocks: list[D.Block], page_width: float) -> None:
+    """Set block.order. Full-width blocks split the page into bands; inside a
+    band the left column is read before the right one."""
+    mid = page_width / 2.0
+
+    def col(b: D.Block) -> int:
+        if not b.bbox:
+            return 2
+        x0, _, x1, _ = b.bbox
+        if x1 - x0 > 0.55 * page_width:
+            return 2                     # spanning
+        if (x0 + x1) / 2.0 < mid:
+            return 0
+        return 1
+
+    with_box = [b for b in blocks if b.bbox]
+    without = [b for b in blocks if not b.bbox]
+    with_box.sort(key=lambda b: (b.bbox[1], b.bbox[0]))
+    ordered: list[D.Block] = []
+    band: list[D.Block] = []
+
+    def flush():
+        band.sort(key=lambda b: (col(b), b.bbox[1], b.bbox[0]))
+        ordered.extend(band)
+        band.clear()
+
+    for b in with_box:
+        if col(b) == 2:
+            flush()
+            ordered.append(b)
+        else:
+            band.append(b)
+    flush()
+    ordered.extend(without)
+    for i, b in enumerate(ordered):
+        b.order = i
+    blocks.sort(key=lambda b: b.order)
+
+
+# ---------------------------------------------------------------------------
+# Native text layer
+# ---------------------------------------------------------------------------
+
+@dataclass
+class _Seg:
+    text: str
+    x0: float
+    x1: float
+    top: float
+    bottom: float
+    size: float
+
+
+@dataclass
+class _Line:
+    segs: list[_Seg]
+    top: float
+    bottom: float
+    size: float
+
+    @property
+    def text(self) -> str:
+        return " ".join(s.text for s in self.segs)
+
+    @property
+    def x0(self) -> float:
+        return min(s.x0 for s in self.segs)
+
+    @property
+    def x1(self) -> float:
+        return max(s.x1 for s in self.segs)
+
+
+class NativeTextAdapter:
+    """Pages with a text layer. A page whose layer has fewer than
+    min_chars characters is reported as needing OCR (no blocks)."""
+
+    def __init__(self, *, min_chars: int = 20, column_gap_em: float = 1.5,
+                 heading_ratio: float = 1.2):
+        self.min_chars = min_chars
+        self.column_gap_em = column_gap_em
+        self.heading_ratio = heading_ratio
+
+    def build(self, pdf_bytes: bytes) -> D.Document:
+        import pypdfium2 as pdfium
+        import pypdfium2.raw as pdfium_c
+
+        sha = hashlib.sha256(pdf_bytes).hexdigest()
+        pdf = pdfium.PdfDocument(pdf_bytes)
+        pages: list[D.Page] = []
+        try:
+            for i in range(len(pdf)):
+                page = pdf[i]
+                w, h = page.get_size()
+                tp = page.get_textpage()
+                lines = self._lines(tp, pdfium_c, h)
+                n_chars = tp.count_chars()
+                label = None
+                try:
+                    label = pdf.get_page_label(i) or None
+                except Exception:   # noqa: BLE001 - labels are optional
+                    label = None
+                pg = D.Page(physical=i + 1, printed=label,
+                            printed_source="pdf_page_label" if label else None,
+                            route="TEXT_LAYER" if n_chars >= self.min_chars else "NEEDS_OCR",
+                            route_reason=f"text layer has {n_chars} chars (threshold {self.min_chars})",
+                            coord_space="pt_top_left", size=[w, h])
+                pg.n_source_words = sum(len(ln.text.split()) for ln in lines)
+                if n_chars >= self.min_chars:
+                    pg.blocks = self._blocks(i + 1, lines, w)
+                    reading_order(pg.blocks, w)
+                else:
+                    pg.notes.append("no usable text layer: OCR needed, not available in this adapter")
+                pages.append(pg)
+                tp.close()
+                page.close()
+        finally:
+            pdf.close()
+        D.mark_running_headers(pages)
+        _number_and_label_pages(pages)
+        return D.Document(document_key=sha, source_sha256=sha, adapter="native_text",
+                          adapter_version=NATIVE_VERSION, n_pages=len(pages), pages=pages,
+                          binding={"kind": "native_text", "source_sha256": sha})
+
+    # -- characters -> segments -> lines ------------------------------------
+    def _lines(self, tp, pdfium_c, page_h: float) -> list[_Line]:
+        """Characters grouped into lines by baseline (not by the order or the
+        line breaks pdfium generates), then split into segments at wide gaps."""
+        n = tp.count_chars()
+        chars = []
+        for i in range(n):
+            code = pdfium_c.FPDFText_GetUnicode(tp.raw, i)
+            ch = chr(code) if code else ""
+            if ch in ("\r", "\n", "", "\ufffe", "\uffff"):
+                continue
+            l, b, r, t = tp.get_charbox(i, loose=True)
+            size = float(pdfium_c.FPDFText_GetFontSize(tp.raw, i)) or (t - b)
+            chars.append((ch, l, r, page_h - t, page_h - b, size, i))
+        chars.sort(key=lambda c: (c[4], c[1]))
+        groups: list[list] = []
+        for c in chars:
+            if groups and abs(c[4] - groups[-1][0][4]) <= 0.5 * max(c[5], 1.0):
+                groups[-1].append(c)
+            else:
+                groups.append([c])
+        lines = []
+        for g in groups:
+            g.sort(key=lambda c: (c[1], c[6]))
+            ln = self._make_line([c[:6] for c in g])
+            if ln.segs:
+                lines.append(ln)
+        lines.sort(key=lambda ln: (round(ln.top, 1), ln.x0))
+        return lines
+
+    def _make_line(self, chars) -> _Line:
+        segs: list[_Seg] = []
+        buf = []
+        for c in chars:
+            ch, l, r, top, bottom, size = c
+            if buf:
+                gap = l - buf[-1][2]
+                if gap > self.column_gap_em * max(size, 1.0):
+                    segs.append(self._seg(buf))
+                    buf = []
+            buf.append(c)
+        if buf:
+            segs.append(self._seg(buf))
+        segs = [s for s in segs if s.text.strip()]
+        return _Line(segs=segs, top=min(s.top for s in segs) if segs else 0.0,
+                     bottom=max(s.bottom for s in segs) if segs else 0.0,
+                     size=statistics.median(s.size for s in segs) if segs else 0.0)
+
+    @staticmethod
+    def _seg(buf) -> _Seg:
+        text = "".join(c[0] for c in buf).strip()
+        return _Seg(text=text, x0=min(c[1] for c in buf), x1=max(c[2] for c in buf),
+                    top=min(c[3] for c in buf), bottom=max(c[4] for c in buf),
+                    size=statistics.median(c[5] for c in buf))
+
+    # -- lines -> blocks --------------------------------------------------------
+    def _blocks(self, page_no: int, lines: list[_Line], page_w: float) -> list[D.Block]:
+        if not lines:
+            return []
+        body = statistics.median(ln.size for ln in lines)
+        blocks: list[D.Block] = []
+        i = 0
+        n = 0
+
+        def bid() -> str:
+            nonlocal n
+            n += 1
+            return f"p{page_no:04d}-b{n:03d}"
+
+        while i < len(lines):
+            ln = lines[i]
+            # table: a run of >= 2 consecutive lines with >= 3 segments
+            j = i
+            while j < len(lines) and len(lines[j].segs) >= 3:
+                j += 1
+            if j - i >= 2:
+                title_line = None
+                prev = lines[i - 1] if i > 0 else None
+                if prev is not None and len(prev.segs) == 1 and blocks \
+                        and (ln.top - prev.bottom) < 2.0 * max(ln.size, 1.0) \
+                        and blocks[-1].text.endswith(prev.text):
+                    title_line = prev
+                    last = blocks[-1]
+                    # move the title line out of the previous block into the table
+                    if last.text == prev.text:
+                        blocks.pop()
+                    else:
+                        last.text = last.text[: -len(prev.text)].rstrip("\n")
+                        last.text_norm = D.clean_text(last.text)
+                        last.words = last.text.split()
+                blocks.append(self._table_block(bid(), lines[i:j], title_line, page_no))
+                i = j
+                continue
+            # heading: larger font than the body text
+            if ln.size >= self.heading_ratio * body:
+                k = i + 1
+                while k < len(lines) and lines[k].size >= self.heading_ratio * body \
+                        and len(lines[k].segs) < 3:
+                    k += 1
+                blocks.append(self._text_block(bid(), D.KIND_HEADING, "large_font", lines[i:k]))
+                i = k
+                continue
+            # paragraph: consecutive body lines with a small vertical gap
+            k = i + 1
+            while k < len(lines):
+                nxt = lines[k]
+                gap = nxt.top - lines[k - 1].bottom
+                if len(nxt.segs) >= 3 and k + 1 < len(lines) and len(lines[k + 1].segs) >= 3:
+                    break
+                if nxt.size >= self.heading_ratio * body:
+                    break
+                if gap > 0.8 * max(lines[k - 1].size, 1.0):
+                    break
+                k += 1
+            blocks.append(self._text_block(bid(), D.KIND_PARAGRAPH, "text", lines[i:k]))
+            i = k
+        return blocks
+
+    @staticmethod
+    def _text_block(block_id: str, kind: str, label: str, lines: list[_Line]) -> D.Block:
+        text = "\n".join(ln.text for ln in lines)
+        return D.Block(block_id=block_id, kind=kind, label=label,
+                       bbox=[min(l.x0 for l in lines), min(l.top for l in lines),
+                             max(l.x1 for l in lines), max(l.bottom for l in lines)],
+                       order=0, text=text, text_norm=D.clean_text(text),
+                       provenance=D.PROV_TEXT_LAYER, words=text.split())
+
+    def _table_block(self, block_id: str, lines: list[_Line], title_line: _Line | None,
+                     page_no: int) -> D.Block:
+        template = max(lines, key=lambda ln: len(ln.segs))
+        anchors = [(s.x0, s.x1) for s in template.segs]
+
+        def column_of(seg: _Seg) -> int:
+            best, best_ov = 0, -1e9
+            for c, (a0, a1) in enumerate(anchors):
+                ov = min(seg.x1, a1) - max(seg.x0, a0)
+                if ov > best_ov:
+                    best, best_ov = c, ov
+            return best
+
+        grid: list[list[str | None]] = []
+        for ln in lines:
+            row: list[str | None] = [None] * len(anchors)
+            for s in ln.segs:
+                c = column_of(s)
+                row[c] = s.text if row[c] is None else row[c] + " " + s.text
+            grid.append(row)
+
+        def is_numeric_row(row) -> bool:
+            # column labels such as 2031 or 2024-25 are periods, not values
+            return any(v is not None and "number" in D.parse_number(v)[0]
+                       and not D.is_period_label(v) for v in row[1:])
+
+        header = grid[0] if not is_numeric_row(grid[0]) else None
+        body = grid[1:] if header is not None else grid
+        rows = []
+        for r in body:
+            cells = []
+            for v in r[1:]:
+                if v is None:
+                    cells.append(D.Cell(raw=None, kinds=["missing"], value=None))
+                else:
+                    kinds, value = D.parse_number(v)
+                    cells.append(D.Cell(raw=v, kinds=kinds, value=value))
+            rows.append(D.Row(label=r[0] or "", cells=cells))
+        columns = [h for h in header[1:]] if header is not None else [None] * (len(anchors) - 1)
+        reading = D.Reading(name="text_layer", reader="pdf text layer, columns by x-position",
+                            provenance=D.PROV_TEXT_LAYER, columns=columns,
+                            label_header=header[0] if header is not None else None,
+                            headers_complete=all(bool(c) for c in columns), rows=rows,
+                            arithmetic="NOT_CHECKABLE")
+        reading.arithmetic = D.check_total_rows(reading)
+        reading.passes = reading.arithmetic != "FAIL"
+        title = title_line.text if title_line is not None else None
+        unit, unit_raw = D.find_unit([title or ""] + [h or "" for h in (header or [])])
+        table = D.TableData(table_key=f"p{page_no:04d}-t{block_id[-3:]}", title=title, unit=unit,
+                            unit_raw=unit_raw,
+                            unit_source="title_or_header" if unit else None,
+                            readings={"text_layer": reading}, selected="text_layer",
+                            primary="text_layer", alternate=None,
+                            quality_class=D.Q_STAGE1_ONLY if reading.passes else D.Q_FAILED,
+                            selection_rule="single reading from the text layer; arithmetic "
+                                           "check on 'total' rows")
+        all_lines = ([title_line] if title_line is not None else []) + lines
+        text = "\n".join(ln.text for ln in all_lines)
+        return D.Block(block_id=block_id, kind=D.KIND_TABLE, label="text_layer_table",
+                       bbox=[min(l.x0 for l in all_lines), min(l.top for l in all_lines),
+                             max(l.x1 for l in all_lines), max(l.bottom for l in all_lines)],
+                       order=0, text=text, text_norm=D.clean_text(text),
+                       provenance=D.PROV_TEXT_LAYER, words=text.split(), table=table)
+
+
+def _number_and_label_pages(pages: list[D.Page]) -> None:
+    """Fallback printed label: a running header/footer block that is a bare
+    number on its page. Generic; recorded with its source."""
+    for p in pages:
+        if p.printed is not None:
+            continue
+        for b in p.blocks:
+            t = D.clean_text(b.text)
+            if D.FLAG_RUNNING in b.flags:
+                toks = [x for x in t.replace("|", " ").split() if x.isdigit()]
+                if len(toks) == 1:
+                    p.printed = toks[0]
+                    p.printed_source = "running header/footer number"
+                    break
+
+
+# ---------------------------------------------------------------------------
+# Frozen extraction run
+# ---------------------------------------------------------------------------
+
+HEADING_LABELS = {"paragraph_title", "doc_title", "figure_title", "chart_title", "table_title"}
+OTHER_LABELS = {"header", "footer", "number"}
+VISUAL_LABELS = {"image", "chart", "header_image", "table"}
+
+_CLASS_MAP_PREFIX = [
+    ("stage 1 only", D.Q_STAGE1_ONLY),
+    ("stage 2 selected", D.Q_STAGE2_SELECTED),
+    ("stage 1 selected", D.Q_STAGE1_SELECTED),
+    ("unresolved: both fail", D.Q_FAILED),
+    ("unresolved: both pass", D.Q_UNRESOLVED),   # becomes agreed if numbers are identical
+]
+
+
+def quality_class(entry: dict) -> str:
+    raw = entry["class"]
+    for prefix, q in _CLASS_MAP_PREFIX:
+        if raw.startswith(prefix):
+            if q == D.Q_UNRESOLVED and "numbers_identical" in entry and entry["numbers_identical"] is True:
+                return D.Q_AGREED
+            return q
+    raise AdapterError(f"unknown selection class {raw!r}: refusing to guess a quality class")
+
+
+def _box_overlap(a, b) -> float:
+    w = min(a[2], b[2]) - max(a[0], b[0])
+    h = min(a[3], b[3]) - max(a[1], b[1])
+    return max(0.0, w) * max(0.0, h)
+
+
+def _area(a) -> float:
+    return max(0.0, a[2] - a[0]) * max(0.0, a[3] - a[1])
+
+
+def _inside(pt, box, pad: float = 4.0) -> bool:
+    return box[0] - pad <= pt[0] <= box[2] + pad and box[1] - pad <= pt[1] <= box[3] + pad
+
+
+class FrozenRunAdapter:
+    """Reads a frozen extraction run directory.
+
+    verify(): every file listed in FROZEN.json ("outputs" and "audit") must
+    match its SHA-256; any difference, a missing file or an extra page result
+    raises FrozenRunMismatch. bind(pdf_bytes): the bytes must hash to the
+    run's pdf_sha256 and have as many pages as the run has results.
+
+    Some per-page files the model needs (OCR words, layout regions, table
+    analysis) are not listed in FROZEN.json. They are hashed here, their
+    internal run hashes are checked against FROZEN.json (stage1_hash,
+    analysis_hash) and their OCR line counts against the pinned results, and
+    the whole set is recorded in the binding (aux_manifest_sha256).
+    """
+
+    def __init__(self, run_dir: str):
+        self.run_dir = os.path.abspath(run_dir)
+        self.frozen_path = os.path.join(self.run_dir, "FROZEN.json")
+        self.frozen: dict | None = None
+        self.frozen_sha256: str | None = None
+        self.verified_files = 0
+
+    # -- integrity ---------------------------------------------------------
+    def verify(self) -> dict:
+        if not os.path.isfile(self.frozen_path):
+            raise FrozenRunMismatch("FROZEN.json missing")
+        self.frozen_sha256 = _sha256_file(self.frozen_path)
+        fz = _read_json(self.frozen_path)
+        for key in ("pdf_sha256", "outputs", "audit", "n_result_files", "stage1_hash",
+                    "analysis_hash"):
+            if key not in fz:
+                raise FrozenRunMismatch(f"FROZEN.json has no {key!r}")
+        listed = {}
+        listed.update(fz["outputs"])
+        listed.update(fz["audit"])
+        bad = []
+        for rel, want in sorted(listed.items()):
+            path = os.path.join(self.run_dir, *rel.split("/"))
+            if not os.path.isfile(path):
+                bad.append(f"{rel}: missing")
+                continue
+            got = _sha256_file(path)
+            if got != want:
+                bad.append(f"{rel}: sha256 {got} != pinned {want}")
+        results = sorted(k for k in fz["outputs"] if k.endswith("/result.json"))
+        if len(results) != fz["n_result_files"]:
+            bad.append(f"{len(results)} result files listed, FROZEN says {fz['n_result_files']}")
+        on_disk = []
+        pages_dir = os.path.join(self.run_dir, "pages")
+        if os.path.isdir(pages_dir):
+            for d in sorted(os.listdir(pages_dir)):
+                if os.path.isfile(os.path.join(pages_dir, d, "result.json")):
+                    on_disk.append(f"pages/{d}/result.json")
+        if sorted(on_disk) != results:
+            bad.append("result.json files on disk differ from the frozen list")
+        for need in ("tables_summary.json", "selected_readings.json"):
+            if need not in fz["outputs"]:
+                bad.append(f"{need} is not pinned in FROZEN.json")
+        if bad:
+            raise FrozenRunMismatch("frozen run does not match FROZEN.json: " + "; ".join(bad[:10])
+                                    + (f" (+{len(bad) - 10} more)" if len(bad) > 10 else ""))
+        self.frozen = fz
+        self.verified_files = len(listed)
+        return {"frozen_json_sha256": self.frozen_sha256, "verified_files": len(listed)}
+
+    def bind(self, pdf_bytes: bytes) -> dict:
+        if self.frozen is None:
+            self.verify()
+        fz = self.frozen
+        sha = hashlib.sha256(pdf_bytes).hexdigest()
+        if sha != fz["pdf_sha256"]:
+            raise FrozenRunMismatch(f"PDF sha256 {sha} is not the frozen run's {fz['pdf_sha256']}")
+        import pypdfium2 as pdfium
+        pdf = pdfium.PdfDocument(pdf_bytes)
+        try:
+            n = len(pdf)
+        finally:
+            pdf.close()
+        if n != fz["n_result_files"]:
+            raise FrozenRunMismatch(f"PDF has {n} pages, frozen run has {fz['n_result_files']}")
+        return {"pdf_sha256": sha, "n_pages": n}
+
+    # -- model ---------------------------------------------------------------
+    def build(self, pdf_bytes: bytes) -> D.Document:
+        ver = self.verify()
+        bnd = self.bind(pdf_bytes)
+        fz = self.frozen
+        sel = _read_json(os.path.join(self.run_dir, "selected_readings.json"))
+        summary = _read_json(os.path.join(self.run_dir, "tables_summary.json"))
+        sel_by = {(t["page"], t["table_id"]): t for t in sel["tables"]}
+        sum_by = {(t["page"], t["table_id"]): t for t in summary}
+        aux: dict[str, str] = {}
+        pages: list[D.Page] = []
+        results = sorted(k for k in fz["outputs"] if k.endswith("/result.json"))
+        for rel in results:
+            pdir = os.path.join(self.run_dir, *rel.split("/")[:-1])
+            res = _read_json(os.path.join(pdir, "result.json"))
+            pages.append(self._page(pdir, rel.rsplit("/", 1)[0], res, sel_by, sum_by, aux, sel))
+        pages.sort(key=lambda p: p.physical)
+        if [p.physical for p in pages] != list(range(1, len(pages) + 1)):
+            raise FrozenRunMismatch("page results are not a complete 1..N sequence")
+        D.mark_running_headers(pages)
+        _promote_page_titles(pages)
+        _link_continuations(pages)
+        aux_manifest = D.canonical_json(dict(sorted(aux.items())))
+        binding = {
+            "kind": "frozen_run",
+            "run": os.path.basename(self.run_dir),
+            "frozen_json_sha256": ver["frozen_json_sha256"],
+            "frozen_files_verified": ver["verified_files"],
+            "pdf_sha256": bnd["pdf_sha256"],
+            "pdf_pages": bnd["n_pages"],
+            "config_hash": fz["config_hash"] if "config_hash" in fz else None,
+            "stage1_hash": fz["stage1_hash"],
+            "analysis_hash": fz["analysis_hash"],
+            "stage2_hash": fz["stage2_hash"] if "stage2_hash" in fz else None,
+            "pins": fz["pins"] if "pins" in fz else {},
+            "aux_files": len(aux),
+            "aux_manifest_sha256": hashlib.sha256(aux_manifest.encode("utf-8")).hexdigest(),
+            "aux_note": "words.json, stage1.json, tables.json and chart crops are not listed in "
+                        "FROZEN.json; hashed here and checked against the pinned run hashes",
+        }
+        return D.Document(document_key=bnd["pdf_sha256"], source_sha256=bnd["pdf_sha256"],
+                          adapter="frozen_run", adapter_version=FROZEN_VERSION,
+                          n_pages=len(pages), pages=pages, binding=binding)
+
+    def _aux(self, aux: dict, path: str) -> dict:
+        rel = os.path.relpath(path, self.run_dir).replace(os.sep, "/")
+        aux[rel] = _sha256_file(path)
+        return _read_json(path)
+
+    def _page(self, pdir, rel_dir, res, sel_by, sum_by, aux, sel) -> D.Page:
+        fz = self.frozen
+        phys = res["physical_index"]
+        words = self._aux(aux, os.path.join(pdir, "words.json"))
+        stage1 = self._aux(aux, os.path.join(pdir, "stage1.json"))
+        tables_path = os.path.join(pdir, "tables.json")
+        tables_file = self._aux(aux, tables_path) if os.path.isfile(tables_path) else None
+        if stage1["stage1_hash"] != fz["stage1_hash"]:
+            raise FrozenRunMismatch(f"{rel_dir}/stage1.json is from another stage-1 run")
+        if tables_file is not None and tables_file["analysis_hash"] != fz["analysis_hash"]:
+            raise FrozenRunMismatch(f"{rel_dir}/tables.json is from another analysis run")
+        if len(words["lines"]) != res["ocr"]["n_lines"]:
+            raise FrozenRunMismatch(f"{rel_dir}/words.json has {len(words['lines'])} lines, "
+                                    f"pinned result says {res['ocr']['n_lines']}")
+        size = [float(words["size"][0]), float(words["size"][1])]
+        printed = res["printed_label"]
+        page = D.Page(physical=phys, printed=None if printed is None else str(printed),
+                      printed_source=res["printed_label_source"], route=res["route"],
+                      route_reason=res["route_reason"], coord_space="px150_upright",
+                      size=size, orientation=res["ocr"]["orientation"],
+                      n_source_words=len(_words(words["lines"])))
+        blocks: list[D.Block] = []
+        nb = 0
+
+        def bid(prefix: str = "b") -> str:
+            nonlocal nb
+            nb += 1
+            return f"p{phys:04d}-{prefix}{nb:03d}"
+
+        # regions that can hold text, from the layout model
+        regions = [r for r in stage1["layout_regions"] if r["label"] not in VISUAL_LABELS]
+        table_boxes = [(t, [float(v) for v in t["box_upright_150"]]) for t in res["tables"]]
+        chart_boxes = [(c, [float(v) for v in c["box_upright_150"]]) for c in res["charts"]]
+        tables_meta = {}
+        if tables_file is not None:
+            for t in tables_file["tables"]:
+                tables_meta[t["table_id"]] = t
+
+        assigned: dict[tuple, list[dict]] = {}
+        for ln in words["lines"]:
+            box = [float(v) for v in ln["box"]]
+            centre = ((box[0] + box[2]) / 2.0, (box[1] + box[3]) / 2.0)
+            key = None
+            for t, tb in table_boxes:
+                if _inside(centre, tb):
+                    key = ("table", t["table_id"])
+                    break
+            if key is None:
+                for c, cb in chart_boxes:
+                    if _inside(centre, cb):
+                        key = ("chart", c["region"])
+                        break
+            if key is None:
+                best, best_frac, best_area = None, 0.0, 0.0
+                la = _area(box) or 1.0
+                for ri, r in enumerate(regions):
+                    rb = [float(v) for v in r["coordinate"]]
+                    frac = _box_overlap(box, rb) / la
+                    ra = _area(rb)
+                    if frac > best_frac + 1e-9 or (abs(frac - best_frac) <= 1e-9 and best is not None
+                                                   and ra < best_area):
+                        best, best_frac, best_area = ri, frac, ra
+                key = ("region", best) if best is not None and best_frac >= 0.5 else ("none", None)
+            assigned.setdefault(key, []).append(ln)
+
+        # text regions -> heading / paragraph / other blocks
+        for ri, r in enumerate(regions):
+            lines = assigned[("region", ri)] if ("region", ri) in assigned else []
+            if not lines:
+                continue
+            label = r["label"]
+            kind = D.KIND_HEADING if label in HEADING_LABELS else (
+                D.KIND_OTHER if label in OTHER_LABELS else D.KIND_PARAGRAPH)
+            blocks.append(self._ocr_block(bid(), kind, label, lines, r["score"]))
+        # lines outside every region: consecutive groups become paragraphs
+        if ("none", None) in assigned:
+            loose = sorted(assigned[("none", None)], key=lambda l: (l["box"][1], l["box"][0]))
+            group: list[dict] = []
+            for ln in loose:
+                if group:
+                    prev = group[-1]
+                    h = max(prev["box"][3] - prev["box"][1], 1.0)
+                    if ln["box"][1] - prev["box"][3] > 1.0 * h or \
+                            abs(ln["box"][0] - group[0]["box"][0]) > 0.3 * size[0]:
+                        blocks.append(self._ocr_block(bid(), D.KIND_PARAGRAPH, "no_layout_region",
+                                                      group, None))
+                        group = []
+                group.append(ln)
+            if group:
+                blocks.append(self._ocr_block(bid(), D.KIND_PARAGRAPH, "no_layout_region", group, None))
+
+        # tables
+        for t, tb in table_boxes:
+            lines = assigned[("table", t["table_id"])] if ("table", t["table_id"]) in assigned else []
+            key = (phys, t["table_id"])
+            if key not in sel_by:
+                raise FrozenRunMismatch(f"page {phys} table {t['table_id']} has no selection entry")
+            table = self._table(phys, t, tables_meta[t["table_id"]] if t["table_id"] in tables_meta
+                                else None, sel_by[key], sum_by[key] if key in sum_by else None, sel)
+            text = "\n".join(l["text"] for l in sorted(lines, key=lambda l: (l["box"][1], l["box"][0])))
+            blocks.append(D.Block(block_id=bid("t"), kind=D.KIND_TABLE, label="table", bbox=tb,
+                                  order=0, text=text, text_norm=D.clean_text(text),
+                                  provenance=D.PROV_STAGE2 if table.primary == "stage2" else D.PROV_STAGE1,
+                                  words=_words(lines), table=table))
+
+        # charts and images: not read
+        for c, cb in chart_boxes:
+            lines = assigned[("chart", c["region"])] if ("chart", c["region"]) in assigned else []
+            text = "\n".join(l["text"] for l in sorted(lines, key=lambda l: (l["box"][1], l["box"][0])))
+            crop_rel = c["crop"].replace("\\", "/") if c["crop"] else None
+            crop_sha = None
+            if crop_rel:
+                crop_path = os.path.join(self.run_dir, *crop_rel.split("/"))
+                if os.path.isfile(crop_path):
+                    crop_sha = _sha256_file(crop_path)
+                    aux[crop_rel] = crop_sha
+            blocks.append(D.Block(block_id=bid("c"), kind=D.KIND_CHART, label=c["label"], bbox=cb,
+                                  order=0, text=text, text_norm=D.clean_text(text),
+                                  provenance=D.PROV_OCR, words=_words(lines),
+                                  chart={"status": D.CHART_NOT_READ, "source_status": c["status"],
+                                         "region": c["region"], "crop": crop_rel,
+                                         "crop_sha256": crop_sha, "caption": None}))
+        reading_order(blocks, size[0])
+        _attach_captions(blocks, size)
+        page.blocks = blocks
+        if not blocks:
+            page.blank = True
+            page.notes.append("no OCR text, no table and no chart region on this page")
+        return page
+
+    @staticmethod
+    def _ocr_block(block_id, kind, label, lines, score) -> D.Block:
+        lines = sorted(lines, key=lambda l: (l["box"][1], l["box"][0]))
+        text = "\n".join(l["text"] for l in lines)
+        box = [min(l["box"][0] for l in lines), min(l["box"][1] for l in lines),
+               max(l["box"][2] for l in lines), max(l["box"][3] for l in lines)]
+        flags = []
+        low = [l["score"] for l in lines if l["score"] < 0.8]
+        if low:
+            flags.append(f"low_ocr_score_lines:{len(low)}")
+        return D.Block(block_id=block_id, kind=kind, label=label, bbox=[float(v) for v in box],
+                       order=0, text=text, text_norm=D.clean_text(text), provenance=D.PROV_OCR,
+                       words=_words(lines), flags=flags, score=score)
+
+    def _table(self, phys, t, meta, sel_entry, sum_entry, sel) -> D.TableData:
+        readings: dict[str, D.Reading] = {}
+        s1 = t["stage1"]
+        rb = meta["rebuild"] if meta is not None and "rebuild" in meta else None
+        s1_rows = s1["rows"] if s1["rows"] is not None else []
+        s1_arith = s1["arithmetic"]["status"] if isinstance(s1["arithmetic"], dict) else "NOT_READ"
+        n_cols = max([len(r["reading_by_x"]) for r in s1_rows] or [0])
+        cols: list[str | None] = [None] * n_cols
+        label_header = None
+        if rb is not None and "column_header_labels" in rb:
+            labels = list(rb["column_header_labels"])
+            for i in range(min(len(labels), n_cols)):
+                cols[i] = labels[i] if labels[i] else None
+            label_header = rb["label_header"] if "label_header" in rb else None
+        r1 = D.Reading(name="stage1", reader=s1["reader"], provenance=D.PROV_STAGE1, columns=cols,
+                       label_header=label_header,
+                       headers_complete=n_cols > 0 and all(bool(c) for c in cols),
+                       rows=[_row(r, n_cols, stage=1) for r in s1_rows],
+                       arithmetic=s1_arith)
+        if s1["rows"] is None:
+            r1.flags.append("stage1_no_rows: structure not read")
+        if "stage1" in sel_entry:
+            r1.passes = sel_entry["stage1"]["passes"]
+            if sel_entry["stage1"]["row_flags"]:
+                r1.flags.append(f"row_flags:{sel_entry['stage1']['row_flags']}")
+        readings["stage1"] = r1
+        s2 = t["stage2"]
+        flags: list[str] = []
+        if isinstance(s2, dict) and "rows" in s2:
+            rows2 = s2["rows"]
+            n2 = max([len(r["reading_by_x"]) for r in rows2] or [0])
+            # header rows: leading rows whose every filled cell has words or a
+            # period label (a date such as "31 March 2025" is a header, not a value)
+            head_n = 0
+            for r in rows2:
+                cells = [c for c in r["reading_by_x"] if c is not None]
+                if not cells:
+                    break
+                if not all("text" in c["kinds"] or "year" in c["kinds"] for c in cells):
+                    break
+                head_n += 1
+            cols2: list[str | None] = [None] * n2
+            for r in rows2[:head_n]:
+                cells = list(r["reading_by_x"]) + [None] * (n2 - len(r["reading_by_x"]))
+                filled = sum(1 for c in cells if c is not None and c["raw"])
+                left = None
+                for i, c in enumerate(cells[:n2]):
+                    text = c["raw"] if c is not None and c["raw"] else None
+                    if text is None and left is not None and filled < n2:
+                        text = left          # spanning header: empty cell right of a filled one
+                    if text is not None:
+                        cols2[i] = text if cols2[i] is None else cols2[i] + " " + text
+                        left = text
+            lh = " ".join(r["label"] for r in rows2[:head_n] if r["label"]) or None
+            r2 = D.Reading(name="stage2", reader=s2["reader"], provenance=D.PROV_STAGE2,
+                           columns=cols2, label_header=lh,
+                           headers_complete=n2 > 0 and all(bool(c) for c in cols2),
+                           rows=[_row(r, n2, stage=2) for r in rows2[head_n:]],
+                           arithmetic=s2["arithmetic"]["status"])
+            if "stage2" in sel_entry:
+                r2.passes = sel_entry["stage2"]["passes"]
+                if sel_entry["stage2"]["row_flags"]:
+                    r2.flags.append(f"row_flags:{sel_entry['stage2']['row_flags']}")
+            if s2["unresolved"]:
+                r2.flags.append("stage2_read_unresolved")
+            if s2["row_check"]:
+                r2.flags.append(f"row_check:{len(s2['row_check'])}")
+            readings["stage2"] = r2
+        elif isinstance(s2, str):
+            flags.append("stage2: " + s2)
+        q = quality_class(sel_entry)
+        selected = sel_entry["selected"]
+        if selected is not None and selected not in readings:
+            raise FrozenRunMismatch(f"page {phys} table {t['table_id']}: selected reading "
+                                    f"{selected!r} is not in the result")
+        if selected is not None:
+            primary = selected
+        elif "stage2" in readings:
+            primary = "stage2"
+            flags.append("no reading selected: stage2 shown first by rule (the escalated reader); "
+                         "stage1 kept as the alternate")
+        else:
+            primary = "stage1"
+        others = [k for k in readings if k != primary]
+        decision = t["decision"]["decision"] if isinstance(t["decision"], dict) else str(t["decision"])
+        if t["decision"]["triggered"] if isinstance(t["decision"], dict) else False:
+            flags.append("escalated: " + ", ".join(t["decision"]["triggered"]))
+        unit = dict(t["unit"])
+        if unit["unit"] is None:
+            prim = readings[primary]
+            u, raw = D.find_unit([prim.label_header or ""] + [c or "" for c in prim.columns])
+            if u is not None:
+                unit = {"unit": u, "raw": raw, "source": "column or label header (derived)"}
+        return D.TableData(table_key=f"p{phys:04d}-t{t['table_id']}", title=t["title"],
+                           unit=unit["unit"], unit_raw=unit["raw"], unit_source=unit["source"],
+                           readings=readings, selected=selected, primary=primary,
+                           alternate=others[0] if others else None, quality_class=q,
+                           selection_rule=sel["rule"], selection_class_raw=sel_entry["class"],
+                           decision=decision, flags=flags)
+
+
+def _words(lines: list[dict]) -> list[str]:
+    out: list[str] = []
+    for l in lines:
+        if "words" in l and l["words"]:
+            out.extend(w["text"] for w in l["words"] if w["text"].strip())
+        else:
+            out.extend(l["text"].split())
+    return out
+
+
+def _row(r: dict, n_cols: int, *, stage: int) -> D.Row:
+    cells: list[D.Cell] = []
+    src = list(r["reading_by_x"]) + [None] * (n_cols - len(r["reading_by_x"]))
+    for c in src[:n_cols]:
+        if c is None:
+            cells.append(D.Cell(raw=None, kinds=["missing"], value=None))
+        else:
+            cells.append(D.Cell(raw=c["raw"], kinds=list(c["kinds"]), value=c["value"]))
+    flags = []
+    if stage == 1:
+        if "collisions_by_x" in r and r["collisions_by_x"]:
+            flags.append("collision")
+        if "unread_marks" in r and r["unread_marks"]:
+            flags.append("unread_marks")
+    return D.Row(label=r["label"] or "", cells=cells, flags=flags)
+
+
+def _attach_captions(blocks: list[D.Block], size: list[float]) -> None:
+    """Nearby caption text for chart blocks: the closest heading or paragraph
+    block just above or below, overlapping horizontally."""
+    near = 0.08 * size[1]
+    for b in blocks:
+        if b.kind != D.KIND_CHART or not b.bbox:
+            continue
+        best, best_d = None, None
+        for o in blocks:
+            if o is b or o.kind not in (D.KIND_HEADING, D.KIND_PARAGRAPH) or not o.bbox:
+                continue
+            if min(o.bbox[2], b.bbox[2]) - max(o.bbox[0], b.bbox[0]) <= 0:
+                continue
+            if o.bbox[3] <= b.bbox[1]:
+                d = b.bbox[1] - o.bbox[3]
+            elif o.bbox[1] >= b.bbox[3]:
+                d = o.bbox[1] - b.bbox[3]
+            else:
+                continue
+            pref = 0 if o.label in ("chart_title", "figure_title") else 1
+            if d <= near and (best_d is None or (pref, d) < best_d):
+                best, best_d = o, (pref, d)
+        if best is not None:
+            b.chart["caption"] = best.text
+            b.chart["caption_block"] = best.block_id
+
+
+def _promote_page_titles(pages: list[D.Page]) -> None:
+    """A block the layout model calls a page 'header' that does NOT repeat
+    across pages is a page title, not furniture: make it a heading (flagged)."""
+    for p in pages:
+        for b in p.blocks:
+            if b.label == "header" and b.kind == D.KIND_OTHER and D.FLAG_RUNNING not in b.flags:
+                b.kind = D.KIND_HEADING
+                b.flags.append("kind_was:other")
+
+
+def _link_continuations(pages: list[D.Page]) -> None:
+    """Hint only: a table at the top of a page with no title, whose column
+    count equals the last table on the previous page, may continue it."""
+    prev_last: D.TableData | None = None
+    for p in pages:
+        tables = [b for b in p.blocks if b.kind == D.KIND_TABLE and b.table is not None]
+        if tables and prev_last is not None:
+            first = tables[0].table
+            n_first = len(first.readings[first.primary].columns)
+            n_prev = len(prev_last.readings[prev_last.primary].columns)
+            title = (first.title or "").lower()
+            if (not first.title or "continued" in title) and n_first == n_prev and n_first > 0:
+                first.continuation_of = prev_last.table_key
+                first.flags.append(f"possible continuation of {prev_last.table_key}")
+        prev_last = tables[-1].table if tables else None

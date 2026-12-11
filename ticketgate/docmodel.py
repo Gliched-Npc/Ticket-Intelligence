@@ -1,0 +1,322 @@
+"""One standard document model, filled by adapters (ticketgate.adapters).
+
+    Document -> pages -> blocks
+
+A page has its physical index (1-based position in the file), the printed
+label as found on the page (or None), and the route that produced its
+content (text layer, OCR). A block has a kind (heading, paragraph, table,
+chart, other), a box, a reading-order position, its raw text and a cleaned
+copy, and its provenance (text_layer, ocr, stage1, stage2).
+
+Raw text is never replaced. Cleaning writes a second field (text_norm):
+whitespace collapsed and dash glyphs unified. Running headers and footers
+are found by repetition across pages and flagged, never deleted.
+
+Tables keep both readings when there are two. The selected reading and the
+alternate are labels on top of the readings, not replacements.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import math
+import re
+import unicodedata
+from dataclasses import asdict, dataclass, field
+
+KIND_HEADING = "heading"
+KIND_PARAGRAPH = "paragraph"
+KIND_TABLE = "table"
+KIND_CHART = "chart"
+KIND_OTHER = "other"
+KINDS = (KIND_HEADING, KIND_PARAGRAPH, KIND_TABLE, KIND_CHART, KIND_OTHER)
+
+PROV_TEXT_LAYER = "text_layer"
+PROV_OCR = "ocr"
+PROV_STAGE1 = "stage1"
+PROV_STAGE2 = "stage2"
+PROVENANCES = (PROV_TEXT_LAYER, PROV_OCR, PROV_STAGE1, PROV_STAGE2)
+
+# Table quality classes.
+Q_AGREED = "agreed"                    # two readings, both pass, same numbers
+Q_STAGE1_ONLY = "stage1_only"          # one reading; no second read was made
+Q_STAGE1_SELECTED = "stage1_selected"  # two readings, only stage 1 passes
+Q_STAGE2_SELECTED = "stage2_selected"  # two readings, only stage 2 passes
+Q_UNRESOLVED = "unresolved"            # two readings, both pass, numbers differ
+Q_FAILED = "failed"                    # every reading fails its checks
+QUALITY_CLASSES = (Q_AGREED, Q_STAGE1_ONLY, Q_STAGE1_SELECTED, Q_STAGE2_SELECTED,
+                   Q_UNRESOLVED, Q_FAILED)
+
+FLAG_RUNNING = "running_header_footer"
+CHART_NOT_READ = "not read"
+
+# Dash-like glyphs that cleaning maps to "-" (in text_norm only).
+_DASHES = "‐‑‒–—―−﹘﹣－"
+_DASH_RE = re.compile("[" + _DASHES + "]")
+_WS_RE = re.compile(r"\s+")
+
+
+def clean_text(raw: str) -> str:
+    """Second field only: NFC, dash glyphs to '-', whitespace collapsed."""
+    t = unicodedata.normalize("NFC", raw)
+    t = t.replace(" ", " ").replace(" ", " ")
+    t = _DASH_RE.sub("-", t)
+    return _WS_RE.sub(" ", t).strip()
+
+
+def sha256_text(text: str) -> str:
+    return hashlib.sha256(text.encode("utf-8")).hexdigest()
+
+
+@dataclass
+class Cell:
+    raw: str | None                 # None: no cell read in this column
+    kinds: list[str] = field(default_factory=list)
+    value: float | None = None
+
+
+@dataclass
+class Row:
+    label: str
+    cells: list[Cell]
+    flags: list[str] = field(default_factory=list)
+
+
+@dataclass
+class Reading:
+    name: str                       # "stage1" | "stage2" | "text_layer"
+    reader: str
+    provenance: str
+    columns: list[str | None]       # header per value column (None: unknown)
+    label_header: str | None
+    headers_complete: bool
+    rows: list[Row]
+    arithmetic: str                 # PASS | FAIL | NOT_CHECKABLE | ...
+    passes: bool | None = None      # from the selection rule, when known
+    flags: list[str] = field(default_factory=list)
+
+
+@dataclass
+class TableData:
+    table_key: str                  # unique inside the document
+    title: str | None
+    unit: str | None
+    unit_raw: str | None
+    unit_source: str | None
+    readings: dict[str, Reading]    # every reading, never overwritten
+    selected: str | None            # name of the selected reading, or None
+    primary: str                    # reading shown first in chunks
+    alternate: str | None           # the other reading, if any
+    quality_class: str
+    selection_rule: str | None = None
+    selection_class_raw: str | None = None
+    decision: str | None = None
+    flags: list[str] = field(default_factory=list)
+    continuation_of: str | None = None   # table_key of an earlier part, if detected
+
+
+@dataclass
+class Block:
+    block_id: str
+    kind: str
+    label: str                      # finer label from the source (layout class etc.)
+    bbox: list[float] | None
+    order: int                      # reading order on the page
+    text: str                       # raw, as read
+    text_norm: str                  # cleaned copy
+    provenance: str
+    words: list[str] = field(default_factory=list)   # raw word tokens (for conservation)
+    flags: list[str] = field(default_factory=list)
+    score: float | None = None
+    table: TableData | None = None
+    chart: dict | None = None       # {"status", "crop", "caption", "region"}
+
+
+@dataclass
+class Page:
+    physical: int                   # 1-based position in the file
+    printed: str | None             # label printed on the page, if found
+    printed_source: str | None
+    route: str                      # TEXT_LAYER | SCANNED | ...
+    route_reason: str | None
+    coord_space: str                # what bbox numbers mean
+    size: list[float] | None
+    blocks: list[Block] = field(default_factory=list)
+    blank: bool = False
+    notes: list[str] = field(default_factory=list)
+    orientation: dict | None = None
+    n_source_words: int = 0          # words the source gave for this page (conservation)
+
+
+@dataclass
+class Document:
+    document_key: str               # sha256 of the source bytes
+    source_sha256: str
+    adapter: str
+    adapter_version: str
+    n_pages: int
+    pages: list[Page]
+    binding: dict                   # how the content is tied to the source bytes
+    notes: list[str] = field(default_factory=list)
+
+    def to_dict(self) -> dict:
+        return asdict(self)
+
+    def model_sha256(self) -> str:
+        return hashlib.sha256(canonical_json(self.to_dict()).encode("utf-8")).hexdigest()
+
+    def blocks(self):
+        for p in self.pages:
+            for b in p.blocks:
+                yield p, b
+
+
+def canonical_json(obj) -> str:
+    return json.dumps(obj, sort_keys=True, ensure_ascii=False, separators=(",", ":"),
+                      allow_nan=False)
+
+
+# ---------------------------------------------------------------------------
+# Generic helpers used by the adapters
+# ---------------------------------------------------------------------------
+
+_DIGITS = re.compile(r"\d+")
+
+
+def repetition_key(text: str) -> str:
+    """Text with numbers masked, for finding repeated running headers/footers."""
+    return _DIGITS.sub("#", clean_text(text).lower())
+
+
+def mark_running_headers(pages: list[Page], *, edge_frac: float = 0.10,
+                         min_pages: int = 3, min_share: float = 0.05) -> int:
+    """Flag blocks whose masked text repeats near the top or bottom edge on
+    many pages. Generic: nothing about any particular document. Returns the
+    number of blocks flagged. Blocks are flagged, never removed."""
+    seen: dict[str, set[int]] = {}
+    cand: list[tuple[str, Block]] = []
+    for p in pages:
+        if not p.size:
+            continue
+        h = p.size[1]
+        for b in p.blocks:
+            if b.kind in (KIND_TABLE, KIND_CHART) or not b.bbox or not b.text.strip():
+                continue
+            near_edge = b.bbox[1] <= edge_frac * h or b.bbox[3] >= (1 - edge_frac) * h
+            if not near_edge:
+                continue
+            k = repetition_key(b.text)
+            if not k or len(k) > 200:
+                continue
+            seen.setdefault(k, set()).add(p.physical)
+            cand.append((k, b))
+    need = max(min_pages, math.ceil(min_share * len(pages)))
+    n = 0
+    for k, b in cand:
+        if len(seen[k]) >= need and FLAG_RUNNING not in b.flags:
+            b.flags.append(FLAG_RUNNING)
+            if b.kind != KIND_OTHER:          # page furniture, not body text; text kept
+                b.flags.append(f"kind_was:{b.kind}")
+                b.kind = KIND_OTHER
+            n += 1
+    return n
+
+
+_NUM_RE = re.compile(r"^\(?[-−–]?[£$€]?\d[\d,]*(\.\d+)?%?\)?$")
+
+
+def parse_number(raw: str) -> tuple[list[str], float | None]:
+    """Kinds and value of a table cell. '(300)' -> -300, '-' -> dash, '1,200' -> 1200."""
+    s = clean_text(raw)
+    if s == "":
+        return ["empty"], None
+    if s in ("-", "--", "—"):
+        return ["dash_empty"], None
+    if _NUM_RE.match(s):
+        neg = False
+        core = s
+        if core.startswith("(") and core.endswith(")"):
+            neg = True
+            core = core[1:-1]
+        core = core.replace(",", "").replace("%", "").strip().lstrip("£$€")
+        if core[:1] in ("-", "−", "–"):
+            neg = not neg
+            core = core[1:].lstrip("£$€")
+        try:
+            v = float(core)
+        except ValueError:
+            return ["text"], None
+        kinds = ["number"]
+        if s.startswith("("):
+            kinds.append("bracket_negative")
+        if s.endswith("%"):
+            kinds.append("percent")
+        return kinds, -v if neg else v
+    return ["text"], None
+
+
+_PERIOD_RE = re.compile(r"^(19|20)\d\d([-/](\d\d|(19|20)\d\d))?$")
+
+
+def is_period_label(raw: str) -> bool:
+    """A year or financial-year label (2031, 2024-25, 2024/2025)."""
+    return bool(_PERIOD_RE.match(clean_text(raw)))
+
+
+_UNIT_RE = re.compile(r"(£\s?'?000s?|£\s?m(?:illion)?\b|£\s?bn\b|\$\s?'?000|\$\s?m\b|€\s?'?000|"
+                      r"€\s?m\b|\bthousands?\b|\bmillions?\b|\bbillions?\b|%)", re.I)
+
+
+def find_unit(texts: list[str]) -> tuple[str | None, str | None]:
+    """First unit marker in the given texts (title, header). (normalised, raw)."""
+    for t in texts:
+        if not t:
+            continue
+        m = _UNIT_RE.search(t)
+        if m:
+            raw = m.group(1)
+            norm = re.sub(r"[\s']", "", raw).lower().replace("000s", "000")
+            return norm, raw
+    return None, None
+
+
+def check_total_rows(reading: Reading) -> str:
+    """Generic arithmetic check: a row labelled 'total...' should equal the
+    sum of the value rows above it (since the previous total). PASS if every
+    checkable total agrees, FAIL if any disagrees, NOT_CHECKABLE otherwise."""
+    checked = 0
+    failed = 0
+    start = 0
+    for i, row in enumerate(reading.rows):
+        if not clean_text(row.label).lower().startswith("total"):
+            continue
+        above = reading.rows[start:i]
+        start = i + 1
+        if not above:
+            continue
+        for c, cell in enumerate(row.cells):
+            if cell.value is None:
+                continue
+            vals = []
+            ok = True
+            for r in above:
+                if c >= len(r.cells):
+                    ok = False
+                    break
+                rc = r.cells[c]
+                if rc.value is not None:
+                    vals.append(rc.value)
+                elif "dash_empty" in rc.kinds or "empty" in rc.kinds:
+                    vals.append(0.0)
+                else:
+                    ok = False
+                    break
+            if not ok or not vals:
+                continue
+            checked += 1
+            if abs(sum(vals) - cell.value) > 0.5:
+                failed += 1
+    if checked == 0:
+        return "NOT_CHECKABLE"
+    return "FAIL" if failed else "PASS"

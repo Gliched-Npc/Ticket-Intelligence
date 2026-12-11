@@ -4,9 +4,11 @@ Snapshot as of 2026-12-11. Deadline: Sat 12 Dec 2026.
 
 The pipeline goal: an email (.eml) with attachments goes through intake,
 malware scan, parse, page accounting, OCR, chunking, embedding, storage,
-indexing, retrieval and cited answers. Done so far: everything up to and
-including the gate (intake, scan, lanes, storage, release). Everything after
-the gate is not started in this repository.
+indexing, retrieval and cited answers. Done so far: the gate (intake,
+scan, lanes, storage, release) and Task 5b (document model, chunking,
+embeddings, pgvector storage, hybrid retrieval, evaluation). Not started:
+answering with an LLM (Task 5c). Task 5b details and numbers:
+`docs/5b_progress.md`.
 
 ## Commits
 
@@ -15,7 +17,8 @@ the gate is not started in this repository.
 | `34ef6dc` | Docker stack (Postgres + pgvector, ClamAV), input verification, door scan, pdfid, password hardening |
 | `8038cdd` | Task 3b: two-step PDF screen (pdfid + pypdf), `ticketgate` package, tests |
 | `5a5e9a7` | Task 5a: generic intake, per-part scans, stored lanes, database, gate tests |
-| uncommitted | Task 5a close: NEEDS_ATTENTION, duplicate expiry, trigger freeze (migration 004), append-only proof, mutation check, dict-get test, EICAR self-test |
+| `762f309` | Task 5a close: NEEDS_ATTENTION, duplicate expiry, trigger freeze (migration 004), append-only proof, mutation check, dict-get test, EICAR self-test |
+| uncommitted | Task 5b: migration 005, `docmodel`, `adapters`, `chunking`, `conservation`, `embedding`, `ragstore`, `retrieve`, build and eval scripts, gold files, tests |
 
 ## Rules in force
 
@@ -49,8 +52,26 @@ Real test email (50,091,840 bytes, sha256 `a65dec29…a805`), run through
 - Two quoted earlier messages were found in the body and recorded with
   their dates exactly as written.
 
-Tests: 307 passed, 0 skipped, in each of 3 full runs (with `RUN_SLOW=1 CLAMD_TESTS=1`).
-Mutation check: 24 of 24 rule breaks caught by a failing test.
+Task 5a tests: 307 passed, 0 skipped, in each of 3 full runs (with
+`RUN_SLOW=1 CLAMD_TESTS=1`). Mutation check: 24 of 24 rule breaks caught by
+a failing test (not re-run for Task 5b).
+
+Task 5b, on the same ticket (details in `docs/5b_progress.md`):
+
+- Frozen run `work/extract_run` verified (259 pinned files) and bound by the
+  PDF sha256 read through the gate; binding stored in `tg.documents`.
+- Build `376058d9-8ddb-4059-8dd2-dbe77e11edf4` (latest sealed): 3,311
+  chunks; conservation 0 uncovered words of 101,131; built = stored =
+  embedded = indexed (sets and hashes); re-embedding bit-identical; HNSW vs
+  exact recall 1.0.
+- Retrieval, 26 answerable gold questions: pre-registered result (build 1)
+  hit@10 0.731, MRR 0.412; after rule changes chosen by looking at the
+  failures (build 2) hit@10 0.846, MRR 0.475. The no-answer question
+  returns evidence in both (wrong).
+
+Tests after Task 5b: 372 passed, 0 skipped, in 1 full run (with
+`RUN_SLOW=1 CLAMD_TESTS=1`, 84 s). The 5b tests use the hash embedder, not
+bge-m3; the GPU path was checked by the builds above, not by pytest.
 
 ## How the gate works
 
@@ -105,19 +126,28 @@ switch event triggers off; the app never connects as superuser.
   40 of 40 runs alone.
 - **Run records** of the real run show commit `5a5e9a7` marked dirty,
   because the close-out work is not committed.
-- **Not started here:** page accounting, OCR, chunking, embedding, pgvector
-  indexing, retrieval, cited answers. Extraction work exists outside the
-  repository; see the next section.
+- **Not started here:** cited answers (Task 5c). OCR/extraction exists
+  outside the repository (next section); Task 5b reads its frozen output.
+- **No-answer detection does not work:** a candidate counts as evidence at
+  dense similarity ≥ 0.45 or on any exact term (a year matches almost
+  anywhere). Both no-answer questions (real and synthetic) returned
+  evidence. Left untuned; needs data that is not the test set.
+- **Retrieval misses:** E1, E5, E6, E12 not in the top 10 after the rule
+  changes; reasons in `docs/5b_progress.md`.
+- **Semantic split** never ran on the real document (no paragraph over 512
+  tokens); tested only on the synthetic one with a limit of 8.
+- **Frozen aux files** (`words.json`, `stage1.json`, `tables.json`, chart
+  crops) are not in FROZEN.json; they are hashed at bind time and checked
+  against the pinned run hashes, which is weaker than a direct pin.
+- **GPU memory:** peak reserved 18.8 GB on an 8 GB card in build 2 (spill
+  to shared memory; allocated peak 5.8 GB). It ran, but slowly.
 
 ## Extraction (outside the repo)
 
-Task 6 (extraction) is built and tested on pages 85, 111, 112 and 113 in
-`work/extract/`, which git ignores. The full run has not been launched.
-When it runs, its progress file will be `work/extract_run/progress.txt`.
-The launch command is in the Task 6 report.
-
-Not tested: killing the run in the middle of a page, the chart crops, and
-the retry after runaway output.
+Task 6 (extraction) ran over all 254 pages into `work/extract_run`, which
+is frozen: `work/extract_run/FROZEN.json` pins its outputs. It must not be
+modified; `FrozenRunAdapter.verify()` checks every pinned hash before use
+and fails on any difference.
 
 ## Commands
 
@@ -129,6 +159,10 @@ docker compose up -d                                          # Postgres :5433, 
 .venv/Scripts/python -m pytest                                # fast tests
 RUN_SLOW=1 CLAMD_TESTS=1 .venv/Scripts/python -m pytest       # everything
 .venv/Scripts/python -I scripts/mutation_check.py             # about 30 minutes
+
+# Task 5b (worker venv work/.venv-embed, GPU)
+.venv/Scripts/python -I scripts/build_index.py --ticket <id> --user <user> --frozen-run work/extract_run
+.venv/Scripts/python -I scripts/eval_retrieval.py --gold tests/retrieval_gold.json --ticket <id> --user <user>
 ```
 
 See `README.md` for setup, configuration and details.

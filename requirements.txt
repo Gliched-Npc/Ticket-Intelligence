@@ -22,3 +22,14 @@ typing-extensions==4.16.0 \
     --hash=sha256:481caa481374e813c1b176ada14e97f1f67a4539ce9cfeb3f350d78d6370c2e8
 tzdata==2026.6 ; sys_platform == "win32" \
     --hash=sha256:0a10eec6e13ef16b627fabed9a5f2ba61a62b1c67f327305f4e7e412a70b4aec
+
+# pypdfium2: PDFium bindings, used to read a PDF's text layer (NativeTextAdapter)
+# and to render pages. Bundles a compiled PDFium; hashes for Windows and Linux.
+pypdfium2==5.7.1 \
+    --hash=sha256:fdf117af26bd310f4f176b3cf0e2e23f0f800e48dcf2bcf6c2cca0de3326f5cb \
+    --hash=sha256:fc2cdf603ac766b91b7c1b455197ec1c3471089d75f999b046edb65ed6cedd80
+
+# numpy: vectors exchanged with the embedding worker (.npy), norms, exact search.
+numpy==2.4.6 \
+    --hash=sha256:1e254a00cdf42b1e4d5b3d68d33af63268d41340d8885df2ab6470f2e1500147 \
+    --hash=sha256:89cd468399cfd2504718f0ba50e410dca55a170b61a02ad92bb18c8a65186e93

@@ -25,6 +25,8 @@ BUILDERS = {
     "quoted_no_attachment_eml": F.quoted_no_attachment_eml,
     "duplicate_pdf_eml": F.duplicate_pdf_eml,
     "eicar_eml": F.eicar_eml,
+    "synthetic_ticket_eml": F.synthetic_ticket_eml,
+    "hostile_ticket_eml": F.hostile_ticket_eml,
 }
 
 
