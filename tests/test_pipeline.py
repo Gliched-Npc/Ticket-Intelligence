@@ -7,7 +7,7 @@ import hashlib
 import pytest
 
 import make_fixtures as F
-from fakeclamd import FAKE_IMAGE, FAKE_SETTINGS, FakeClamd
+from fakeclamd import FAKE_IMAGE, FAKE_SETTINGS, FAKE_VERSION, FakeClamd
 from ticketgate import lanes as L
 from ticketgate import pipeline as P
 from ticketgate import quoted as Q
@@ -42,9 +42,14 @@ class Spy:
         return screen_pdf(data, name, **kw)
 
 
+FAST_RETRY = P.RetryPolicy(max_attempts=3, deadline_s=60.0, delay_s=0.0)
+FAKE_VERSION_2 = "ClamAV 0.0.0-fake/2/Fri Jan  2 00:00:00 2026"
+
+
 def _run(raw: bytes, srv, spy=None) -> P.TicketResult:
     return P.process_email(raw, session=_session(srv), submitted_by="alice",
-                           pdf_screen=spy or Spy(), pdfid_deadline_s=60, parse_deadline_s=60)
+                           pdf_screen=spy or Spy(), pdfid_deadline_s=60, parse_deadline_s=60,
+                           retry=FAST_RETRY)
 
 
 def _files(res: P.TicketResult) -> dict:
@@ -160,14 +165,17 @@ def test_door_infected_but_no_part_explains_it_is_ticket_red(clamd):
     assert all(lane is None for lane, _ in res.part_lanes.values()) or not res.part_lanes
 
 
-def test_transient_door_failure_stops_before_split(clamd):
+def test_transient_door_failure_retried_then_needs_attention_not_split(clamd):
     sess = _session(clamd)
     clamd.behaviour = "never_reply"
-    sess.deadline_s = 1.0
-    res = P.process_email(F.three_messages_eml(), session=sess, submitted_by="alice")
-    assert res.status == P.STATUS_PENDING_DOOR and res.ticket_lane is None
+    sess.deadline_s = 0.5
+    res = P.process_email(F.three_messages_eml(), session=sess, submitted_by="alice",
+                          retry=FAST_RETRY)
+    assert res.status == P.STATUS_NEEDS_ATTENTION and res.ticket_lane == L.NEEDS_ATTENTION
     assert res.intake is None and res.receipts == {}
     assert res.door_receipt["transient"] is True
+    assert [r["attempt"] for r in res.scan_history] == [1, 2, 3]      # N attempts, all kept
+    assert all(r["reason_codes"] == [S.R_DEADLINE] for r in res.scan_history)
 
 
 def test_final_door_failure_is_ticket_red_and_not_split(clamd):
@@ -184,10 +192,13 @@ def test_untrusted_session_scans_nothing():
         sess = S.ScannerSession(host="127.0.0.1", port=srv.port, deadline_s=10,
                                 settings_provider=lambda: FAKE_SETTINGS,
                                 image_provider=lambda: FAKE_IMAGE).start()
-        res = P.process_email(F.three_messages_eml(), session=sess, submitted_by="alice")
-        assert res.ticket_lane is None and res.intake is None
+        res = P.process_email(F.three_messages_eml(), session=sess, submitted_by="alice",
+                              retry=FAST_RETRY)
+        assert res.ticket_lane == L.NEEDS_ATTENTION and res.intake is None
         assert res.door_receipt["reason_codes"] == [S.R_SESSION]
-        assert srv.scanned == [build_eicar()]              # only the canary was sent
+        # each retry starts a new session; each new session is checked with the canary only
+        assert len(res.sessions) == 3 and not any(s.trusted for s in res.sessions)
+        assert srv.scanned == [build_eicar()] * 3
     finally:
         srv.close()
 
@@ -245,3 +256,126 @@ def test_not_admitted_part_is_red_and_never_read(clamd):
     assert res.receipts[p.part_id]["verdict"] == VERDICT_NOT_ADMITTED
     assert res.part_lanes[p.part_id][0] == L.RED
     assert spy.seen == []
+
+
+# --- 4: PENDING has a limit -------------------------------------------------------
+
+def test_retry_policy_rejects_nonsense():
+    for kw in ({"max_attempts": 0}, {"deadline_s": 0}, {"delay_s": -1}):
+        with pytest.raises(ValueError):
+            P.RetryPolicy(**kw)
+
+
+def test_pending_deadline_stops_retries_before_max_attempts(clamd):
+    sess = _session(clamd)
+    clamd.behaviour = "never_reply"
+    sess.deadline_s = 0.5
+    slept = []
+    res = P.process_email(F.three_messages_eml(), session=sess, submitted_by="alice",
+                          retry=P.RetryPolicy(max_attempts=50, deadline_s=1.2, delay_s=0.1),
+                          sleep=slept.append)
+    assert res.ticket_lane == L.NEEDS_ATTENTION
+    assert 2 <= len(res.scan_history) <= 3                # the deadline, not the 50, stopped it
+    assert slept == [0.1] * (len(res.scan_history) - 1)
+
+
+def _flaky_part_session(srv, payload: bytes, fail_times: int):
+    """A session whose scans of `payload` time out the first `fail_times` times."""
+    sess = _session(srv)
+    sess.deadline_s = 0.5
+    orig_scan = sess.scan
+    count = {"n": 0}
+
+    def scan(data, **kw):
+        if kw["target_kind"] == "part" and data == payload and count["n"] < fail_times:
+            count["n"] += 1
+            srv.behaviour = "never_reply"
+            try:
+                return orig_scan(data, **kw)
+            finally:
+                srv.behaviour = "detect"
+        return orig_scan(data, **kw)
+    sess.scan = scan
+    return sess
+
+
+def test_part_pending_becomes_needs_attention_never_read_others_go_through(clamd):
+    spy = Spy()
+    sess = _flaky_part_session(clamd, F.PDF_A, fail_times=99)
+    res = P.process_email(F.three_messages_eml(), session=sess, submitted_by="alice",
+                          pdf_screen=spy, retry=FAST_RETRY)
+    files = _files(res)
+    stuck = files["statement_a.pdf"]
+    assert res.ticket_lane == L.GREEN
+    assert res.part_lanes[stuck.part_id] == (L.NEEDS_ATTENTION, [S.R_DEADLINE])
+    attempts = [r for r in res.scan_history if r["part_id"] == stuck.part_id]
+    assert [r["attempt"] for r in attempts] == [1, 2, 3]
+    assert F.PDF_A not in spy.seen                        # never read
+    reads = [(a["purpose"], a["allowed"]) for a in res.access_log if a["part_id"] == stuck.part_id]
+    assert reads == [("scan", True)] * 3
+    assert L.NEEDS_ATTENTION not in L.RELEASABLE
+    assert res.part_lanes[files["statement_b.pdf"].part_id] == (L.GREEN, [])
+    assert res.part_lanes[files["brief.docx"].part_id] == (L.GREEN, [])
+
+
+def test_part_that_recovers_on_retry_is_decided_normally(clamd):
+    sess = _flaky_part_session(clamd, F.PDF_A, fail_times=1)
+    res = P.process_email(F.three_messages_eml(), session=sess, submitted_by="alice",
+                          retry=FAST_RETRY)
+    pid = _files(res)["statement_a.pdf"].part_id
+    assert [r["verdict"] for r in res.scan_history if r["part_id"] == pid] == \
+        [VERDICT_NOT_ADMITTED, VERDICT_CLEAN]
+    assert res.receipts[pid]["verdict"] == VERDICT_CLEAN and res.receipts[pid]["attempt"] == 2
+    assert res.part_lanes[pid] == (L.GREEN, [])
+
+
+def test_lanes_never_pass_a_transient_failure():
+    part = P.I.PartRecord(part_id="p", parent_part_id=None, message_ref="m", position=0,
+                          part_path="0", kind="leaf", role="attachment",
+                          declared_type="application/pdf", disposition=None, filename="x.pdf",
+                          transfer_encoding=None)
+    transient = {"verdict": VERDICT_NOT_ADMITTED, "transient": True, "reason_codes": [S.R_DEADLINE]}
+    assert L.decide_part(part, transient, None, True)[0] == L.NEEDS_ATTENTION
+    assert L.decide_ticket(transient, [])[0] == L.NEEDS_ATTENTION
+
+
+# --- 5: duplicate verdicts expire ---------------------------------------------------
+
+def test_duplicate_rescanned_when_signature_database_changes(clamd):
+    sess = _session(clamd)
+    orig_scan = sess.scan
+
+    def scan(data, **kw):
+        rc = orig_scan(data, **kw)
+        if kw["target_kind"] == "part" and data == F.PDF_A:
+            clamd.versions = [FAKE_VERSION_2]              # signatures update after the original
+        return rc
+    sess.scan = scan
+    try:
+        res = P.process_email(F.duplicate_pdf_eml(), session=sess, submitted_by="alice",
+                              retry=FAST_RETRY)
+    finally:
+        clamd.versions = [FAKE_VERSION]
+    files = _files(res)
+    orig, dup = res.receipts[files["a.pdf"].part_id], res.receipts[files["a_copy.pdf"].part_id]
+    assert orig["signature_db_version"] == "1" and dup["signature_db_version"] == "2"
+    assert dup["duplicate_of_receipt_id"] is None and S.R_DUPLICATE not in dup["reason_codes"]
+    assert dup["session_id"] != orig["session_id"] and len(res.sessions) == 2
+    assert dup["verdict"] == VERDICT_CLEAN and dup["bytes_sent"] == len(F.PDF_A)
+    assert clamd.scanned.count(F.PDF_A) >= 2               # scanned again, not inherited
+    assert res.part_lanes[files["a_copy.pdf"].part_id][0] == L.GREEN
+
+
+def test_may_inherit_only_same_session_and_version(clamd):
+    sess = _session(clamd)
+    rc = sess.scan(F.PDF_A, ticket_id="t", message_ref=None, part_id="p", target_kind="part")
+    assert S.may_inherit(rc, sess) == (True, "")
+    other = _session(clamd)
+    assert S.may_inherit(rc, other)[0] is False                       # another session
+    stale = dict(rc, signature_db_version="0")
+    assert S.may_inherit(stale, sess)[0] is False                     # other signature version
+    clamd.versions = [FAKE_VERSION_2]
+    try:
+        assert S.may_inherit(rc, sess)[0] is False                    # clamd moved on
+    finally:
+        clamd.versions = [FAKE_VERSION]

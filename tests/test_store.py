@@ -35,7 +35,7 @@ def _ingest(conn, raw: bytes, srv, *, user="alice", run_record=None) -> P.Ticket
                             image_provider=lambda: FAKE_IMAGE, git_commit="test").start()
     res = P.process_email(raw, session=sess, submitted_by=user,
                           pdfid_deadline_s=60, parse_deadline_s=60)
-    store.persist(conn, raw, res, sess, run_record=run_record)
+    store.persist(conn, raw, res, run_record=run_record)
     return res
 
 
@@ -197,6 +197,48 @@ def test_amber_needs_logged_review(app_conn, worker_conn, clamd):
     assert who == "rita" and when is not None
 
 
+def test_database_refuses_review_by_user_without_review_right(app_conn, clamd):
+    # Bypass store.review(): the database must still refuse a reviewer without can_review.
+    res = _ingest(app_conn, F.unsupported_and_archive_eml(), clamd)
+    t, z = res.ticket_id, _part(res, "bundle.zip")
+    with pytest.raises(psycopg.errors.InsufficientPrivilege, match="may not review"):
+        _insert_decision(app_conn, t, z, "APPROVED", actor="human", by="alice")
+    with pytest.raises(store.NotReleased, match="AMBER"):
+        store.fetch_released_part(app_conn, "alice", t, z)
+
+
+def test_gate_needs_ticket_green_even_if_part_is_green(app_conn, worker_conn, clamd):
+    # Unexplained INFECTED door: ticket RED. Even if a part somehow gets a GREEN
+    # lane, the gate refuses because the ticket is not GREEN.
+    raw = F.three_messages_eml().replace(b"Subject: Fwd: statements",
+                                         b"Subject: " + build_eicar(), 1)
+    res = _ingest(app_conn, raw, clamd)
+    assert res.ticket_lane == L.RED
+    pid = _part(res, "brief.docx")
+    with app_conn.transaction():
+        app_conn.execute("INSERT INTO tg.lane_decisions (ticket_id, target_kind, part_id, decision, "
+                         "actor_kind, decided_by, basis_receipt_id) "
+                         "VALUES (%s, 'part', %s, 'GREEN', 'system', 'x', %s)",
+                         (uuid.UUID(res.ticket_id), uuid.UUID(pid),
+                          uuid.UUID(res.receipts[pid]["receipt_id"])))
+    with pytest.raises(store.NotReleased, match="ticket lane is RED"):
+        store.fetch_released_part(worker_conn, "alice", res.ticket_id, pid)
+
+
+def test_gate_refuses_part_without_any_lane(app_conn, worker_conn, clamd):
+    raw = F.three_messages_eml()
+    sess = S.ScannerSession(host="127.0.0.1", port=clamd.port, deadline_s=10,
+                            settings_provider=lambda: FAKE_SETTINGS,
+                            image_provider=lambda: FAKE_IMAGE).start()
+    res = P.process_email(raw, session=sess, submitted_by="alice")
+    pid = _part(res, "brief.docx")
+    del res.part_lanes[pid]                       # stored with no lane decision at all
+    store.persist(app_conn, raw, res)
+    assert res.ticket_lane == L.GREEN
+    with pytest.raises(store.NotReleased, match="undecided"):
+        store.fetch_released_part(worker_conn, "alice", res.ticket_id, pid)
+
+
 def test_system_cannot_relax_and_humans_cannot_set_lanes(app_conn, clamd):
     res = _ingest(app_conn, F.unsupported_and_archive_eml(), clamd)
     t, z = res.ticket_id, _part(res, "bundle.zip")
@@ -218,7 +260,7 @@ def test_green_without_clean_receipt_refused(app_conn, clamd):
     bad = _part(res, "eicar.com")
     res.part_lanes[bad] = (L.GREEN, [])               # a buggy caller trying to release it
     with pytest.raises(psycopg.errors.RaiseException, match="CLEAN receipt"):
-        store.persist(app_conn, raw, res, sess)
+        store.persist(app_conn, raw, res)
     app_conn.rollback()
     n = app_conn.execute("SELECT count(*) FROM tg.tickets WHERE ticket_id = %s",
                          (uuid.UUID(res.ticket_id),)).fetchone()[0]
@@ -234,7 +276,7 @@ def test_receipt_must_match_part_bytes(app_conn, clamd):
     pid = _part(res, "a.pdf")
     res.receipts[pid]["sha256"] = "0" * 64
     with pytest.raises(psycopg.errors.RaiseException, match="covers sha256"):
-        store.persist(app_conn, raw, res, sess)
+        store.persist(app_conn, raw, res)
     app_conn.rollback()
 
 
@@ -246,7 +288,7 @@ def test_store_refuses_to_run_inside_an_open_transaction(app_conn, clamd):
     res = P.process_email(raw, session=sess, submitted_by="alice")
     with app_conn.transaction():          # caller's transaction: persist would become a savepoint
         with pytest.raises(RuntimeError, match="no open transaction"):
-            store.persist(app_conn, raw, res, sess)
+            store.persist(app_conn, raw, res)
 
 
 def test_review_is_committed_and_visible_to_other_connections(app_conn, worker_conn, clamd):
@@ -257,3 +299,118 @@ def test_review_is_committed_and_visible_to_other_connections(app_conn, worker_c
     store.review(app_conn, "rita", t, z, L.APPROVED, "ok")
     lane = worker_conn.execute("SELECT tg.part_lane(%s, %s)", (uuid.UUID(t), uuid.UUID(z))).fetchone()[0]
     assert lane == "APPROVED"
+
+
+# --- 4: NEEDS_ATTENTION is stored, never released, never reviewable ------------------
+
+def _ingest_with(conn, raw: bytes, sess, *, user="alice") -> P.TicketResult:
+    from test_pipeline import FAST_RETRY
+    res = P.process_email(raw, session=sess, submitted_by=user, retry=FAST_RETRY)
+    store.persist(conn, raw, res)
+    return res
+
+
+def test_needs_attention_part_never_released_or_reviewed(app_conn, worker_conn, super_conn, clamd):
+    from test_pipeline import _flaky_part_session
+    res = _ingest_with(app_conn, F.three_messages_eml(),
+                       _flaky_part_session(clamd, F.PDF_A, fail_times=99))
+    t, stuck = res.ticket_id, _part(res, "statement_a.pdf")
+    tid, pid = uuid.UUID(t), uuid.UUID(stuck)
+    assert app_conn.execute("SELECT tg.part_lane(%s, %s)", (tid, pid)).fetchone()[0] == "NEEDS_ATTENTION"
+    attempts = app_conn.execute("SELECT attempt, verdict, transient FROM tg.scan_receipts "
+                                "WHERE ticket_id = %s AND part_id = %s ORDER BY attempt",
+                                (tid, pid)).fetchall()
+    assert attempts == [(1, "NOT_ADMITTED", True), (2, "NOT_ADMITTED", True), (3, "NOT_ADMITTED", True)]
+    with pytest.raises(store.NotReleased, match="NEEDS_ATTENTION"):
+        store.fetch_released_part(worker_conn, "alice", t, stuck)
+    store.grant_access(app_conn, t, "rita", can_review=True, granted_by="admin")
+    with pytest.raises(store.ReviewRefused):
+        store.review(app_conn, "rita", t, stuck, L.APPROVED)
+    for decision, actor in (("GREEN", "system"), ("AMBER", "system"), ("NEEDS_ATTENTION", "system"),
+                            ("APPROVED", "human"), ("REJECTED", "human")):
+        for conn in (app_conn, super_conn):
+            with pytest.raises(psycopg.errors.InsufficientPrivilege, match="NEEDS_ATTENTION"):
+                _insert_decision(conn, t, stuck, decision, actor, "rita")
+    _insert_decision(app_conn, t, stuck, "RED")             # it may only tighten to RED
+    assert store.fetch_released_part(worker_conn, "alice", t, _part(res, "statement_b.pdf")) == F.PDF_B
+
+
+def test_needs_attention_needs_a_transient_receipt(app_conn, clamd):
+    # Unexplained INFECTED door: ticket RED, CLEAN parts get no lane, so a
+    # part here has no decision yet and only the receipt rule can refuse.
+    raw = F.three_messages_eml().replace(b"Subject: Fwd: statements",
+                                         b"Subject: " + build_eicar(), 1)
+    res = _ingest(app_conn, raw, clamd)
+    assert res.ticket_lane == L.RED
+    pid = _part(res, "brief.docx")
+    assert pid not in res.part_lanes
+    with pytest.raises(psycopg.errors.RaiseException, match="transient NOT_ADMITTED"):
+        with app_conn.transaction():
+            app_conn.execute("INSERT INTO tg.lane_decisions (ticket_id, target_kind, part_id, decision, "
+                             "actor_kind, decided_by, basis_receipt_id) "
+                             "VALUES (%s, 'part', %s, 'NEEDS_ATTENTION', 'system', 'x', %s)",
+                             (uuid.UUID(res.ticket_id), uuid.UUID(pid),
+                              uuid.UUID(res.receipts[pid]["receipt_id"])))
+
+
+def test_needs_attention_ticket_stored(app_conn, worker_conn, clamd):
+    sess = S.ScannerSession(host="127.0.0.1", port=clamd.port, deadline_s=0.5,
+                            settings_provider=lambda: FAKE_SETTINGS,
+                            image_provider=lambda: FAKE_IMAGE).start()
+    clamd.behaviour = "never_reply"
+    try:
+        res = _ingest_with(app_conn, F.three_messages_eml(), sess)
+    finally:
+        clamd.behaviour = "detect"
+    tid = uuid.UUID(res.ticket_id)
+    assert app_conn.execute("SELECT tg.ticket_lane(%s)", (tid,)).fetchone()[0] == "NEEDS_ATTENTION"
+    assert app_conn.execute("SELECT count(*) FROM tg.scan_receipts WHERE ticket_id = %s",
+                            (tid,)).fetchone()[0] == 3
+    assert app_conn.execute("SELECT count(*) FROM tg.attachments WHERE ticket_id = %s",
+                            (tid,)).fetchone()[0] == 0           # never split
+
+
+# --- 5: duplicate verdicts expire (database rule) -------------------------------------
+
+def test_duplicate_receipt_must_share_session_and_signature_version(app_conn, clamd):
+    for tamper in ("session", "version"):
+        raw = F.duplicate_pdf_eml()
+        sess = S.ScannerSession(host="127.0.0.1", port=clamd.port, deadline_s=10,
+                                settings_provider=lambda: FAKE_SETTINGS,
+                                image_provider=lambda: FAKE_IMAGE).start()
+        res = P.process_email(raw, session=sess, submitted_by="alice")
+        dup = res.receipts[_part(res, "a_copy.pdf")]
+        assert dup["duplicate_of_receipt_id"] is not None
+        if tamper == "session":
+            other = sess.renew()
+            res.sessions.append(other)
+            dup["session_id"] = other.session_id
+        else:
+            dup["signature_db_version"] = "999"
+        with pytest.raises(psycopg.errors.InsufficientPrivilege, match="same scanner session"):
+            store.persist(app_conn, raw, res)
+
+
+def test_rescanned_duplicate_with_two_sessions_is_stored(app_conn, worker_conn, clamd):
+    from test_pipeline import FAKE_VERSION_2
+    from fakeclamd import FAKE_VERSION
+    sess = S.ScannerSession(host="127.0.0.1", port=clamd.port, deadline_s=10,
+                            settings_provider=lambda: FAKE_SETTINGS,
+                            image_provider=lambda: FAKE_IMAGE).start()
+    orig_scan = sess.scan
+
+    def scan(data, **kw):
+        rc = orig_scan(data, **kw)
+        if kw["target_kind"] == "part" and data == F.PDF_A:
+            clamd.versions = [FAKE_VERSION_2]
+        return rc
+    sess.scan = scan
+    try:
+        res = _ingest_with(app_conn, F.duplicate_pdf_eml(), sess)
+    finally:
+        clamd.versions = [FAKE_VERSION]
+    tid = uuid.UUID(res.ticket_id)
+    assert app_conn.execute("SELECT count(*) FROM tg.scan_sessions WHERE ticket_id = %s",
+                            (tid,)).fetchone()[0] == 2
+    assert store.fetch_released_part(worker_conn, "alice", res.ticket_id,
+                                     _part(res, "a_copy.pdf")) == F.PDF_A

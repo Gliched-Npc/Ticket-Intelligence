@@ -41,12 +41,13 @@ def pg():
     s = db.settings()
     if not TEST_DATABASE.endswith("_test") or TEST_DATABASE == s["database"]:
         pytest.fail(f"refusing to use {TEST_DATABASE!r} as the test database")
+    import psycopg
     try:
         db.drop_test_database(s, TEST_DATABASE)
         db.ensure_database(s, TEST_DATABASE)
-        db.apply_migrations(s, TEST_DATABASE)
-    except Exception as exc:  # Postgres not running or not configured
+    except (psycopg.OperationalError, RuntimeError) as exc:  # Postgres down / not configured
         pytest.skip(f"test database unavailable: {exc!r}")
+    db.apply_migrations(s, TEST_DATABASE)   # a broken migration FAILS, never skips
     return s
 
 

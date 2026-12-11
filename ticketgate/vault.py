@@ -1,6 +1,7 @@
 """In-memory holder of decoded part bytes that enforces "scan first".
 
-Every read is logged. Bytes can be taken once for scanning. After the scan:
+Every read is logged. Bytes can be taken for scanning until a verdict is
+recorded (a retried scan takes them again). After the verdict:
   * CLEAN: read_clean() returns the bytes (for screening stages only;
     later stages read through the database gate, ticketgate.store);
   * anything else: the bytes are dropped from memory at once and every
@@ -28,9 +29,9 @@ class PartVault:
                                 "allowed": allowed, "why": why})
 
     def take_for_scan(self, part_id: str) -> bytes:
-        if part_id in self._verdict or part_id in self._scanned_out:
-            self._log(part_id, "scan", False, "already scanned")
-            raise Blocked(f"{part_id}: already taken for scanning")
+        if part_id in self._verdict:
+            self._log(part_id, "scan", False, "verdict already recorded")
+            raise Blocked(f"{part_id}: already has a verdict")
         if part_id not in self._blobs:
             self._log(part_id, "scan", False, "unknown part")
             raise Blocked(f"{part_id}: unknown part")

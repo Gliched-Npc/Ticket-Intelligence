@@ -109,14 +109,37 @@ SHA-256; an applied file that changes is an error). They create:
   constraint), `ticket_access` (per user and ticket), `messages`,
   `attachments` (one row per MIME part), `attachment_mentions`,
   `scan_sessions`, `scan_receipts`, `pdf_screens`, `lane_decisions`,
-  `run_records`. All except `ticket_access` are append-only (triggers block
-  UPDATE, DELETE and TRUNCATE, for the superuser too).
+  `run_records`. All except `ticket_access` are append-only (see below).
 - the gate: `tg.fetch_released_source(user, ticket, part)` is the only way
   to read part bytes. It checks the user's access, that the ticket lane is
   GREEN and that the part lane is GREEN or an approved AMBER.
   `lane_decision_guard` makes RED and REJECTED final, lets humans decide only
-  AMBER parts (with `can_review`), and refuses GREEN or AMBER for a part
-  without a CLEAN scan receipt.
+  AMBER parts (with `can_review`), refuses GREEN or AMBER for a part
+  without a CLEAN scan receipt, and lets only RED follow NEEDS_ATTENTION.
+  `scan_receipt_guard` lets a duplicate inherit a verdict only from a scan in
+  the same scanner session with the same signature database version.
+
+### Append-only: what enforces it, and its limit
+
+1. **Ownership.** Every table and function in `tg` is owned by `tg_owner`,
+   which cannot log in and has no members. Only an owner or a superuser can
+   ALTER a table, disable or drop a trigger, or replace a function.
+2. **Privileges.** `tg_app` has SELECT and INSERT; `tg_worker` SELECT only.
+   Neither can UPDATE, DELETE, TRUNCATE, `SET ROLE tg_owner`, or set
+   `session_replication_role`.
+3. **Triggers.** BEFORE UPDATE/DELETE and BEFORE TRUNCATE triggers raise for
+   everyone, including the superuser. They are `ENABLE ALWAYS`, so
+   `session_replication_role = replica` does not skip them.
+4. **Event triggers** (`tg_freeze_ddl`, `tg_freeze_drop`) refuse any DDL on
+   schema `tg` for every role: disabling or dropping a trigger, replacing a
+   function, dropping or renaming tables or the schema.
+
+**The limit:** a superuser can still `SET event_triggers = off` (or disable
+the event trigger) and then disable a table trigger. Nothing inside Postgres
+stops a superuser; `tests/test_append_only.py` shows this path explicitly.
+The control for that is operational: the application connects only as
+`tg_app`, and the superuser password is used only to run migrations. A later
+migration that has to change schema `tg` must turn the freeze off on purpose.
 
 ```sh
 .venv/Scripts/python -I scripts/db_migrate.py                       # main database (POSTGRES_DB)
@@ -137,8 +160,11 @@ unless `--json` or `--persist`):
    detected over the same host and port. Otherwise the session is untrusted
    and nothing is admitted.
 2. **door scan** of the whole email. Only CLEAN, or INFECTED that a part
-   then explains, lets the ticket go on. A transient failure leaves the
-   ticket pending; any other result makes it RED, and the email is not split.
+   then explains, lets the ticket go on. A failure that may be temporary
+   (scanner unreachable, deadline, signature change, untrusted session) is
+   retried (PENDING); after `PENDING_MAX_ATTEMPTS` scans or
+   `PENDING_DEADLINE_SECONDS`, the ticket is NEEDS_ATTENTION. Any other
+   result makes it RED. In both cases the email is not split.
 3. **intake** (`ticketgate/intake.py`): every MIME part at any depth,
    including nested `message/rfc822`, inline parts and archives (kept as
    opaque files). Each part records parent, position, declared type, type
@@ -146,19 +172,30 @@ unless `--json` or `--persist`):
    records Message-ID, sender and date exactly as in the header, parent and
    position. Duplicates are linked by hash. Every part is recovered again
    from the stored email bytes and its hash compared.
-4. **per-part scans**: each part gets its own receipt. A part that is not
-   CLEAN is never read again (`ticketgate/vault.py`).
+4. **per-part scans**: each part gets its own receipt, with the same retries
+   (every attempt's receipt is kept). A part that is not CLEAN is never read
+   again (`ticketgate/vault.py`). A duplicate reuses the verdict of its first
+   copy only within the same scanner session and while clamd still reports
+   the same signature database version; otherwise it is scanned again.
+   A signature change or an untrusted session starts a new scanner session
+   (new canary) for the retry.
 5. **CLEAN parts only**: PDF screen, then quoted earlier messages in the
    text. A file named in a quoted message with no bytes in the email is
    recorded as "not present".
-6. **lanes**: GREEN, AMBER (needs a logged human approve or reject) or RED
-   (final).
+6. **lanes**: GREEN, AMBER (needs a logged human approve or reject), RED
+   (final) or NEEDS_ATTENTION (never readable; only RED may follow).
+
+If the door scan says INFECTED and no part's own scan explains it, the
+ticket is RED and no content stage runs. The MIME structure has been split
+by then (to find the infected part) and every part sent to clamd, but
+nothing is screened, parsed for quotes, or released.
 
 ```sh
 .venv/Scripts/python -I tests/fixtures/make_fixtures.py     # synthetic emails -> tests/fixtures/out/
 .venv/Scripts/python -I scripts/verify_input.py --eml tests/fixtures/out/three_messages.eml
 .venv/Scripts/python -I scripts/verify_input.py --eml path/to/mail.eml \
   --expect-sha256 <sha256> --persist --user alice --json result.json
+.venv/Scripts/python -I scripts/verify_input.py --eicar-selftest   # EICAR email in memory only
 ```
 
 Exit code 0 only if the ticket is GREEN and every part has a GREEN or AMBER
@@ -201,6 +238,14 @@ pdfid alone over-reports (it counts bytes inside compressed streams and
 images) and under-reports (it cannot see inside compressed object streams).
 The parsed step covers both.
 
+## Mutation check
+
+`scripts/mutation_check.py` breaks one gate rule at a time (RED released,
+a read before CLEAN, PENDING passable, a stale duplicate verdict, an AMBER
+approval not logged, a dict get) in a temporary copy of the code and shows
+that a test fails for each. The working tree is never edited; it uses the
+database `tickets_mutation_test`.
+
 ## Tests
 
 ```sh
@@ -222,6 +267,12 @@ built in memory only.
   EICAR part is RED and never read while the other parts go through; an
   unexplained or failed door scan; an untrusted session; quoted messages
   with attachments that are not present; XFA and SubmitForm are AMBER.
+- `tests/test_append_only.py`: UPDATE, DELETE, TRUNCATE, disabling or
+  dropping triggers, replacing functions, replica role, `SET ROLE tg_owner`,
+  dropping or renaming tables and the schema, as `tg_app`, `tg_worker` and
+  the superuser; data unchanged afterwards; the superuser's residual path.
+- `tests/test_no_dict_get.py`: fails if a dict get call appears anywhere in
+  the source, scripts, migrations or tests.
 - `tests/test_store.py`: limited roles, append-only tables, per-user
   access, RED never released or changed (even by the superuser), the AMBER
   review flow, the gate function returning byte-identical parts.

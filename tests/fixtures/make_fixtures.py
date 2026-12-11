@@ -7,6 +7,10 @@ Run as a script to write the non-EICAR fixtures to tests/fixtures/out/
 
 The EICAR fixture is only ever built in memory: it is never written to disk.
 All names, addresses and dates are invented.
+
+Every builder is deterministic (tests/test_fixtures_deterministic.py): zip
+entries carry a fixed timestamp, gzip has mtime 0, Date headers are fixed
+strings, and MIME boundaries are fixed instead of random.
 """
 
 from __future__ import annotations
@@ -29,6 +33,14 @@ from ticketgate.clamd import build_eicar  # noqa: E402
 # Attachment payloads
 # ---------------------------------------------------------------------------
 
+FIXED_ZIP_TIME = (1980, 1, 1, 0, 0, 0)    # zip's earliest date; never the clock
+
+
+def _zip_entry(name: str) -> zipfile.ZipInfo:
+    info = zipfile.ZipInfo(name, date_time=FIXED_ZIP_TIME)
+    info.compress_type = zipfile.ZIP_DEFLATED
+    return info
+
 
 def pdf_bytes(text: str) -> bytes:
     content = pdfbuild.stream_obj(b"BT /F1 12 Tf 20 100 Td (" + text.encode("ascii") + b") Tj ET")
@@ -41,19 +53,19 @@ def pdf_bytes(text: str) -> bytes:
 def docx_bytes(text: str) -> bytes:
     buf = io.BytesIO()
     with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as z:
-        z.writestr("[Content_Types].xml",
+        z.writestr(_zip_entry("[Content_Types].xml"),
                    '<?xml version="1.0" encoding="UTF-8"?>'
                    '<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">'
                    '<Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>'
                    '<Default Extension="xml" ContentType="application/xml"/>'
                    '<Override PartName="/word/document.xml" ContentType="application/'
                    'vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/></Types>')
-        z.writestr("_rels/.rels",
+        z.writestr(_zip_entry("_rels/.rels"),
                    '<?xml version="1.0" encoding="UTF-8"?>'
                    '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">'
                    '<Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/'
                    '2006/relationships/officeDocument" Target="word/document.xml"/></Relationships>')
-        z.writestr("word/document.xml",
+        z.writestr(_zip_entry("word/document.xml"),
                    '<?xml version="1.0" encoding="UTF-8"?>'
                    '<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">'
                    f'<w:body><w:p><w:r><w:t>{text}</w:t></w:r></w:p></w:body></w:document>')
@@ -63,7 +75,7 @@ def docx_bytes(text: str) -> bytes:
 def zip_bytes() -> bytes:
     buf = io.BytesIO()
     with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as z:
-        z.writestr("notes.txt", "synthetic archive member\n")
+        z.writestr(_zip_entry("notes.txt"), "synthetic archive member\n")
     return buf.getvalue()
 
 
@@ -91,6 +103,14 @@ def _msg(frm: str, to: str, subject: str, date: str, msgid: str, body: str) -> E
     return m
 
 
+def _as_bytes(m: EmailMessage) -> bytes:
+    """Serialise with fixed MIME boundaries (the library picks random ones)."""
+    for n, part in enumerate(m.walk()):
+        if part.is_multipart():
+            part.set_boundary(f"=_fixture_boundary_{n}")
+    return m.as_bytes()
+
+
 DOCX = docx_bytes("Synthetic project brief for the test suite.")
 PDF_A = pdf_bytes("Synthetic statement A")
 PDF_B = pdf_bytes("Synthetic statement B, different content")
@@ -111,14 +131,14 @@ def three_messages_eml() -> bytes:
                       subtype="vnd.openxmlformats-officedocument.wordprocessingml.document",
                       filename="brief.docx")
     m1.add_attachment(m2)
-    return m1.as_bytes()
+    return _as_bytes(m1)
 
 
 def octet_stream_pdf_eml() -> bytes:
     m = _msg("Scanner <scanner@example.test>", "desk@example.test", "Scan",
              "Fri, 04 Dec 2026 11:00:00 +0000", "<scan1@example.test>", "Scanned document.")
     m.add_attachment(PDF_A, maintype="application", subtype="octet-stream", filename="scan_0001")
-    return m.as_bytes()
+    return _as_bytes(m)
 
 
 def unsupported_and_archive_eml() -> bytes:
@@ -128,7 +148,7 @@ def unsupported_and_archive_eml() -> bytes:
     m.add_attachment(gzip_bytes(), maintype="application", subtype="gzip", filename="log.gz")
     m.add_attachment(unknown_binary(), maintype="application", subtype="octet-stream",
                      filename="data.bin")
-    return m.as_bytes()
+    return _as_bytes(m)
 
 
 QUOTED_BODY = """Please see below.
@@ -147,7 +167,7 @@ Invoice and summary attached.
 def quoted_no_attachment_eml() -> bytes:
     m = _msg("Alice Example <alice@example.test>", "desk@example.test", "RE: March invoice",
              "Tue, 08 Dec 2026 10:00:00 +0000", "<reply1@example.test>", QUOTED_BODY)
-    return m.as_bytes()
+    return _as_bytes(m)
 
 
 def duplicate_pdf_eml() -> bytes:
@@ -155,7 +175,7 @@ def duplicate_pdf_eml() -> bytes:
              "Wed, 09 Dec 2026 10:00:00 +0000", "<dup1@example.test>", "Same file twice.")
     m.add_attachment(PDF_A, maintype="application", subtype="pdf", filename="a.pdf")
     m.add_attachment(PDF_A, maintype="application", subtype="pdf", filename="a_copy.pdf")
-    return m.as_bytes()
+    return _as_bytes(m)
 
 
 def eicar_eml() -> bytes:
@@ -168,7 +188,7 @@ def eicar_eml() -> bytes:
     m.add_attachment(DOCX, maintype="application",
                      subtype="vnd.openxmlformats-officedocument.wordprocessingml.document",
                      filename="clean.docx")
-    return m.as_bytes()
+    return _as_bytes(m)
 
 
 WRITABLE = {

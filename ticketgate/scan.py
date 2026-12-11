@@ -260,6 +260,21 @@ class ScannerSession:
             "clamd_image": self.image, "canary": self.canary, "git_commit": self.git_commit,
         }
 
+    def renew(self) -> "ScannerSession":
+        """A new session with the same configuration: new id, new checks, new canary."""
+        return ScannerSession(host=self.host, port=self.port, deadline_s=self.deadline_s,
+                              allowed_hosts=self.allowed_hosts,
+                              settings_provider=self.settings_provider,
+                              image_provider=self.image_provider,
+                              git_commit=self.git_commit).start()
+
+    def current_signature_version(self) -> str | None:
+        """Signature database version clamd reports now; None if it cannot be read."""
+        try:
+            return parse_clamd_version(clamd_version(self.host, self.port, 30.0))["signature_db_version"]
+        except OSError:
+            return None
+
     # -----------------------------------------------------------------------
 
     def _stream_limit(self) -> int | None:
@@ -373,6 +388,25 @@ def finish(rc: dict, verdict: str, codes: list[str], detail: dict[str, str]) -> 
     rc["transient"] = verdict == VERDICT_NOT_ADMITTED and bool(codes) and \
         all(c in TRANSIENT_REASONS for c in codes)
     return rc
+
+
+def may_inherit(original: dict, session: ScannerSession) -> tuple[bool, str]:
+    """May a duplicate part reuse `original`'s verdict instead of a new scan?
+
+    Only within the same scanner session, and only while clamd still reports
+    the signature database version the original was scanned with. Anything
+    else (other session, changed or unreadable version) means: rescan.
+    """
+    if original["session_id"] != session.session_id:
+        return False, "original was scanned in another session"
+    if not session.trusted:
+        return False, "session is not trusted"
+    now = session.current_signature_version()
+    if now is None or original["signature_db_version"] is None:
+        return False, "signature database version unknown"
+    if now != original["signature_db_version"]:
+        return False, f"signature database changed ({original['signature_db_version']} -> {now})"
+    return True, ""
 
 
 def duplicate_receipt(original: dict, *, part_id: str, message_ref: str | None) -> dict:

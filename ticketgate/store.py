@@ -21,7 +21,6 @@ from psycopg.types.json import Jsonb
 from ticketgate import intake as I
 from ticketgate import lanes as L
 from ticketgate.pipeline import TicketResult
-from ticketgate.scan import ScannerSession
 
 SYSTEM_ACTOR = "system:ticketgate"
 
@@ -45,8 +44,9 @@ def _u(value: str | None) -> uuid.UUID | None:
 
 
 def persist(conn: psycopg.Connection, raw: bytes, result: TicketResult,
-            session: ScannerSession, run_record: dict | None = None) -> None:
-    """Store one processed email in a single transaction."""
+            run_record: dict | None = None) -> None:
+    """Store one processed email in a single transaction: every scanner
+    session used, every scan attempt, screens, lanes and the run record."""
     _require_own_transaction(conn)
     t = _u(result.ticket_id)
     with conn.transaction():
@@ -61,36 +61,32 @@ def persist(conn: psycopg.Connection, raw: bytes, result: TicketResult,
         if result.intake is not None:
             _insert_messages_and_parts(conn, t, result)
 
-        d = session.describe()
-        conn.execute(
-            "INSERT INTO tg.scan_sessions (ticket_id, session_id, started_at, trusted, problems, "
-            "clamd_host, clamd_port, deadline_seconds, scanner, loaded_settings, "
-            "loaded_settings_sha256, clamd_image, canary, git_commit) "
-            "VALUES (%s,%s,%s,%s,%s::text[],%s,%s,%s,%s,%s,%s,%s,%s,%s)",
-            (t, _u(d["session_id"]), d["started_at"], d["trusted"], d["problems"],
-             d["clamd_host"], d["clamd_port"], d["deadline_seconds"], _j(d["scanner"]),
-             _j(d["loaded_settings"]), d["loaded_settings_sha256"], _j(d["clamd_image"]),
-             _j(d["canary"]), d["git_commit"]))
+        for session in result.sessions:
+            d = session.describe()
+            conn.execute(
+                "INSERT INTO tg.scan_sessions (ticket_id, session_id, started_at, trusted, problems, "
+                "clamd_host, clamd_port, deadline_seconds, scanner, loaded_settings, "
+                "loaded_settings_sha256, clamd_image, canary, git_commit) "
+                "VALUES (%s,%s,%s,%s,%s::text[],%s,%s,%s,%s,%s,%s,%s,%s,%s)",
+                (t, _u(d["session_id"]), d["started_at"], d["trusted"], d["problems"],
+                 d["clamd_host"], d["clamd_port"], d["deadline_seconds"], _j(d["scanner"]),
+                 _j(d["loaded_settings"]), d["loaded_settings_sha256"], _j(d["clamd_image"]),
+                 _j(d["canary"]), d["git_commit"]))
 
-        receipts = [result.door_receipt] + \
-            sorted(result.receipts.values(), key=lambda r: r["duplicate_of_receipt_id"] is not None)
-        for rc in receipts:
+        for rc in result.scan_history:          # in scan order: originals before duplicates
             _insert_receipt(conn, t, rc)
 
         screen_ids: dict[str, uuid.UUID] = {}
         for part_id, screen in result.screens.items():
             screen_ids[part_id] = _insert_screen(conn, t, part_id, result.receipts[part_id], screen)
 
-        if result.ticket_lane is not None:
-            conn.execute(
-                "INSERT INTO tg.lane_decisions (ticket_id, target_kind, decision, actor_kind, "
-                "decided_by, reason_codes, basis_receipt_id) "
-                "VALUES (%s, 'ticket', %s, 'system', %s, %s::text[], %s)",
-                (t, result.ticket_lane, SYSTEM_ACTOR, result.ticket_codes,
-                 _u(result.door_receipt["receipt_id"])))
+        conn.execute(
+            "INSERT INTO tg.lane_decisions (ticket_id, target_kind, decision, actor_kind, "
+            "decided_by, reason_codes, basis_receipt_id) "
+            "VALUES (%s, 'ticket', %s, 'system', %s, %s::text[], %s)",
+            (t, result.ticket_lane, SYSTEM_ACTOR, result.ticket_codes,
+             _u(result.door_receipt["receipt_id"])))
         for part_id, (lane, codes) in result.part_lanes.items():
-            if lane is None:
-                continue
             conn.execute(
                 "INSERT INTO tg.lane_decisions (ticket_id, target_kind, part_id, decision, "
                 "actor_kind, decided_by, reason_codes, basis_receipt_id, basis_screen_id) "
@@ -145,16 +141,17 @@ def _insert_receipt(conn, t, rc: dict) -> None:
         "part_id, sha256, size, git_commit, clamd_image, loaded_settings, loaded_settings_sha256, "
         "scanner_version, signature_db_version, signature_date, started_at, finished_at, "
         "duration_ms, bytes_sent, clamd_reply, signature, verdict, transient, reason_codes, "
-        "reason_count, reason_detail, reason_detail_truncated, duplicate_of_receipt_id) "
+        "reason_count, reason_detail, reason_detail_truncated, duplicate_of_receipt_id, attempt) "
         "VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,"
-        "%s::text[],%s,%s,%s,%s)",
+        "%s::text[],%s,%s,%s,%s,%s)",
         (_u(rc["receipt_id"]), t, _u(rc["session_id"]), rc["target_kind"], _u(rc["message_ref"]),
          _u(rc["part_id"]), rc["sha256"], rc["size"], rc["git_commit"], _j(rc["clamd_image"]),
          _j(rc["loaded_settings"]), rc["loaded_settings_sha256"], rc["scanner_version"],
          rc["signature_db_version"], rc["signature_date"], rc["started_at"], rc["finished_at"],
          rc["duration_ms"], rc["bytes_sent"], rc["clamd_reply"], rc["signature"], rc["verdict"],
          rc["transient"], rc["reason_codes"], rc["reason_count"], Jsonb(rc["reason_detail"]),
-         rc["reason_detail_truncated"], _u(rc["duplicate_of_receipt_id"])))
+         rc["reason_detail_truncated"], _u(rc["duplicate_of_receipt_id"]),
+         rc["attempt"] if "attempt" in rc else None))
 
 
 def _insert_screen(conn, t, part_id: str, receipt: dict, screen: dict) -> uuid.UUID:

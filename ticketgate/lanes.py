@@ -1,8 +1,11 @@
-"""Lane rules: GREEN, AMBER, RED, or no decision yet (None).
+"""Lane rules: GREEN, AMBER, RED, NEEDS_ATTENTION.
 
 RED is final. AMBER needs a logged human APPROVED or REJECTED (see
-ticketgate.store.review). None means the item is still blocked, for
-example after a transient scanner failure; a later scan may decide it.
+ticketgate.store.review). NEEDS_ATTENTION: a scan kept failing for a
+reason that might have been temporary (scanner unreachable, deadline,
+signature change, untrusted session) until the retry limit or the retry
+deadline ran out (ticketgate.pipeline.RetryPolicy). It is never readable
+and no human or system path makes it readable; only RED can follow it.
 """
 
 from __future__ import annotations
@@ -16,6 +19,7 @@ AMBER = "AMBER"
 RED = "RED"
 APPROVED = "APPROVED"
 REJECTED = "REJECTED"
+NEEDS_ATTENTION = "NEEDS_ATTENTION"
 
 # Lanes a later stage may read (APPROVED = AMBER approved by a reviewer).
 RELEASABLE = frozenset({GREEN, APPROVED})
@@ -32,12 +36,13 @@ C_DOOR_UNEXPLAINED = "DOOR_INFECTED_UNEXPLAINED"
 
 
 def decide_part(part: I.PartRecord, receipt: dict, screen: dict | None,
-                recovered_ok: bool) -> tuple[str | None, list[str]]:
+                recovered_ok: bool) -> tuple[str, list[str]]:
+    """Lane for a part from its FINAL receipt (retries already used up)."""
     if receipt["verdict"] == VERDICT_INFECTED:
         return RED, list(receipt["reason_codes"])
     if receipt["verdict"] != VERDICT_CLEAN:
         if receipt["transient"]:
-            return None, list(receipt["reason_codes"])
+            return NEEDS_ATTENTION, list(receipt["reason_codes"])
         return RED, list(receipt["reason_codes"])
 
     codes: list[str] = []
@@ -61,7 +66,7 @@ def decide_part(part: I.PartRecord, receipt: dict, screen: dict | None,
     return (AMBER if codes else GREEN), codes
 
 
-def decide_ticket(door: dict, part_receipts: list[dict]) -> tuple[str | None, list[str]]:
+def decide_ticket(door: dict, part_receipts: list[dict]) -> tuple[str, list[str]]:
     """The container's lane. Per-part lanes still apply when it is GREEN."""
     if door["verdict"] == VERDICT_CLEAN:
         return GREEN, []
@@ -70,5 +75,5 @@ def decide_ticket(door: dict, part_receipts: list[dict]) -> tuple[str | None, li
             return GREEN, [C_DOOR_EXPLAINED]
         return RED, list(door["reason_codes"]) + [C_DOOR_UNEXPLAINED]
     if door["transient"]:
-        return None, list(door["reason_codes"])
+        return NEEDS_ATTENTION, list(door["reason_codes"])
     return RED, list(door["reason_codes"])
