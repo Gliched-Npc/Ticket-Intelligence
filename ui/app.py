@@ -25,6 +25,7 @@ if UI_DIR not in sys.path:
     sys.path.insert(0, UI_DIR)
 
 import core as C  # noqa: E402
+import upload_check as UC  # noqa: E402
 
 PAGES = ("Upload", "Runs", "Run view", "Ask", "Security board")
 QID_RE = re.compile(r"^Q\d{1,4}$")
@@ -313,15 +314,32 @@ def page_upload() -> None:
         st.text(f"Last upload: {name}, {size}, started {when}")
     running = job is not None and C.job_returncode(job) is None \
         and not ("status" in job and job["status"] == "cancelled")
+    def start(sha: str, name: str, size: int) -> bool:
+        try:
+            st.session_state["job"] = C.start_answer_job(sha, provider, embedder, model=model,
+                                                         file_name=name, size=size)
+            return True
+        except ValueError as exc:
+            st.error(C.scrub(str(exc)))
+            return False
+
     if st.button("Start", key="up_start", disabled=up is None or running or not key_ok):
         data = up.getvalue()
         try:
             sha = C.save_eml(data)
-            st.session_state["job"] = C.start_answer_job(sha, provider, embedder, model=model,
-                                                         file_name=up.name, size=len(data))
+            found = C.check_upload(sha, C.email_message_id(data))
         except ValueError as exc:
             st.error(C.scrub(str(exc)))
             return
+        st.session_state["upload_check"] = {"sha": sha, "name": up.name, "size": len(data), "found": found}
+        if "error" in found or not found["same_bytes"]:
+            if not start(sha, up.name, len(data)):
+                return
+        else:
+            st.toast("This email was already uploaded.")
+    chk = st.session_state["upload_check"] if "upload_check" in st.session_state else None
+    if chk is not None and up is not None and chk["name"] == up.name and chk["size"] == up.size:
+        UC.upload_check_messages(chk, running, start)
     if "job" in st.session_state:
         st.subheader("Progress")
         job_panel("job")

@@ -95,7 +95,7 @@ def persist(conn: psycopg.Connection, raw: bytes, result: TicketResult,
 
         if run_record is not None:
             conn.execute("INSERT INTO tg.run_records (run_id, ticket_id, record) VALUES (%s, %s, %s)",
-                         (uuid.uuid4(), t, Jsonb(run_record)))
+                         (uuid.uuid4(), t, Jsonb(dict(run_record, gate_rules=L.GATE_RULES))))
 
 
 def _j(value):
@@ -176,6 +176,47 @@ def _insert_screen(conn, t, part_id: str, receipt: dict, screen: dict) -> uuid.U
 # ---------------------------------------------------------------------------
 # Per-user queries
 # ---------------------------------------------------------------------------
+
+def find_uploads(conn: psycopg.Connection, user_id: str, email_sha256: str,
+                 message_id: str | None) -> dict:
+    """Earlier tickets this user can open that hold the same email.
+
+    same_bytes: the exact same file (same sha256 of the raw bytes). This is
+    a re-upload.
+    same_message_id: a different file whose top message has the same
+    Message-ID header. This is not a duplicate, because the content differs
+    (for example the same message with another attachment). It is reported
+    so the user knows.
+
+    Each entry: ticket_id, created_at (ISO), lane, gate_rules (None if the
+    ticket was stored before rule versions were recorded),
+    gate_rules_current, signature_db_version of its door scan.
+    """
+    rows = conn.execute(
+        "SELECT t.ticket_id::text, t.created_at, tg.ticket_lane(t.ticket_id), t.email_sha256, "
+        "  (SELECT r.record->>'gate_rules' FROM tg.run_records r WHERE r.ticket_id = t.ticket_id "
+        "   ORDER BY r.created_at DESC LIMIT 1), "
+        "  (SELECT s.signature_db_version FROM tg.scan_receipts s WHERE s.ticket_id = t.ticket_id "
+        "   AND s.target_kind = 'email' ORDER BY s.finished_at DESC LIMIT 1), "
+        "  (SELECT m.header_message_id FROM tg.messages m WHERE m.ticket_id = t.ticket_id "
+        "   AND m.thread_position = 0 LIMIT 1) "
+        "FROM tg.tickets t JOIN tg.ticket_access x ON x.ticket_id = t.ticket_id AND x.user_id = %s "
+        "WHERE t.email_sha256 = %s OR (%s::text IS NOT NULL AND EXISTS ("
+        "  SELECT 1 FROM tg.messages m WHERE m.ticket_id = t.ticket_id AND m.thread_position = 0 "
+        "  AND m.header_message_id = %s)) "
+        "ORDER BY t.created_at DESC",
+        (user_id, email_sha256, message_id, message_id)).fetchall()
+    out = {"same_bytes": [], "same_message_id": []}
+    for tid, created, lane, sha, rules, sigver, mid in rows:
+        e = {"ticket_id": tid, "created_at": created.isoformat(timespec="seconds"), "lane": lane,
+             "gate_rules": rules, "gate_rules_current": rules == L.GATE_RULES,
+             "signature_db_version": sigver}
+        if sha == email_sha256:
+            out["same_bytes"].append(e)
+        elif message_id is not None and mid == message_id:
+            out["same_message_id"].append(e)
+    return out
+
 
 def grant_access(conn: psycopg.Connection, ticket_id: str, user_id: str, *,
                  can_review: bool, granted_by: str) -> None:

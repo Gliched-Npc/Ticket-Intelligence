@@ -71,6 +71,18 @@ def cmd_texts(args) -> dict:
         conn.close()
 
 
+def cmd_uploads(args) -> dict:
+    """Earlier tickets of this user holding the same email (store.find_uploads)."""
+    from ticketgate import store
+    if not re.fullmatch(r"[0-9a-f]{64}", args.sha or ""):
+        return {"error": "bad hash"}
+    conn = connect(args, "app")
+    try:
+        return store.find_uploads(conn, args.user, args.sha, args.message_id or None)
+    finally:
+        conn.close()
+
+
 def cmd_board(args) -> dict:
     from ticketgate import lanes as L
     from ticketgate import store
@@ -260,7 +272,7 @@ def main() -> int:
     if hasattr(sys.stdout, "reconfigure"):
         sys.stdout.reconfigure(encoding="utf-8")
     ap = argparse.ArgumentParser()
-    ap.add_argument("command", choices=["texts", "board", "ask", "stop"])
+    ap.add_argument("command", choices=["texts", "board", "ask", "stop", "uploads"])
     ap.add_argument("--user", required=True)
     ap.add_argument("--database", default=None)
     ap.add_argument("--vault", default=os.path.join(UI_DIR, "vault"))
@@ -275,8 +287,11 @@ def main() -> int:
     ap.add_argument("--stage", default="")
     ap.add_argument("--reason", default="")
     ap.add_argument("--out-root", default="")
+    ap.add_argument("--sha", default="")
+    ap.add_argument("--message-id", default="")
     args = ap.parse_args()
-    fn = {"texts": cmd_texts, "board": cmd_board, "ask": cmd_ask, "stop": cmd_stop}[args.command]
+    fn = {"texts": cmd_texts, "board": cmd_board, "ask": cmd_ask, "stop": cmd_stop,
+          "uploads": cmd_uploads}[args.command]
     emit(fn(args))
     return 0
 

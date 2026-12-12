@@ -406,3 +406,57 @@ codes are [UNSUPPORTED_TYPE] and the board says "no reader". Tests are in
 `tests/test_lanes.py`.
 
 Full suite 664 passed, 4 skipped. UI 63 passed, 1 skipped.
+
+### Fix C (done, user decision 13 Dec): an email uploaded again is recognised
+
+User decision: if the same email is uploaded again, say that it was already
+uploaded.
+
+- **Same email** = the exact same file: the SHA-256 of the raw bytes,
+  which every ticket already stores (`tg.tickets.email_sha256`).
+- **Same Message-ID with different bytes** is not a duplicate (the plan:
+  "same ID with a different hash is a conflict, not a duplicate"). The
+  user's two Route Review emails are this case: the same message, one with
+  a PDF and one with a Word attachment. Such an upload is a new ticket,
+  with a note.
+- Rule changes: every run record now carries `gate_rules`
+  (`lanes.GATE_RULES = "task7-011"`, added by `store.persist`). An earlier
+  ticket with no or another rules version is reported as "checked under
+  older security rules".
+
+Code:
+- `store.find_uploads(conn, user, sha, message_id)` returns the user's own
+  earlier tickets with the same bytes, or the same top Message-ID. Each has
+  its lane, rules version and signature version.
+- `ui/backend.py uploads` command.
+- `core.email_message_id` reads the header block only.
+- `core.check_upload`.
+- `ui/upload_check.py` holds the messages (kept apart from `app.py`, which
+  runs the whole app when imported).
+
+Upload page:
+- **Exact same file:** a warning ("This email was already uploaded: ticket
+  …, date, lane …"), with a note on whether it was checked under the
+  current or older rules, plus a toast. Nothing starts. A "Check it again
+  as a new ticket" button starts a fresh ticket only when clicked.
+- **Same Message-ID, other content:** it starts, with an info note.
+- **The check fails:** it starts, and says the check did not run.
+
+The command line (`answer_ticket.py`) is unchanged; it reuses a ticket
+only with `--reuse --ticket`.
+
+Tests:
+- `tests/test_store.py` (3): same bytes, same Message-ID, no Message-ID,
+  another user sees nothing, no rules version counts as older, the run
+  record carries the version.
+- `tests/test_ui_app.py` (5): already uploaded and not started, starts only
+  on the second button, older rules, same Message-ID note, a failed check
+  said out loud, Message-ID from the headers only.
+
+Runs: full suite 667 passed, 4 skipped. UI 68 passed; with `CLAMD_TESTS=1`
+the UI end-to-end test passed too.
+
+Real database (after migration 011 was applied there on 13 Dec):
+- the PDF email is found as ticket 6247affc… (older rules), with the Word
+  email's ticket listed as same Message-ID;
+- the Word email is found as ticket 428f77a0…, the other way round.

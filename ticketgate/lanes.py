@@ -34,6 +34,13 @@ NEEDS_ATTENTION = "NEEDS_ATTENTION"
 # Lanes a later stage may read (APPROVED = AMBER approved by a reviewer).
 RELEASABLE = frozenset({GREEN, APPROVED})
 
+# The version of the lane rules a ticket was gated under, stored in its run
+# record (store.persist). Change it whenever a rule that decides a lane or a
+# release changes, so that a re-uploaded email can tell "checked under the
+# current rules" from "checked under older rules". Tickets stored before
+# this existed have none.
+GATE_RULES = "task7-011"
+
 C_PDF_SCREEN_MISSING = "PDF_SCREEN_MISSING"
 C_EXECUTABLE = "EXECUTABLE"
 C_TYPE_MISMATCH = "TYPE_MISMATCH"

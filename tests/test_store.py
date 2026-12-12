@@ -7,6 +7,7 @@ to prove that the triggers hold even for it.
 
 from __future__ import annotations
 
+import hashlib
 import uuid
 
 import psycopg
@@ -454,3 +455,53 @@ def test_rescanned_duplicate_with_two_sessions_is_stored(app_conn, worker_conn, 
                             (tid,)).fetchone()[0] == 2
     assert store.fetch_released_part(worker_conn, "alice", res.ticket_id,
                                      _part(res, "a_copy.pdf")) == F.PDF_A
+
+
+# --- duplicate uploads (store.find_uploads, task 7 review fixes) ---------------------
+
+def _same_message(msgid: str, attachment: bytes, name: str) -> bytes:
+    m = F._msg("Ops <ops@example.test>", "Desk <desk@example.test>", "Route review", "Mon, 1 Jan 2031 09:00:00 +0000",
+               msgid, "Please see the attached file.")
+    m.add_attachment(attachment, maintype="application", subtype="pdf", filename=name)
+    return F._as_bytes(m)
+
+
+def test_find_uploads_same_bytes_and_same_message_id(app_conn, clamd):
+    user = f"dup-{uuid.uuid4().hex[:8]}"
+    msgid = f"<dup-{uuid.uuid4().hex}@example.test>"
+    pdf_mail = _same_message(msgid, F.PDF_A, "review.pdf")
+    other = _same_message(msgid, F.PDF_B, "review.pdf")             # same message, another attachment
+    sha = hashlib.sha256(pdf_mail).hexdigest()
+    assert store.find_uploads(app_conn, user, sha, msgid) == {"same_bytes": [], "same_message_id": []}
+
+    first = _ingest(app_conn, pdf_mail, clamd, user=user, run_record={"test": True})
+    found = store.find_uploads(app_conn, user, sha, msgid)
+    assert [e["ticket_id"] for e in found["same_bytes"]] == [first.ticket_id] and found["same_message_id"] == []
+    e = found["same_bytes"][0]
+    assert e["lane"] == "GREEN" and e["gate_rules"] == L.GATE_RULES and e["gate_rules_current"] is True
+    assert e["signature_db_version"] is not None
+
+    # the other variant: same Message-ID, different bytes -> not a duplicate, reported separately
+    other_sha = hashlib.sha256(other).hexdigest()
+    found = store.find_uploads(app_conn, user, other_sha, msgid)
+    assert found["same_bytes"] == [] and [x["ticket_id"] for x in found["same_message_id"]] == [first.ticket_id]
+    # without a Message-ID only the bytes count
+    assert store.find_uploads(app_conn, user, other_sha, None) == {"same_bytes": [], "same_message_id": []}
+    # another user never sees this user's tickets
+    assert store.find_uploads(app_conn, "someone-else", sha, msgid) == {"same_bytes": [], "same_message_id": []}
+
+
+def test_ticket_stored_without_rules_version_counts_as_older_rules(app_conn, clamd):
+    user = f"dup-{uuid.uuid4().hex[:8]}"
+    mail = _same_message(f"<old-{uuid.uuid4().hex}@example.test>", F.PDF_A, "old.pdf")
+    _ingest(app_conn, mail, clamd, user=user)                        # no run record: as before rule versions
+    (e,) = store.find_uploads(app_conn, user, hashlib.sha256(mail).hexdigest(), None)["same_bytes"]
+    assert e["gate_rules"] is None and e["gate_rules_current"] is False
+
+
+def test_run_record_carries_the_rules_version(app_conn, clamd):
+    res = _ingest(app_conn, _same_message(f"<rr-{uuid.uuid4().hex}@example.test>", F.PDF_A, "r.pdf"), clamd,
+                  user=f"dup-{uuid.uuid4().hex[:8]}", run_record={"x": 1})
+    rec = app_conn.execute("SELECT record FROM tg.run_records WHERE ticket_id = %s",
+                           (uuid.UUID(res.ticket_id),)).fetchone()[0]
+    assert rec == {"x": 1, "gate_rules": L.GATE_RULES}

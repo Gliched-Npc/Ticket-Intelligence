@@ -679,6 +679,29 @@ def save_eml(data: bytes) -> str:
     return sha
 
 
+def email_message_id(data: bytes) -> str | None:
+    """The top-level Message-ID header as written, or None. Only the header
+    block is parsed; the body and attachments are not read here."""
+    from email.parser import BytesHeaderParser
+    from email import policy
+    try:
+        h = BytesHeaderParser(policy=policy.compat32).parsebytes(bytes(data))
+    except Exception:
+        return None
+    v = h["Message-ID"]
+    v = " ".join(str(v).split()) if v is not None else ""
+    return v[:998] if v else None
+
+
+def check_upload(sha: str, message_id: str | None) -> dict:
+    """Earlier tickets of this user with the same email bytes, or the same
+    Message-ID with different bytes (backend `uploads`). On a backend error
+    the result carries "error", and the caller says the check did not run."""
+    if not SHA_RE.match(sha):
+        raise ValueError("bad hash")
+    return backend(["uploads", "--sha", sha, "--message-id", message_id or ""])
+
+
 def _vault_eml(sha: str) -> str:
     if not SHA_RE.match(sha):
         raise UnsafePath("bad hash")

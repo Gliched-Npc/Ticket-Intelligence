@@ -334,3 +334,79 @@ def test_upload_to_answer_end_to_end_with_the_fake_provider(env, monkeypatch):
     assert not at.exception
     assert any(q == t for t in r["text"]), r["text"][:20]        # only the asked question is shown
     assert PAYLOAD not in "\n".join(r["text"])
+
+
+# --- duplicate uploads (task 7 review fixes) -------------------------------------------
+
+def _upload_check_app(ui_dir: str, chk: dict, running: bool):
+    import sys as _sys
+    if ui_dir not in _sys.path:
+        _sys.path.insert(0, ui_dir)
+    import streamlit as _st
+    import upload_check as _UC
+    started = []
+
+    def start(sha, name, size):
+        started.append(sha)
+        _st.session_state["started"] = list(started)
+        return True
+    _UC.upload_check_messages(chk, running, start)
+
+
+def _entry(tid, current=True):
+    return {"ticket_id": tid, "created_at": "2026-12-13T01:00:00+00:00", "lane": "GREEN",
+            "gate_rules": "task7-011" if current else None, "gate_rules_current": current,
+            "signature_db_version": "28208"}
+
+
+def _check(found):
+    return {"sha": "a" * 64, "name": "x.eml", "size": 10, "found": found}
+
+
+def test_exact_same_email_says_already_uploaded_and_does_not_start():
+    at = AppTest.from_function(_upload_check_app, kwargs={"ui_dir": UI, "running": False, "chk": _check(
+        {"same_bytes": [_entry("t-1")], "same_message_id": []})})
+    at.run()
+    r = rendered(at)
+    assert not at.exception
+    (w,) = r["warning"]
+    assert "already uploaded: ticket t-1" in w and "same SHA-256" in w and "current security rules" in w
+    assert "started" not in at.session_state                     # nothing ran by itself
+    at.button(key="up_again").click().run()                      # only an explicit second click starts it
+    assert at.session_state["started"] == ["a" * 64]
+
+
+def test_same_email_under_older_rules_says_so():
+    at = AppTest.from_function(_upload_check_app, kwargs={"ui_dir": UI, "running": False, "chk": _check(
+        {"same_bytes": [_entry("t-old", current=False), _entry("t-older", current=False)],
+         "same_message_id": []})})
+    at.run()
+    (w,) = rendered(at)["warning"]
+    assert "ticket t-old" in w and "and 1 earlier time(s)" in w and "older security rules" in w
+
+
+def test_same_message_id_with_other_content_is_a_new_ticket_with_a_note():
+    at = AppTest.from_function(_upload_check_app, kwargs={"ui_dir": UI, "running": False, "chk": _check(
+        {"same_bytes": [], "same_message_id": [_entry("t-pdf")]})})
+    at.run()
+    r = rendered(at)
+    assert "warning" not in r and "up_again" not in [b.key for b in at.button]
+    (i,) = r["info"]
+    assert "same Message-ID" in i and "t-pdf" in i and "new ticket" in i
+
+
+def test_failed_duplicate_check_is_said_out_loud():
+    at = AppTest.from_function(_upload_check_app, kwargs={"ui_dir": UI, "running": False,
+                                                          "chk": _check({"error": "backend timed out"})})
+    at.run()
+    (w,) = rendered(at)["warning"]
+    assert "Could not check" in w and "backend timed out" in w
+
+
+def test_message_id_is_read_from_the_headers_only():
+    raw = (b"From: a@example.test\r\nMessage-ID:  <abc@example.test>\r\nSubject: s\r\n\r\n"
+           b"Message-ID: <in-body@example.test>\r\n")
+    assert C.email_message_id(raw) == "<abc@example.test>"
+    assert C.email_message_id(b"From: a@example.test\r\n\r\nbody") is None
+    with pytest.raises(ValueError):
+        C.check_upload("not-a-hash", None)
