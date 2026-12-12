@@ -40,25 +40,27 @@ API key is never placed in a prompt; a prompt that contains it is refused.
 **Cost.** 0. Free tier, no billing account.
 
 **Use of submitted content.** On the unpaid free tier, Google may use
-submitted content to improve its products. Only the public report and the
+submitted content to improve its products (per Google's free-tier terms, not
+re-checked here). Only the public report and the
 assessment email were sent.
 
 **Replay with no network.** The final answers can be reproduced with no
-network and no API key:
-`answer_ticket.py --eml <email> --provider gemini --profile live_alt --replay-only --reuse --ticket 592db799-d251-47b1-b3d1-6d2cc904fbd4`
-(full command in `runbook.md` and in `answers/answers.md`, "Reproduce"). This needs the original email file and the database that
-holds the call record. Neither is in this pack.
+network and no API key; the command is in `runbook.md`. This needs the
+original email file and the database that holds the call record. Neither is
+in this pack.
 
 ## Local models (no data leaves the machine)
 
-Licences are as pinned or recorded in the repository, not from memory.
+Licences are as pinned or recorded in the repository, not from memory, except
+PaddleOCR-VL, whose licence was checked on its model card.
 
 | Model | Role | Pin | Licence (as recorded in the repo) |
 |---|---|---|---|
 | `qwen2.5:7b-instruct-q4_K_M` (Ollama) | Fallback answer model, **small tickets only** (prompt budget 5,500 tokens; it cannot take the real ticket's prompt) | digest `845dbda0…697e`, weights `sha256:2bada8a7…3730` (`config/llm.json`) | Apache License 2.0, read from the model's licence layer; licence text sha256 `832dd9e0…e92e` |
 | `BAAI/bge-m3` | Embeddings | revision `5617a9f6…b181`, model file hashes in the build report | MIT (Hugging Face model card metadata), `ticketgate/embedding.py` |
 | `BAAI/bge-reranker-v2-m3` | Reranking | revision `953dc6f6…d41e` | Apache-2.0 (Hugging Face model card metadata), `ticketgate/rerank.py` |
-| PaddleOCR models (PP-DocLayout-L, PP-OCRv5_server_det/rec, PP-LCNet ×2, SLANeXt ×2, RT-DETR-L ×2, UVDoc) and PaddlePaddle/PaddleOCR-VL | OCR extraction; PaddleOCR-VL also re-reads identifiers | revisions pinned in `FROZEN.json` | **not recorded in the repo's pins** |
+| PaddlePaddle/PaddleOCR-VL | Table reading in OCR extraction; re-reads identifiers | revision pinned in `FROZEN.json` | Apache-2.0 (checked on its model card, 12 Dec 2026) |
+| PaddleOCR models (PP-DocLayout-L, PP-OCRv5_server_det/rec, PP-LCNet ×2, SLANeXt ×2, RT-DETR-L ×2, UVDoc) | OCR extraction | revisions pinned in `FROZEN.json` | **not verified** (not recorded in the repo's pins) |
 
 Ollama calls recorded in `tg.llm_calls`: 4 (2 extract, 2 answer), on
 synthetic test tickets only.

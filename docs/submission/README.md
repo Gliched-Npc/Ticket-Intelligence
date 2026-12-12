@@ -6,16 +6,16 @@ Start here.
 
 A local pipeline that takes one raw email (`.eml`) with a PDF attachment and
 answers the questions in the email thread from the attachment and the thread
-itself. Every answer is checked by Python before it is shown. Nothing in the
-email is read until a virus scanner has passed it. Each stage writes a
-receipt: hashes, counts, timings and model versions.
+itself. Every answer is checked by Python before it is shown. No attachment
+is extracted, indexed or sent to a model before it passes the scan. Each
+stage writes a receipt: hashes, counts, timings and model versions.
 
 The submitted run answers the assessment email: a three-message thread (one
 MIME message and two quoted earlier messages) with the HM Treasury Annual
 Report and Accounts 2024-25 (254 scanned pages) attached. It asks 10 questions.
 Result: 5 answered, 5 partly, 0 abstain (`answers/answers.json`,
-`status_counts`). A human checked every answer against the page images; see
-`answers/review_by_human.md`.
+`status_counts`). The author checked every answer against the page images;
+this is not an independent review. See `answers/review_by_human.md`.
 
 ## The pipeline in one line
 
@@ -35,7 +35,7 @@ readback) → answer pack.
 | `answers/answers.md` | The answers, readable |
 | `answers/answers.json` | The same answers, with claims, citations, check results, calls, disclosure, run record |
 | `answers/review.md` | Review sheet produced by the run: each claim beside its evidence |
-| `answers/review_by_human.md` | Human verdicts per question (checked against page images) |
+| `answers/review_by_human.md` | The author's verdicts per question (checked against page images; not an independent review) |
 | `answers/pages/` | Page images cited by the answers; present only if the pack was built with `--with-page-images` |
 | `receipts/` | Run receipts copied from the final run: `extraction_summary.json`, `retrieval_receipts.json`, `identifier_rereads.json` |
 | `stage_reports.md` | One section per stage, from the receipts |
@@ -45,6 +45,7 @@ readback) → answer pack.
 | `ai_disclosure.md` | Every external AI model used, what was sent, how often, cost |
 | `security_evidence.md` | Scanner and gate evidence for the real email |
 | `limitations.md` | What the system does not do, or does only partly |
+| `mutation_run.md` | Mutation check of suite 5e: summary and the full log |
 | `runbook.md` | Setup, running a new email, replaying the recorded answers, dashboard |
 | `MANIFEST.sha256` | SHA-256 of every other file in the pack |
 
@@ -66,5 +67,8 @@ over the network during this run (`disclosure.calls_sent` 0,
 | Final run (reused ticket, build and frozen extraction; 3 replayed calls) | 93.4 s | `receipts/extraction_summary.json` `stage_seconds.total` |
 | Dashboard end-to-end on the real email (new gate and build, frozen extraction reused, live Flash-Lite) | 709.4 s | UI run record, see `timings.md` |
 | OCR extraction of the 254-page PDF (wall clock, including idle gaps) | 3.696 h | `receipts/extraction_summary.json` `timings.elapsed_h` |
+
+No cold end-to-end run was timed, because extraction was frozen; the 93 s
+figure excludes the gate, the build and OCR.
 
 Details and caveats: `timings.md`.

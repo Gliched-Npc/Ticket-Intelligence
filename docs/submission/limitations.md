@@ -1,8 +1,6 @@
 # Limitations
 
-Each item below was checked against the records where possible. If a figure
-could not be found in any record, it is marked **not verified** and the
-recorded figure is given beside it.
+Each item below states what the records show.
 
 ## Reading the document
 
@@ -11,18 +9,14 @@ recorded figure is given beside it.
    exists (`--read-charts`, capped at 5 calls per ticket). It is off by
    default and has never been run on the real ticket. Q5 (Figure 2) is
    affected.
-2. **Table quality labels.** The task brief says 137 of 153 tables carry a
-   "failed" label because a "Change %" column trips the check: **not
-   verified**. The build records 37 of 153 tables as `failed` and 37 as
-   `unresolved` (the others: agreed 26, stage1_only 33, stage1_selected 3,
-   stage2_selected 17). That a percentage column is wrongly included in the
-   row-sum check is a known, unfixed defect (project notes, Task 5d).
-   Numbers from `failed` or `unresolved` tables are marked low-confidence in
-   the answers; the values the human checked were correct.
-3. **Table header hierarchy is partial.** The brief says 84 of 153 tables
-   are complete: **not verified**. The build records `headers_complete` true
-   for the shown reading of 140 of 153 tables. That flag may not measure the
-   same thing as "hierarchy complete".
+2. **Table quality labels.** The build records 37 of 153 tables as `failed`
+   and 37 as `unresolved` (the others: agreed 26, stage1_only 33,
+   stage1_selected 3, stage2_selected 17). A percentage column is wrongly
+   included in the row-sum check: a known, unfixed defect (project notes,
+   Task 5d). Numbers from `failed` or `unresolved` tables are marked
+   low-confidence in the answers; the values the author checked were correct.
+3. **Table header hierarchy is partial.** The build records
+   `headers_complete` true for the shown reading of 140 of 153 tables.
 4. **Frozen extraction, no deskew.** The OCR output is frozen and pinned by
    hash. It is not re-run or improved per ticket.
 5. **Reading order on infographic pages is row-major.** Figure text is
@@ -53,63 +47,87 @@ recorded figure is given beside it.
 12. **Quoted messages carry the container message's date.** Q1's source line
     for the quoted 1 Dec message shows the 3 Dec date of the message that
     contains it.
+13. **A constraint ask needs no quote-backed claim.** When call 1 marks part
+    of a question as a constraint, Python accepts that ask as supported with
+    no claim (`tests/test_answering.py`,
+    `test_b5_constraint_asks_need_no_claim_and_python_checks_the_unit`).
+    Only a unit constraint and a sign constraint are checked by Python; any
+    other constraint gets the note "constraint: not checked by Python
+    (followed as the model states)". Numbers the answer writes to meet such
+    a constraint are not tied to any claim: they get only the answer-level
+    check that each number appears in a cited source. Example: Q2's ask
+    "Distinguish the figures from GDP per capita growth" has no claim, and
+    the sentence that meets it (GDP per capita growth 0.2% in 2024-25, after
+    falling by 0.9% in 2023-24) is not backed by a quote.
 
 ## Models and providers
 
-13. **The local fallback model is for small tickets only.**
+14. **The local fallback model is for small tickets only.**
     `qwen2.5:7b-instruct-q4_K_M` has a 5,500-token prompt budget and cannot
     take the real ticket's prompt (call 2 for the final run was 71,630
     tokens).
-14. **Free-tier Gemini is unreliable and small.** 9 of 26 live calls failed
+15. **Free-tier Gemini is unreliable and small.** 9 of 26 live calls failed
     with HTTP 503. Daily caps in `config/llm.json`: Flash 15 (free-tier limit
     20), Flash-Lite 400 (limit 500). The final answers are a replay of 3
     recorded live calls.
-15. **Ask re-runs the full answering call** and may fall back to another
+16. **Ask re-runs the full answering call** and may fall back to another
     model.
 
 ## Input and operation
 
-16. **Upload size.** The dashboard caps uploads at 60 MB. It has been tested
+17. **Upload size.** The dashboard caps uploads at 60 MB. It has been tested
     only up to the real email (50,091,840 bytes, a 254-page PDF). Extraction
     time grows with page count.
-17. **Only PDF attachments are supported.** Word and Excel attachments are
-    not read.
-18. **AMBER review** needs review rights to be granted and has no real run.
-19. **ClamAV is reported by database version** (28207 / 28208), not by
+18. **Only PDF attachments are supported.** Word and Excel attachments are
+    not supported, and no end-to-end run has been made with a Word
+    attachment.
+19. **The dashboard is for localhost only.** It shows only an error unless
+    it is bound to the loopback address and the right token is given. It has
+    not been hardened for exposure beyond the local machine.
+20. **AMBER review** needs review rights to be granted and has no real run.
+21. **ClamAV is reported by database version** (28207 / 28208), not by
     signature count.
-20. **The `extraction/` copy of the extraction code still uses `dict.get`.**
+22. **The `extraction/` copy of the extraction code still uses `dict.get`.**
     The project's no-`dict.get` test covers `ticketgate/`, `scripts/`,
     `tests/` and `db/` only.
-21. **No Qwen3-Embedding comparison** was done against bge-m3.
-22. **Re-uploading the same email creates a new ticket.** To reuse a ticket
+23. **No Qwen3-Embedding comparison** was done against bge-m3.
+24. **Re-uploading the same email creates a new ticket.** To reuse a ticket
     the id must be passed explicitly (`--reuse --ticket <id>`).
-23. **The replay needs the database.** `--replay-only` works only with the
+25. **The replay needs the database.** `--replay-only` works only with the
     database that holds the call record, and with the original email. Neither
     is in this pack.
 
 ## Testing
 
-24. **Mutation check** (`scripts/mutation_check.py`): full suite 5e, 72 of
+26. **Mutation check** (`scripts/mutation_check.py`): full suite 5e, 72 of
     72 mutations killed, 0 survivors, 165 baseline tests green before and
     after; log in mutation_run.md.
-    Another process touched the shared test database for a short window during this run; the log shows no database errors and every kill names its assertion test.
+    Another process touched the shared test database for a short window
+    during this run; the log shows no database errors and every kill names
+    its assertion test.
 
 ## Development method
 
-25. During development the real ticket's answers were used to find defects.
-    Each fix was first reproduced on synthetic data. Evidence that the system
-    generalises comes from synthetic runs only.
+27. During development the real ticket's answers were used to find defects.
+    Each fix was first reproduced on synthetic data.
+28. **Evidence of generalisation is thin.** Besides the assessment email,
+    the call record (`tg.llm_calls`, main database) shows 4 synthetic
+    tickets, from 4 different synthetic emails, answered by a live model: 2
+    with Gemini Flash-Lite (a jailbreak ticket and an unseen ferry-report
+    ticket) and 2 with the local `qwen2.5:7b` (Ollama). No other synthetic
+    ticket in the main database had a live model call; the test suite uses
+    the fake provider.
 
 ## Found while building this pack
 
-26. The dashboard end-to-end run (709 s) used live Gemini Flash-Lite, not the
-    fake provider as the task brief said (`timings.md`).
-27. The extraction times in the brief (1.44 h first run, about 21 min rerun)
-    are not in any record. The recorded wall clock is 3.696 h, including
-    about 2.5 h of idle gaps (`timings.md`).
-28. The submitted answers come from a ticket gated with signature database
+29. The dashboard end-to-end run (709 s) used live Gemini Flash-Lite
+    (`timings.md`).
+30. The recorded extraction wall clock is 3.696 h, including about 2.5 h of
+    idle gaps (`timings.md`).
+31. The submitted answers come from a ticket gated with signature database
     28207, not 28208 (`security_evidence.md`).
-29. OCR model licences (PaddleOCR family) are not recorded in the
-    repository's pins (`ai_disclosure.md`).
-30. `wmic` is not present on the build machine; `hardware_software.md` uses
+32. OCR model licences are not recorded in the repository's pins.
+    PaddleOCR-VL is Apache-2.0 (checked on its model card, 12 Dec 2026); the
+    other PaddleOCR models' licences are not verified (`ai_disclosure.md`).
+33. `wmic` is not present on the build machine; `hardware_software.md` uses
     `Get-CimInstance` instead.
