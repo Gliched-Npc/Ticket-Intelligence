@@ -185,6 +185,10 @@ def cmd_ask(args) -> dict:
     if not UUID_RE.match(args.ticket) or not q or len(q) > 500 or args.provider not in ("fake", "gemini", "ollama"):
         return {"error": "bad arguments"}
     profile = {"fake": "fake", "ollama": "ollama", "gemini": "testing"}[args.provider]
+    if args.provider == "gemini" and args.profile:
+        if args.profile not in ("testing", "live", "live_alt"):
+            return {"error": "bad arguments"}
+        profile = args.profile
     conn = connect(args, "worker")
     app = connect(args, "app")
     try:
@@ -256,11 +260,31 @@ def cmd_ask(args) -> dict:
         app.close()
 
 
+def cmd_stop(args) -> dict:
+    """A job cancelled from the dashboard: stopped.json in its run folder and
+    LATEST, through the existing receipts.stop_run (unchanged)."""
+    from ticketgate import receipts
+    run_re = re.compile(r"^\d{8}T\d{6}Z-[0-9a-f]{6}$")
+    if not UUID_RE.match(args.ticket) or not args.out_root or not args.stage or len(args.stage) > 200:
+        return {"error": "bad arguments"}
+    out_root = os.path.abspath(args.out_root)
+    run = None
+    if args.run:
+        if not run_re.match(args.run):
+            return {"error": "bad arguments"}
+        run_dir = os.path.join(out_root, args.ticket, args.run)
+        if not os.path.isdir(run_dir):
+            return {"error": "run folder not found"}
+        run = (args.run, run_dir)
+    run_id, _, rec = receipts.stop_run(out_root, args.ticket, args.stage, args.reason or "cancelled by user", run=run)
+    return {"ok": True, "run": run_id, "stage": rec["stage"]}
+
+
 def main() -> int:
     if hasattr(sys.stdout, "reconfigure"):
         sys.stdout.reconfigure(encoding="utf-8")
     ap = argparse.ArgumentParser()
-    ap.add_argument("command", choices=["texts", "board", "review", "ask"])
+    ap.add_argument("command", choices=["texts", "board", "review", "ask", "stop"])
     ap.add_argument("--user", required=True)
     ap.add_argument("--database", default=None)
     ap.add_argument("--vault", default=os.path.join(UI_DIR, "vault"))
@@ -273,8 +297,14 @@ def main() -> int:
     ap.add_argument("--question", default="")
     ap.add_argument("--provider", default="fake")
     ap.add_argument("--embedder", default="worker", choices=["worker", "hash"])
+    ap.add_argument("--profile", default="")
+    ap.add_argument("--run", default="")
+    ap.add_argument("--stage", default="")
+    ap.add_argument("--reason", default="")
+    ap.add_argument("--out-root", default="")
     args = ap.parse_args()
-    fn = {"texts": cmd_texts, "board": cmd_board, "review": cmd_review, "ask": cmd_ask}[args.command]
+    fn = {"texts": cmd_texts, "board": cmd_board, "review": cmd_review, "ask": cmd_ask,
+          "stop": cmd_stop}[args.command]
     emit(fn(args))
     return 0
 

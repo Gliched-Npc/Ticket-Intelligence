@@ -35,6 +35,15 @@ JOB_RE = re.compile(r"^[0-9a-f]{32}$")
 LEGACY = "legacy"
 PROVIDERS = ("fake", "gemini", "ollama")
 EMBEDDERS = ("worker", "hash")
+DEV_PROVIDERS = ("fake",)
+DEV_EMBEDDERS = ("hash",)
+DEFAULTS_PATH = os.path.join(UI_DIR, "defaults.json")
+LLM_CONFIG = os.path.join(PROJECT_ROOT, "config", "llm.json")
+GEMINI_PROFILES = ("testing", "live", "live_alt")
+FREE_TIER_NOTE = "Free tier: about 20 calls a day on this model. Use Advanced to pick Flash-Lite for testing."
+GEMINI_KEY_MISSING = ("GEMINI_API_KEY is not set (environment or .env): Gemini cannot run, and nothing "
+                      "falls back to another provider. Set the key, or pick another provider under Advanced.")
+_PROVIDER_LABELS = {"gemini": "Gemini", "ollama": "Ollama (small tickets only)", "fake": "fake (UI_DEV only)"}
 STATUSES = ("answered", "partly", "abstain")
 NO_RECEIPT = "no receipt recorded"
 MIN_TOKEN_LEN = 16
@@ -116,6 +125,60 @@ def max_eml_bytes() -> int:
 def demo_ticket() -> str:
     t = env("UI_DEMO_TICKET") or DEFAULT_DEMO_TICKET
     return t if UUID_RE.match(t) else DEFAULT_DEMO_TICKET
+
+
+def dev_mode() -> bool:
+    return env("UI_DEV") == "1"
+
+
+def provider_options() -> tuple:
+    """Gemini and Ollama; the test provider only with UI_DEV=1."""
+    return ("gemini", "ollama") + (DEV_PROVIDERS if dev_mode() else ())
+
+
+def embedder_options() -> tuple:
+    return ("worker",) + (DEV_EMBEDDERS if dev_mode() else ())
+
+
+def provider_label(p: str) -> str:
+    return _PROVIDER_LABELS[p] if p in _PROVIDER_LABELS else p
+
+
+def gemini_models() -> dict:
+    """Gemini model -> the CLI profile that starts with it, from config/llm.json."""
+    cfg = load_json(LLM_CONFIG)
+    profiles = _f(cfg, "profiles", {})
+    out = {}
+    for prof in GEMINI_PROFILES:
+        chain = _f(_f(profiles, prof, {}), "chain", [])
+        if chain and isinstance(chain[0], str) and chain[0].startswith("gemini-") and chain[0] not in out:
+            out[chain[0]] = prof
+    return out
+
+
+def flash_lite_model() -> str:
+    """The first model of the 'testing' profile (Flash-Lite)."""
+    for m, prof in gemini_models().items():
+        if prof == "testing":
+            return m
+    raise ValueError("config/llm.json has no Gemini testing profile")
+
+
+def load_defaults() -> dict:
+    """Preselected provider, model and embedder, from ui/defaults.json."""
+    d = load_json(DEFAULTS_PATH)
+    if not isinstance(d, dict):
+        raise ValueError("ui/defaults.json is missing or not an object")
+    return {k: d[k] for k in ("provider", "model", "embedder") if k in d}
+
+
+def gemini_key_present() -> bool:
+    v = os.environ["GEMINI_API_KEY"] if "GEMINI_API_KEY" in os.environ else _env_file_value("GEMINI_API_KEY")
+    return bool(v)
+
+
+def now() -> float:
+    return time.time()
 
 
 def child_env() -> dict:
@@ -266,6 +329,18 @@ def _describe(d: str) -> tuple[str, str]:
     return "no record in this folder", "n/a"
 
 
+def _open_state(d: str) -> dict:
+    """A run folder opens in Run view once it has a pack; otherwise the stopped
+    reason, or 'still running'."""
+    if os.path.isfile(os.path.join(d, "answers.json")):
+        return {"openable": True, "not_open_reason": None}
+    s = load_json(os.path.join(d, "stopped.json"))
+    if isinstance(s, dict):
+        stage = _f(s, "stage", _f(s, "stopped_at", "unknown stage"))
+        return {"openable": False, "not_open_reason": scrub(f"stopped at {stage}: {_f(s, 'reason', 'no reason recorded')}")}
+    return {"openable": False, "not_open_reason": "still running (no pack yet)"}
+
+
 def list_runs() -> list[dict]:
     root = out_root()
     runs: list[dict] = []
@@ -287,14 +362,14 @@ def list_runs() -> list[dict]:
                 if RUN_RE.match(sub) and os.path.isdir(sd) and not os.path.islink(sd):
                     status, prov = _describe(sd)
                     runs.append({"ticket": name, "run": sub, "time": _run_time(sub), "provider": prov,
-                                 "status": status, "latest_of_ticket": sub == latest})
+                                 "status": status, "latest_of_ticket": sub == latest} | _open_state(sd))
             if any(os.path.isfile(os.path.join(d, f)) for f in ("answers.json", "stopped.json", "gate.json")):
                 status, prov = _describe(d)
                 a = load_json(os.path.join(d, "answers.json"))
                 t = _f(a, "generated_at") if isinstance(a, dict) else None
                 runs.append({"ticket": name, "run": LEGACY, "time": str(t) if t else _mtime_iso(d),
                              "provider": prov, "status": status + " (flat pack, before runs per folder)",
-                             "latest_of_ticket": latest is None})
+                             "latest_of_ticket": latest is None, "openable": True, "not_open_reason": None})
         elif PENDING_RE.match(name):
             g = load_json(os.path.join(d, "gate.json"))
             tid = _f(g, "ticket_id")
@@ -302,7 +377,7 @@ def list_runs() -> list[dict]:
             runs.append({"ticket": tid if isinstance(tid, str) and UUID_RE.match(tid) else "unknown",
                          "run": name, "time": _mtime_iso(d), "provider": "n/a",
                          "status": f"gate {lane}" if isinstance(lane, str) else "gate did not finish (no gate record)",
-                         "latest_of_ticket": True})
+                         "latest_of_ticket": True, "openable": True, "not_open_reason": None})
     if runs:
         newest = max(range(len(runs)), key=lambda i: runs[i]["time"] or "")
         for i, r in enumerate(runs):
@@ -616,43 +691,111 @@ def _vault_eml(sha: str) -> str:
 _PROCS: dict[str, subprocess.Popen] = {}
 
 
+def _jobs_dir() -> str:
+    return os.path.join(vault_root(), "jobs")
+
+
+def _job_path(job_id: str) -> str:
+    if not isinstance(job_id, str) or not JOB_RE.match(job_id):
+        raise UnsafePath("bad job id")
+    return os.path.join(_jobs_dir(), f"{job_id}.json")
+
+
+def save_job(job: dict) -> None:
+    p = _job_path(job["job_id"])
+    tmp = p + ".tmp"
+    with open(tmp, "w", encoding="utf-8", newline="\n") as fh:
+        json.dump(job, fh)
+    os.replace(tmp, p)
+
+
+def load_job(job_id: str) -> dict | None:
+    j = load_json(_job_path(job_id))
+    return j if isinstance(j, dict) else None
+
+
 def _start(kind: str, cmd: list[str], meta: dict) -> dict:
-    jobs = os.path.join(vault_root(), "jobs")
+    jobs = _jobs_dir()
     os.makedirs(jobs, exist_ok=True)
     job_id = uuid.uuid4().hex
     log_path = os.path.join(jobs, f"{job_id}.log")
-    flags = subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0  # type: ignore[attr-defined]
+    if os.name == "nt":
+        kw = {"creationflags": subprocess.CREATE_NO_WINDOW | subprocess.CREATE_NEW_PROCESS_GROUP}  # type: ignore[attr-defined]
+    else:
+        kw = {"start_new_session": True}
     with open(log_path, "xb") as logf:
         p = subprocess.Popen(cmd, stdout=logf, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL,
-                             cwd=PROJECT_ROOT, env=child_env(), creationflags=flags)
+                             cwd=PROJECT_ROOT, env=child_env(), **kw)
     _PROCS[job_id] = p
-    job = dict(meta, job_id=job_id, kind=kind, started=time.time())
+    job = dict(meta, job_id=job_id, kind=kind, started=time.time(), pid=p.pid, status="running")
+    attempts = list(meta["attempts"]) if "attempts" in meta else []
+    attempts.append({"job_id": job_id, "model": _f(meta, "model"), "provider": _f(meta, "provider"),
+                     "started": job["started"]})
+    job["attempts"] = attempts
     with open(os.path.join(jobs, f"{job_id}.json"), "x", encoding="utf-8", newline="\n") as fh:
         json.dump(job, fh)
     return job
 
 
-def start_answer_job(sha: str, provider: str, embedder: str) -> dict:
+def _check_provider(provider: str, embedder: str, model) -> str | None:
+    """Validate the choice; return the Gemini profile for the model (None otherwise)."""
     if provider not in PROVIDERS or embedder not in EMBEDDERS:
         raise ValueError("bad provider or embedder")
+    if provider != "gemini":
+        return None
+    models = gemini_models()
+    if model not in models:
+        raise ValueError("unknown Gemini model (not in config/llm.json)")
+    if not gemini_key_present():
+        raise ValueError(GEMINI_KEY_MISSING)
+    return models[model]
+
+
+def start_answer_job(sha: str, provider: str, embedder: str, model: str | None = None,
+                     file_name: str | None = None, size: int | None = None, attempts: list | None = None) -> dict:
+    profile = _check_provider(provider, embedder, model)
     cmd = [PIPELINE_PY, "-I", ANSWER_SCRIPT, "--eml", _vault_eml(sha), "--provider", provider,
            "--questions", "auto", "--user", ui_user(), "--embedder", embedder, "--out-root", out_root()]
+    if profile is not None:
+        cmd += ["--profile", profile, "--no-fallback"]
     if ui_database():
         cmd += ["--database", ui_database()]
-    return _start("answer", cmd, {"sha": sha, "provider": provider, "embedder": embedder})
+    name = os.path.basename(str(file_name))[:120] if file_name else f"{sha[:12]}.eml"
+    meta = {"sha": sha, "provider": provider, "model": model if provider == "gemini" else provider,
+            "embedder": embedder, "file_name": name, "size": int(size) if size is not None else None,
+            "cmd_profile": profile, "no_fallback": profile is not None, "attempts": attempts or []}
+    return _start("answer", cmd, meta)
 
 
-def start_ask_job(ticket: str, question: str, provider: str, embedder: str) -> dict:
-    if not UUID_RE.match(ticket) or provider not in PROVIDERS or embedder not in EMBEDDERS:
+def start_ask_job(ticket: str, question: str, provider: str, embedder: str, model: str | None = None) -> dict:
+    if not UUID_RE.match(ticket):
         raise ValueError("bad ticket, provider or embedder")
+    profile = _check_provider(provider, embedder, model)
     q = " ".join(str(question).split())
     if not q or len(q) > 500:
         raise ValueError("the question must be 1-500 characters")
     cmd = [PIPELINE_PY, "-I", BACKEND_SCRIPT, "ask", "--ticket", ticket, "--question", q,
            "--provider", provider, "--embedder", embedder, "--user", ui_user(), "--vault", vault_root()]
+    if profile is not None:
+        cmd += ["--profile", profile]
     if ui_database():
         cmd += ["--database", ui_database()]
-    return _start("ask", cmd, {"ticket": ticket, "provider": provider, "embedder": embedder})
+    return _start("ask", cmd, {"ticket": ticket, "provider": provider, "embedder": embedder,
+                               "model": model if provider == "gemini" else provider, "cmd_profile": profile})
+
+
+def retry_job(job: dict) -> dict:
+    """A new answer job for the same upload on Flash-Lite (an explicit click only).
+    The new record lists every attempt and the model it used."""
+    if _f(job, "kind") != "answer":
+        raise ValueError("only an upload job can be retried")
+    rec = load_job(job["job_id"]) or job
+    new = start_answer_job(rec["sha"], "gemini", rec["embedder"], model=flash_lite_model(),
+                           file_name=_f(rec, "file_name"), size=_f(rec, "size"),
+                           attempts=list(_f(rec, "attempts", [])))
+    rec["retried_by"] = new["job_id"]
+    save_job(rec)
+    return new
 
 
 def job_log(job: dict) -> str:
@@ -680,6 +823,159 @@ def wait_job(job: dict, timeout: float) -> int | None:
         return _PROCS[jid].wait(timeout=timeout)
     except subprocess.TimeoutExpired:
         return None
+
+
+def current_job(job: dict) -> dict:
+    """The job's record as stored (status, end time, attempts), else the given dict."""
+    try:
+        rec = load_job(_f(job, "job_id", ""))
+    except UnsafePath:
+        rec = None
+    return rec if rec is not None else job
+
+
+def finish_job(job: dict, rc: int) -> dict:
+    """Record the end time and status once, when the process is seen finished."""
+    rec = current_job(job)
+    if "finished_at" in rec:
+        return rec
+    end = _pack_written_at(rec) if rc == -999 else None
+    if end is None and rc == -999:
+        lp = os.path.join(_jobs_dir(), f"{rec['job_id']}.log")
+        end = os.path.getmtime(lp) if os.path.isfile(lp) else rec["started"]
+    rec["finished_at"] = end if end is not None else now()
+    rec["status"] = "finished" if rc == 0 else ("unknown" if rc == -999 else "failed")
+    rec["returncode"] = rc
+    try:
+        save_job(rec)
+    except (OSError, UnsafePath):
+        pass
+    return rec
+
+
+def _pack_written_at(job: dict) -> float | None:
+    """Wall time of the 'pack written' log line (local clock, on or after the start)."""
+    try:
+        log = job_log(job)
+    except UnsafePath:
+        return None
+    for ln in log.splitlines():
+        m = _LINE.match(ln.strip())
+        if m and m.group(4).startswith("pack: "):
+            start = dt.datetime.fromtimestamp(job["started"])
+            t = start.replace(hour=int(m.group(1)), minute=int(m.group(2)), second=int(m.group(3)), microsecond=0)
+            if t.timestamp() < job["started"] - 1:
+                t += dt.timedelta(days=1)
+            return t.timestamp()
+    return None
+
+
+def job_elapsed(job: dict) -> float:
+    """Seconds from start to the recorded end (finished-at, else the 'pack written'
+    event); only a running job counts up to now."""
+    rec = current_job(job)
+    if "finished_at" in rec:
+        return rec["finished_at"] - rec["started"]
+    end = _pack_written_at(rec)
+    if end is not None:
+        return end - rec["started"]
+    rc = job_returncode(rec)
+    if rc is not None:
+        return finish_job(rec, rc)["finished_at"] - rec["started"]
+    return now() - rec["started"]
+
+
+_TRANSIENT = [
+    (re.compile(r"HTTP (500|502|503|504)\b"), "Gemini HTTP {0} (transient)"),
+    (re.compile(r"HTTP 429\b|RESOURCE_EXHAUSTED|daily cap reached|[Qq]uota"), "Gemini quota or rate limit"),
+]
+
+
+def transient_error(log_text: str) -> str | None:
+    """A fixed label for a transient Gemini error in the log (never the raw line)."""
+    found = None
+    for ln in log_text.splitlines():
+        for rx, label in _TRANSIENT:
+            m = rx.search(ln)
+            if m:
+                found = label.format(*m.groups())
+                break
+    return found
+
+
+_TICKET_LINE = re.compile(r"^(?:gate: ticket|reusing ticket) ([0-9a-f-]{36})\b")
+_PACKDIR_LINE = re.compile(r"^pack directory: .*?[\\/]([0-9a-f-]{36})[\\/](\d{8}T\d{6}Z-[0-9a-f]{6})\s*$")
+
+
+def job_run_ids(log_text: str) -> tuple[str | None, str | None]:
+    """(ticket, run) the job's log names, if it got that far."""
+    ticket = run = None
+    for ln in log_text.splitlines():
+        m = _LINE.match(ln.strip())
+        if not m:
+            continue
+        msg = m.group(4)
+        mt = _TICKET_LINE.match(msg)
+        if mt and UUID_RE.match(mt.group(1)):
+            ticket = mt.group(1)
+        mp = _PACKDIR_LINE.match(msg)
+        if mp and UUID_RE.match(mp.group(1)) and RUN_RE.match(mp.group(2)):
+            ticket, run = mp.group(1), mp.group(2)
+    return ticket, run
+
+
+def _kill_tree(pid: int) -> None:
+    if os.name == "nt":
+        subprocess.run(["taskkill", "/PID", str(int(pid)), "/T", "/F"], capture_output=True,
+                       creationflags=subprocess.CREATE_NO_WINDOW)  # type: ignore[attr-defined]
+    else:
+        import signal
+        try:
+            os.killpg(os.getpgid(int(pid)), signal.SIGTERM)
+        except (ProcessLookupError, PermissionError):
+            pass
+
+
+def stop_job(job: dict, write_record: bool = True) -> dict:
+    """Stop this job's own process and its children (the PID in the job record,
+    only if this dashboard started it), then record the stop: stopped.json in the
+    run folder through receipts.stop_run (ui/backend.py stop) and status
+    'cancelled' in the job record."""
+    jid = _f(job, "job_id", "")
+    rec = current_job(job)
+    if jid not in _PROCS or _PROCS[jid].pid != _f(rec, "pid"):
+        raise ValueError("this job's process was not started by this dashboard; not stopped")
+    proc = _PROCS[jid]
+    if proc.poll() is None:
+        _kill_tree(proc.pid)
+        try:
+            proc.wait(timeout=30)
+        except subprocess.TimeoutExpired:
+            proc.kill()
+    log = job_log(rec)
+    events = parse_progress(log)["events"]
+    stage = events[-1]["event"] if events else "before the first stage"
+    rec["status"] = "cancelled"
+    rec["finished_at"] = now()
+    rec["stopped_stage"] = stage
+    rec["stop_reason"] = "cancelled by user"
+    if write_record and _f(rec, "kind") == "answer":
+        ticket, run = job_run_ids(log)
+        if ticket is not None:
+            args = ["stop", "--ticket", ticket, "--stage", stage, "--reason", "cancelled by user",
+                    "--out-root", out_root()]
+            if run is not None:
+                args += ["--run", run]
+            r = backend(args)
+            rec["stop_record"] = "written" if "ok" in r else "not written: " + scrub(_f(r, "error", "unknown"))
+            if "run" in r and isinstance(r["run"], str) and RUN_RE.match(r["run"]):
+                rec["stopped_run"] = {"ticket": ticket, "run": r["run"]}
+            elif run is not None:
+                rec["stopped_run"] = {"ticket": ticket, "run": run}
+        else:
+            rec["stop_record"] = "not written: the gate had not named a ticket yet"
+    save_job(rec)
+    return rec
 
 
 _LINE = re.compile(r"^\[(\d\d):(\d\d):(\d\d)\] (.*)$")

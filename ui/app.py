@@ -127,20 +127,70 @@ def render_gate(gv) -> None:
 
 # --- job panel (upload and ask) ---------------------------------------------------------
 
+def _running_line(job: dict) -> str:
+    """The parameters the job was started with, from its record (never the widgets)."""
+    m = job["model"] if "model" in job else job["provider"]
+    if job["kind"] == "answer":
+        return (f"Running: file {job['file_name'] if 'file_name' in job else job['sha'][:12]}, "
+                f"provider {job['provider']}, model {m}, embedder {job['embedder']}")
+    return f"Running: ticket {job['ticket']}, provider {job['provider']}, model {m}, embedder {job['embedder']}"
+
+
+def _stop_controls(job_key: str, job: dict) -> None:
+    confirm = job_key + "_confirm_stop"
+    if confirm not in st.session_state or not st.session_state[confirm]:
+        if st.button("Stop job", key="stop_job"):
+            st.session_state[confirm] = True
+            st.rerun(scope="fragment")
+        return
+    st.warning("Stop this job? Only its own process and the processes it started are ended.")
+    c1, c2 = st.columns(2)
+    with c1:
+        if st.button("Confirm stop", key="stop_confirm"):
+            st.session_state[confirm] = False
+            try:
+                C.stop_job(job)
+            except ValueError as exc:
+                st.error(C.scrub(str(exc)))
+                return
+            st.rerun(scope="fragment")
+    with c2:
+        if st.button("Keep running", key="stop_cancel"):
+            st.session_state[confirm] = False
+            st.rerun(scope="fragment")
+
+
 def job_panel(job_key: str) -> None:
     @st.fragment(run_every=2.0)
     def _panel():
-        job = st.session_state[job_key]
+        job = C.current_job(st.session_state[job_key])
         log = C.job_log(job)
         prog = C.parse_progress(log)
         rc = C.job_returncode(job)
-        elapsed = time.time() - job["started"]
-        st.text(f"Elapsed: {elapsed:.0f} s" + ("" if rc is None else " (finished)"))
+        cancelled = "status" in job and job["status"] == "cancelled"
+        if rc is not None and "finished_at" not in job:
+            job = C.finish_job(job, rc)
+        running = rc is None and not cancelled
+        if running:
+            st.text(_running_line(job))
+        st.text(f"Elapsed: {C.job_elapsed(job):.0f} s"
+                + ("" if running else " (cancelled)" if cancelled else " (finished)"))
         table(prog["events"], "waiting for the first stage")
-        if rc is None:
+        if "attempts" in job and len(job["attempts"]) > 1:
+            st.caption("Attempts (model per attempt)")
+            table([{"attempt": n + 1, "model": x["model"] if "model" in x else "?"}
+                   for n, x in enumerate(job["attempts"])])
+        if running:
             st.caption("Running; this panel refreshes every 2 s.")
+            if job["kind"] == "answer":
+                _stop_controls(job_key, job)
             return
         st.session_state[job_key + "_done"] = True
+        if cancelled:
+            _box("warning", "Cancelled by user.")
+            st.text(f"stopped at: {job['stopped_stage'] if 'stopped_stage' in job else 'unknown stage'}")
+            st.text(f"stop record: {job['stop_record'] if 'stop_record' in job else 'not written'}")
+            return
         if job["kind"] == "answer":
             fin = C.final_result(log)
             if fin is not None:
@@ -152,7 +202,8 @@ def job_panel(job_key: str) -> None:
                 render_gate(v["gate"])
                 st.subheader("Stage timings (s, from the run record)")
                 table([{"stage": k, "seconds": x} for k, x in v["stage_seconds"].items()])
-                st.button("Open this run", key="open_finished", on_click=_open, args=(fin["ticket"], fin["run"]))
+                if st.button("Open this run", key="open_finished"):
+                    _goto(fin["ticket"], fin["run"])
                 return
             pend = C.pending_gate_for(job["sha"], job["started"])
             if pend is not None:
@@ -160,7 +211,19 @@ def job_panel(job_key: str) -> None:
                 gv = C.gate_view(g)
                 st.subheader("Gate outcome")
                 render_gate(gv)
-            if prog["failure"]:
+            transient = C.transient_error(log) if job["provider"] == "gemini" else None
+            if transient is not None:
+                _box("error", f"Stopped: {transient}. Nothing was retried.")
+                if "retried_by" in job:
+                    st.text("Already retried on Flash-Lite (see the newer job).")
+                elif st.button("Retry on Flash-Lite", key="retry_flash_lite"):
+                    try:
+                        st.session_state[job_key] = C.retry_job(job)
+                    except ValueError as exc:
+                        st.error(C.scrub(str(exc)))
+                        return
+                    st.rerun(scope="app")
+            elif prog["failure"]:
                 _box("error", "Stopped.")
                 st.text(prog["failure"])
             else:
@@ -181,8 +244,54 @@ def job_panel(job_key: str) -> None:
 
 
 def _open(ticket: str, run: str, kind: str = "out") -> None:
+    """Callback (runs before the page radio is drawn)."""
     st.session_state["sel"] = {"ticket": ticket, "run": run, "kind": kind}
     st.session_state["page"] = "Run view"
+
+
+def _goto(ticket: str, run: str, kind: str = "out") -> None:
+    """From inside a fragment: queue the switch, applied by main() before the radio."""
+    st.session_state["goto"] = {"ticket": ticket, "run": run, "kind": kind}
+    st.rerun(scope="app")
+
+
+def _pref_select(label: str, options, prefix: str, name: str, default, **kw):
+    """A selectbox whose choice survives page switches: the widget key is
+    w_<prefix>_<name>, the kept value pref_<prefix>_<name>."""
+    options = list(options)
+    wkey, pkey = f"w_{prefix}_{name}", f"pref_{prefix}_{name}"
+    if pkey not in st.session_state or st.session_state[pkey] not in options:
+        st.session_state[pkey] = default if default in options else options[0]
+    if wkey not in st.session_state or st.session_state[wkey] not in options:
+        st.session_state[wkey] = st.session_state[pkey]
+    v = st.selectbox(label, options, key=wkey, **kw)
+    st.session_state[pkey] = v
+    return v
+
+
+def _advanced(prefix: str, embedder_help: str) -> tuple[str, str | None, str]:
+    """Provider, model and embedder inside a closed 'Advanced' expander; defaults
+    from ui/defaults.json."""
+    d = C.load_defaults()
+    with st.expander("Advanced", expanded=False):
+        provider = _pref_select("Model provider", C.provider_options(), prefix, "provider",
+                                d["provider"] if "provider" in d else None, format_func=C.provider_label)
+        model = None
+        if provider == "gemini":
+            model = _pref_select("Gemini model", list(C.gemini_models()), prefix, "model",
+                                 d["model"] if "model" in d else None)
+        embedder = _pref_select("Embedder", C.embedder_options(), prefix, "embedder",
+                                d["embedder"] if "embedder" in d else None, help=embedder_help)
+    if provider == "gemini":
+        st.caption(C.FREE_TIER_NOTE)
+    return provider, model, embedder
+
+
+def _key_ok(provider: str) -> bool:
+    if provider == "gemini" and not C.gemini_key_present():
+        st.error(C.GEMINI_KEY_MISSING)
+        return False
+    return True
 
 
 # --- pages ---------------------------------------------------------------------------------
@@ -194,18 +303,25 @@ def page_upload() -> None:
         return
     limit = C.max_eml_bytes()
     up = st.file_uploader(f"Email file (.eml, at most {limit // (1024 * 1024)} MB)", type=["eml"], key="eml")
-    provider = st.selectbox("Model provider", C.PROVIDERS, key="up_provider")
-    embedder = st.selectbox("Embedder", C.EMBEDDERS, key="up_embedder",
-                            help="worker: bge-m3 on the GPU; hash: deterministic test embedder, no GPU")
-    running = "job" in st.session_state and C.job_returncode(st.session_state["job"]) is None
-    if st.button("Start", key="up_start", disabled=up is None or running):
+    provider, model, embedder = _advanced("up", "worker: bge-m3 on the GPU")
+    key_ok = _key_ok(provider)
+    job = C.current_job(st.session_state["job"]) if "job" in st.session_state else None
+    if up is None and job is not None and job["kind"] == "answer":
+        when = time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(job["started"]))
+        size = f"{job['size']} bytes" if "size" in job and job["size"] is not None else "size not recorded"
+        name = job["file_name"] if "file_name" in job else job["sha"][:12]
+        st.text(f"Last upload: {name}, {size}, started {when}")
+    running = job is not None and C.job_returncode(job) is None \
+        and not ("status" in job and job["status"] == "cancelled")
+    if st.button("Start", key="up_start", disabled=up is None or running or not key_ok):
         data = up.getvalue()
         try:
             sha = C.save_eml(data)
+            st.session_state["job"] = C.start_answer_job(sha, provider, embedder, model=model,
+                                                         file_name=up.name, size=len(data))
         except ValueError as exc:
             st.error(C.scrub(str(exc)))
             return
-        st.session_state["job"] = C.start_answer_job(sha, provider, embedder)
     if "job" in st.session_state:
         st.subheader("Progress")
         job_panel("job")
@@ -224,6 +340,9 @@ def page_runs() -> None:
     table(rows)
     labels = [f"{r['time']}  {r['ticket']}  {r['run']}" for r in runs]
     i = st.selectbox("Open a run", range(len(runs)), format_func=lambda k: labels[k], key="runs_pick")
+    if "openable" in runs[i] and not runs[i]["openable"]:
+        st.text(runs[i]["not_open_reason"] or "still running")
+        return
     st.button("Open", key="runs_open", on_click=_open, args=(runs[i]["ticket"], runs[i]["run"]))
 
 
@@ -406,14 +525,14 @@ def page_ask() -> None:
     if not tickets:
         st.text("No ticket with answers yet.")
         return
-    ticket = st.selectbox("Ticket", tickets, key="ask_ticket")
+    ticket = _pref_select("Ticket", tickets, "ask", "ticket", None)
     q = st.text_area("Question", max_chars=500, key="ask_q")
-    provider = st.selectbox("Model provider", C.PROVIDERS, key="ask_provider")
-    embedder = st.selectbox("Embedder (must match the ticket's build)", C.EMBEDDERS, key="ask_embedder")
+    provider, model, embedder = _advanced("ask", "must match the ticket's build")
+    key_ok = _key_ok(provider)
     running = "ask_job" in st.session_state and C.job_returncode(st.session_state["ask_job"]) is None
-    if st.button("Ask", key="ask_go", disabled=running or not q.strip()):
+    if st.button("Ask", key="ask_go", disabled=running or not q.strip() or not key_ok):
         try:
-            st.session_state["ask_job"] = C.start_ask_job(ticket, q, provider, embedder)
+            st.session_state["ask_job"] = C.start_ask_job(ticket, q, provider, embedder, model=model)
             st.session_state["ask_result"] = None
         except ValueError as exc:
             st.error(C.scrub(str(exc)))
@@ -507,6 +626,10 @@ def main() -> None:
     for k, default in (("demo", False), ("page", "Runs")):
         if k not in st.session_state:
             st.session_state[k] = default
+    if "goto" in st.session_state:
+        g = st.session_state["goto"]
+        del st.session_state["goto"]
+        _open(g["ticket"], g["run"], g["kind"])
     with st.sidebar:
         st.title("Ticket intelligence")
         st.radio("Page", PAGES, key="page")

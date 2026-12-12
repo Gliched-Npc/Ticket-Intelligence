@@ -21,7 +21,7 @@ Add a token to `.env` (16 characters or more), e.g. from
 `python -c "import secrets; print(secrets.token_urlsafe(32))"`:
 
 ```
-UI_TOKEN=<paste>
+UI_TOKEN=TicketIntelligence
 ```
 
 ## Run
@@ -60,6 +60,34 @@ default user), `UI_DATABASE` (default: the main database), `UI_OUT_ROOT`
 - **Security board**: GREEN / AMBER / RED / NEEDS_ATTENTION, AMBER parts with
   approve/reject through `store.review`, the lane-decision audit log.
 - **Demo mode** (sidebar): opens the real ticket's latest run, read-only.
+
+## Defaults, state and job control (Task 8b)
+
+- **Defaults** come from `ui/defaults.json` (provider `gemini`, model
+  `gemini-3.8-flash`, embedder `worker`). Provider, model and embedder sit in
+  a closed **Advanced** expander; the visible form is only the file (Upload)
+  or the ticket and question (Ask). Gemini models are read from
+  `config/llm.json` (each maps to the CLI profile that starts with it; Gemini
+  jobs run with `--no-fallback`). Ollama is labelled "small tickets only".
+- `fake` and `hash` appear only with `UI_DEV=1`. A missing `GEMINI_API_KEY`
+  (environment or `.env`) is shown as an error and nothing starts; there is no
+  silent fallback.
+- **State**: choices and the Ask ticket are kept across page switches
+  (`pref_<page>_<name>` in session state). An upload cannot survive a switch,
+  so the page shows "Last upload: name, size, start time" from the job record.
+- **Job record** (`ui/vault/jobs/<id>.json`): parameters, PID, status
+  (`running`, `finished`, `failed`, `cancelled`), `finished_at`, and
+  `attempts` (the model of each attempt). The running panel shows the
+  record's parameters, never the current widgets. Elapsed stops at
+  `finished_at` (or the "pack written" log time).
+- **Retry**: a transient Gemini error (HTTP 500/502/503/504, 429, quota)
+  shows a "Retry on Flash-Lite" button; only a click starts a new attempt.
+- **Stop job** (Upload, with a confirming click) ends only the job's own
+  process tree, and only if this dashboard started it. It then writes
+  `stopped.json` and `LATEST` through `receipts.stop_run`
+  (`ui/backend.py stop`) and marks the job `cancelled`.
+- **Open this run** (Runs page and the finished-job panel) switches to Run
+  view. A run with no pack yet shows "still running" or its stopped reason.
 
 ## Tests
 
