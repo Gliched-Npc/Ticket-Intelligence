@@ -28,8 +28,12 @@ STATIC_LIMITATIONS = [
     "'failed') are shown with both readings; numbers from them are marked low-confidence.",
     "Retrieval returns the top-ranked chunks per question; evidence outside them is not seen by the model.",
     "Python checks that every number in an answer appears in a cited chunk and recomputes declared "
-    "arithmetic. It does not check that the model picked the right row, column or year; the review sheet "
-    "is for that.",
+    "arithmetic. For a value from a table it checks the named row label, column and period against the "
+    "stored cell; it cannot tell whether the model chose the right row for the question asked.",
+    "Each claim's quote is checked to be verbatim in its cited item (after whitespace and common OCR "
+    "confusables are normalised) and the claim's numbers to be in that quote; Python does not check that "
+    "the words of a claim mean what its quote says. The split of a question into asks is the model's; "
+    "Python checks each ask is quoted from the question, not that no ask was left out.",
     "The model's own reasoning is not verified beyond the checks listed in each answer's flags.",
 ]
 
@@ -159,6 +163,10 @@ def write(out_dir: str, result: dict, meta: dict, *, conn, user_id: str, ticket_
                             "numbers_unsupported": a["numbers_unsupported"],
                             "numbers_rounded": a["numbers_rounded"],
                             "numbers_not_checked": a["numbers_not_checked"],
+                            "asks": [_ask_out(k) for k in a["asks"]],
+                            "unsupported_asks": a["unsupported_asks"],
+                            "asks_source": a["question"]["asks_source"] if "asks_source" in a["question"] else None,
+                            "conflicts": a["conflicts"],
                             "flags": a["flags"],
                             "model_answer_withheld": a["model_answer_withheld"] if "model_answer_withheld" in a else None})
     # regions not read that matter to the answers: charts in the evidence sent or on cited pages
@@ -211,6 +219,14 @@ def write(out_dir: str, result: dict, meta: dict, *, conn, user_id: str, ticket_
     return doc
 
 
+def _ask_out(k: dict) -> dict:
+    return {"ask_id": k["ask_id"], "ask": k["ask"], "quote": k["quote"], "status": k["status"],
+            "model_status": k["model_status"], "problems": k["problems"],
+            "claims": [dict(r["claim"], verified=r["verified"], problems=r["problems"],
+                            notes=r["notes"] if "notes" in r else [],
+                            cell=r["cell"] if "cell" in r else None) for r in k["claims"]]}
+
+
 def _cite_line(c: dict) -> str:
     if c["kind"] == "email_message":
         return (f"{c['citation']}: email message {c['thread_position']} (Message-ID {c['message_id'] or 'none'}), "
@@ -246,6 +262,23 @@ def _markdown(doc: dict) -> str:
         if a["calculated_by_python"]:
             L.append("Calculated by Python (shown beside the model's text; Python's figures are the ones to use):")
             L += [f"- **{t}**" for t in a["calculated_by_python"]]
+            L.append("")
+        if a["asks"]:
+            L.append("Asks (status after Python's checks):")
+            for k in a["asks"]:
+                ms = f", model said {k['model_status']}" if k["model_status"] and k["model_status"] != k["status"] else ""
+                L.append(f"- {k['ask_id']} {k['ask']}: **{k['status']}**{ms}")
+                for cl in k["claims"]:
+                    src = cl["citation"] + (f", {cl['sender']}, {cl['date_as_written']}" if cl["sender"] else "") \
+                        + (f", row '{cl['row_label']}' / {cl['column_header']} ({cl['period']})" if cl["row_label"] else "")
+                    L.append(f"  - {'verified' if cl['verified'] else 'NOT VERIFIED'}: {cl['text']} [{src}] "
+                             f"quote: \"{cl['quote']}\"")
+            L.append("")
+        if a["conflicts"]:
+            L.append("Source conflicts:")
+            L += [f"- {c['measure']}: {c['value_a']} ({c['citation_a']}, \"{c['quote_a']}\") vs {c['value_b']} "
+                  f"({c['citation_b']}, \"{c['quote_b']}\"){'' if c['verified'] else ' (NOT VERIFIED)'}"
+                  for c in a["conflicts"]]
             L.append("")
         if a["missing_evidence"]:
             L.append("Missing evidence:")
@@ -334,6 +367,14 @@ def _review(doc: dict, pack: A.Pack) -> str:
                          f"{cell['alternate']} ({'agree' if cell['agree'] else 'DISAGREE'})")
         for c in a["calculations"]:
             L.append(f"- check: {c['description']} = {c['python_result']} (Python)")
+        for k in a["asks"]:
+            for cl in k["claims"]:
+                L.append(f"- claim ({k['ask_id']}, {'verified' if cl['verified'] else 'NOT VERIFIED'}) "
+                         f"{cl['citation']}: \"{cl['quote']}\"")
+                if cl["cell"]:
+                    L.append(f"  - stored cell: row '{A.clean(cl['cell']['row_label'] or '')[:60]}'"
+                             + (f", column {cl['cell']['column']}, value {cl['cell']['stored']!r}"
+                                if "column" in cl["cell"] else ""))
         if a["flags"]:
             L.append("- flags: " + " | ".join(a["flags"]))
         L += ["", "Reviewer verdict: [ ] correct  [ ] wrong  [ ] partly   Notes:", ""]

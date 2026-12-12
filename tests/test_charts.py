@@ -127,10 +127,15 @@ def _vision_responder(purpose, system, prompt, schema):
         data = A.parse_data_block(prompt)
         ev = {e["id"]: e for e in data["evidence"]}
         rd = next(k for k, e in ev.items() if e["kind"] == CH.KIND)
+        line = next(x for x in ev[rd]["text"].split("\n") if "East" in x and "150" in x).strip()
+        claim = {"text": "East shows about 150.", "citation": rd, "quote": line, "value": "150", "value_type": "number",
+                 "row_label": "", "column_header": "", "period": "", "sender": "", "date_as_written": ""}
         return json.dumps({"answers": [{
             "qid": q["qid"], "status": "answered", "answer": "East shows about 150, the highest depot.",
             "citations": [rd], "calculations": [], "instructions_applied": [], "quality_notes": [],
-            "missing_evidence": []} for q in data["questions"]]})
+            "missing_evidence": [], "conflicts": [],
+            "asks": [{"ask_id": k["ask_id"], "status": "supported", "claims": [claim]} for k in q["asks"]]}
+            for q in data["questions"]]})
     return A.fake_responder(purpose, system, prompt, schema)
 
 
@@ -306,7 +311,7 @@ def test_answer_from_a_chart_reading_is_approximate_and_cites_chart_and_image(ap
     assert rt.build_id == b and res["chart_reading"]["enabled"] and res["readback"]["ok"], res["readback"]
     chart = _chart_chunk(worker_conn, t, b)
     (a,) = res["answers"]
-    assert a["status"] == "answered" and a["approximate_sources"]
+    assert a["status"] == "answered" and a["approximate_sources"], a["flags"]
     assert any(f.startswith(V.FLAG_APPROX) for f in a["flags"])
     kinds = {d["kind"]: d for d in a["citation_details"]}
     assert set(kinds) == {"chart", CH.KIND}

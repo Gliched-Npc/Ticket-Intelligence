@@ -294,6 +294,18 @@ prompt text, database or file names, key material or data-format field
 names that are not in the evidence is withheld (abstain); every cited chunk
 is read back by id and its hash compared.
 
+Task 5e adds asks and quote-backed claims: call 1 splits each question into
+its asks; call 2 answers each ask with claims, each carrying one citation and
+a verbatim quote (compared after whitespace and OCR-confusable
+normalisation), the cell (row label, column header, period) for a table
+value, and the message's own sender and date for email text. Python checks
+quotes, the numbers in each claim, table cells against the stored record,
+dash/empty cells ("shown as – (no amount printed)", never 0), reported source
+conflicts (two verified quotes) and quoted-history attribution; "answered"
+needs every ask supported, and the final text lists the asks that are not.
+The leak guard redacts only the field that leaks and keeps the refusal
+sentence.
+
 Chart reading (`--read-charts`, off by default): when a question's top
 evidence is a chart chunk, its crop (sha256 pinned on the chunk) is sent once
 to a model marked `"vision": true` in `config/llm.json`; the reading is a new
@@ -319,7 +331,8 @@ that a test fails for each. `--suite 5c` does the same for the answer
 verification rules (`tests/test_answering.py`); `--suite 5d` adds status
 integrity, calculation roles and unit conversion, the sign check, masking,
 rounding, chart flags and cap, the leak guard and pack directories
-(`tests/test_answering.py`, `tests/test_charts.py`). The working tree is never edited; it uses the
+(`tests/test_answering.py`, `tests/test_charts.py`); `--suite 5e` adds the
+claim, cell, ask, dash, conflict, attribution and per-field leak rules. The working tree is never edited; it uses the
 database `tickets_mutation_test`.
 
 ## Tests

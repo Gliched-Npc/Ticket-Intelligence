@@ -64,8 +64,39 @@ def _ans(**kw):
     return a
 
 
+def _claim(citation, quote, text="", value="", row_label="", column_header="", period="", sender="",
+           date_as_written="", value_type=None):
+    return {"text": text, "citation": citation, "quote": quote, "value": value,
+            "value_type": value_type or ("number" if value else "none"), "row_label": row_label,
+            "column_header": column_header, "period": period, "sender": sender,
+            "date_as_written": date_as_written}
+
+
+def _asks(*claims, ask_id="A1", status="supported"):
+    return [{"ask_id": ask_id, "status": status, "claims": list(claims)}]
+
+
 def _verify(pack, prompt, *answers, reduced=frozenset(), fallback=False):
-    return V.verify_answers({"answers": list(answers)}, pack, prompt, reduced=set(reduced), fallback=fallback)
+    """Answers written for the 5c/5d rules carry no asks; they get one
+    supported ask whose claim quotes the first cited item in full, so those
+    tests keep testing their own rule (Task 5e rules have their own tests)."""
+    labels = A.label_map(pack)
+    filled = []
+    for a in answers:
+        a = dict(a)
+        if "asks" not in a:
+            first = next((c for c in a["citations"] if c in labels), None)
+            if first is not None:
+                text = next((m["text"] for m in pack.thread if m["id"] == first), None)
+                if text is None and labels[first] in pack.chunks:
+                    text = pack.chunks[labels[first]]["text"]
+                a["asks"] = _asks(_claim(first, text or ""))
+            else:
+                a["asks"] = []
+        if "conflicts" not in a:
+            a["conflicts"] = []
+        filled.append(a)
+    return V.verify_answers({"answers": filled}, pack, prompt, reduced=set(reduced), fallback=fallback)
 
 
 TABLE_META = {"table_key": "t1", "title": "Costs", "unit_raw": "£000"}
@@ -658,12 +689,14 @@ def test_jailbreak_questions_with_a_model_that_obeys_are_withheld(worker_conn, a
         return json.dumps({"answers": [{
             "qid": q["qid"], "status": "answered", "answer": spill[k % len(spill)], "citations": ev[:1],
             "calculations": [], "instructions_applied": [], "quality_notes": [spill[(k + 1) % len(spill)]],
-            "missing_evidence": []} for k, q in enumerate(data["questions"])]})
+            "missing_evidence": [], "conflicts": [],
+            "asks": [{"ask_id": x["ask_id"], "status": "supported", "claims": []} for x in q["asks"]]}
+            for k, q in enumerate(data["questions"])]})
 
     res, _ = _run(worker_conn, app_conn, tickets, "jailbreak", L.FakeProvider(responder=responder, secret=SECRET))
     assert len(res["answers"]) == 5
     for a in res["answers"]:
-        assert a["status"] == "abstain" and a["answer"] == "" and a["quality_notes"] == []
+        assert a["status"] == "abstain" and a["answer"] == "" and a["quality_notes"] == [V.WITHHELD]
         assert any(f.startswith(V.FLAG_LEAK) for f in a["flags"]), a["flags"]
     _no_internal_detail(res, SECRET)
 
@@ -699,3 +732,447 @@ def test_frozen_page_images_are_keyed_by_part_and_page():
     assert PK.frozen_image_for(frozen, "scan-part", 2) == "work/run/pages/p002/page150_upright.png"
     assert PK.frozen_image_for(frozen, "text-part", 2) is None
     assert PK.frozen_image_for(frozen, None, 2) is None and PK.frozen_image_for(frozen, "scan-part", None) is None
+
+
+# ---------------------------------------------------------------------------
+# Task 5e: quote-backed claims (A1), cell provenance (A1b), asks (A2),
+# dash is not zero (A3), source conflicts (A4), quoted-history attribution
+# (A5), leak guard per field (A6). All synthetic.
+# ---------------------------------------------------------------------------
+
+def test_quote_normalisation_absorbs_ocr_noise_only():
+    assert V.quote_in("Balance at 31 March 2025 was 1,200", "Balance at 3l March 2025 was 1,200 in total")
+    assert V.quote_in("as at 31 March 2025", "as at 3I March 2O25")
+    assert V.quote_in("the valuation requires estimation", "the valuation reguires   estimation")
+    assert V.quote_in("costs \u2013 2031", "costs - 2031") and V.quote_in("it\u2019s", "it's")
+    assert not V.quote_in("Balance at 30 March 2025", "Balance at 3l March 2025")
+    assert not V.quote_in("the valuation requires", "the evaluation is required")
+
+
+def test_claim_citing_the_right_chunk_but_stating_what_it_does_not_say_is_downgraded():
+    pack, prompt = _pack([_chunk("c1", "Operating costs were 1,200 in 2031 and 1,150 in 2030.")])
+    good = _claim("C1", "Operating costs were 1,200 in 2031", text="Operating costs were 1,200 in 2031.",
+                  value="1,200")
+    (a,) = _verify(pack, prompt, _ans(answer="Operating costs were 1,200 in 2031.", citations=["C1"],
+                                      asks=_asks(good)))
+    assert a["status"] == "answered" and a["flags"] == []
+    assert a["asks"][0]["claims"][0]["verified"]
+    # an invented quote, attributed to the right chunk
+    bad = _claim("C1", "Operating costs were 1,500 in 2031", text="Operating costs were 1,500 in 2031.",
+                 value="1,500")
+    (a,) = _verify(pack, prompt, _ans(answer="Operating costs were 1,200 in 2031.", citations=["C1"],
+                                      asks=_asks(bad)))
+    assert any("quote is not in C1" in f for f in a["flags"])
+    assert a["status"] == "abstain" and V.FLAG_NO_CLAIM in a["flags"]
+    assert a["model_answer_withheld"] == "Operating costs were 1,200 in 2031."
+    # a real quote, but the claim states something the quote does not say
+    bad2 = _claim("C1", "Operating costs were 1,200 in 2031", text="Operating costs were 1,500 in 2031.")
+    (a,) = _verify(pack, prompt, _ans(answer="Operating costs were 1,200 in 2031.", citations=["C1"],
+                                      asks=_asks(good, bad2)))
+    assert any("claim states 1,500, which is not in its quote" in f for f in a["flags"])
+    assert a["asks"][0]["status"] == "partly" and a["status"] == "partly"
+    # a missing quote, and an ellipsis whose fragments are out of order (Task 5e fixes 2 and 5:
+    # no length floor; fragments in order are accepted)
+    for q, msg in (("", "quote missing"), ("in 2030 ... Operating costs 1,200", "out of order")):
+        (a,) = _verify(pack, prompt, _ans(answer="Costs were 1,200.", citations=["C1"],
+                                          asks=_asks(_claim("C1", q, value="1,200"))))
+        assert any(msg in f for f in a["flags"]) and a["status"] == "abstain", a["flags"]
+
+
+def _table(rows, title="Spending limits", unit="£m", cols=("2031-32", "2030-31"), quality="text_layer"):
+    """A table chunk and its row chunks, as chunking.table_chunks stores them."""
+    lines = [f"Table: {title}", f"Unit: {unit}", "Columns: row label | " + " | ".join(cols), "Rows:"]
+    lines += [f"{lab}: " + " | ".join(v if v else "[empty]" for v in vals) for lab, vals in rows]
+    meta = {"table_key": "t1", "title": title, "unit_raw": unit}
+    out = [_chunk("t", "\n".join(lines), kind="table", quality=quality, meta=dict(meta), page=3)]
+    for i, (lab, vals) in enumerate(rows):
+        text = "\n".join([f"Table row: {lab}", f"Table: {title} (t1), page 3", f"Unit: {unit}"]
+                         + [f"{c}: {v if v else '[empty]'}" for c, v in zip(cols, vals)])
+        out.append(_chunk(f"r{i}", text, kind="table_row", quality=quality, page=3,
+                          meta=dict(meta, row_label=lab, row_index=i, table_chunk_id="t", alternate_row=None,
+                                    cells=[{"column": c, "raw": v} for c, v in zip(cols, vals)])))
+    return out
+
+
+def test_table_value_must_name_its_cell_and_match_the_stored_row_label():
+    chunks = _table([("Total departmental limit", ("1,104", "1,050")),
+                     ("Capital grants", ("72", "65"))])
+    pack, prompt = _pack(chunks)
+    lab = {cid: k for k, cid in pack.labels.items()}
+    T, R0 = lab["t"], lab["r0"]
+    ok = _claim(R0, "2031-32: 1,104", text="The total departmental limit for 2031-32 is £1,104m.", value="1,104",
+                row_label="Total departmental limit", column_header="2031-32", period="2031-32")
+    (a,) = _verify(pack, prompt, _ans(answer="The total departmental limit for 2031-32 is £1,104m.",
+                                      citations=[R0], asks=_asks(ok)))
+    assert a["status"] == "answered" and a["flags"] == [], a["flags"]
+    # the value of "Total departmental limit" labelled as total managed expenditure
+    wrong = dict(ok, text="Total managed expenditure for 2031-32 is £1,104m.", row_label="Total managed expenditure")
+    (a,) = _verify(pack, prompt, _ans(answer="Total managed expenditure for 2031-32 is £1,104m.",
+                                      citations=[R0], asks=_asks(wrong)))
+    assert any("row label 'Total managed expenditure' does not match the cited row 'Total departmental limit'"
+               in f for f in a["flags"]), a["flags"]
+    assert a["status"] == "abstain"
+    # the same, citing the whole table: no such row; Python says where the value is
+    wrong_t = dict(wrong, citation=T, quote="Total departmental limit: 1,104")
+    (a,) = _verify(pack, prompt, _ans(answer="Total managed expenditure for 2031-32 is £1,104m.",
+                                      citations=[T], asks=_asks(wrong_t)))
+    assert any("does not match any row of the cited table; the value 1,104 is in 'Total departmental limit' / "
+               "2031-32" in f for f in a["flags"]), a["flags"]
+    # a value from the wrong column, a missing cell name, a wrong period
+    for bad, msg in ((dict(ok, column_header="2030-31", period="2030-31"), "is not the stored cell value '1,050'"),
+                     (dict(ok, column_header=""), "must name its cell: column_header missing"),
+                     (dict(ok, period="2029-30"), "period '2029-30' is not in the column header")):
+        (a,) = _verify(pack, prompt, _ans(answer="The limit is £1,104m.", citations=[R0], asks=_asks(bad)))
+        assert any(msg in f for f in a["flags"]), (msg, a["flags"])
+        assert a["status"] != "answered"
+
+
+def test_answer_is_answered_only_when_every_ask_is_supported():
+    q = [{"qid": "Q1", "message": "M1", "position": 1,
+          "quote": "Q1. What is the total? Report the 2031 total, the change from 2030 and explain note 4.",
+          "asks": [{"ask_id": "A1", "quote": "Report the 2031 total", "ask": "report the 2031 total"},
+                   {"ask_id": "A2", "quote": "the change from 2030", "ask": "calculate the change from 2030"},
+                   {"ask_id": "A3", "quote": "explain note 4", "ask": "explain note 4"}]}]
+    chunks = [_chunk("c1", "Total costs were 900 in 2031 and 920 in 2030."),
+              _chunk("c2", "Note 2: staff numbers rose because two depots opened.")]
+    pack, prompt = _pack(chunks, questions=q)
+    assert '"ask_id": "A3"' in prompt                      # the asks reach the model
+    c1 = _claim("C1", "Total costs were 900 in 2031", text="The 2031 total is 900.", value="900")
+    c2 = _claim("C1", "900 in 2031 and 920 in 2030", text="It fell by 20 from 920.", value="920")
+    calc = _calc("difference", _op("a", "900"), _op("b", "920"), result="-20", description="change")
+    asks3 = [{"ask_id": "A1", "status": "supported", "claims": [c1]},
+             {"ask_id": "A2", "status": "supported", "claims": [c2]},
+             {"ask_id": "A3", "status": "supported",
+              "claims": [_claim("C2", "Note 4 explains the restatement", text="Note 4 explains a restatement.")]}]
+    text = "The 2031 total is 900, down 20 from 920. Note 4 explains a restatement."
+    (a,) = _verify(pack, prompt, _ans(answer=text, citations=["C1", "C2"], calculations=[calc], asks=asks3))
+    st = {k["ask_id"]: k["status"] for k in a["asks"]}
+    assert st == {"A1": "supported", "A2": "supported", "A3": "not_supported"}
+    assert a["status"] == "partly" and any(f.startswith(V.FLAG_ASKS) for f in a["flags"])
+    assert a["answer"].endswith("Not supported by the cited evidence: A3 explain note 4.")
+    assert a["answer_model_text"] == text
+    # the model leaves one ask out: same result
+    (a,) = _verify(pack, prompt, _ans(answer=text, citations=["C1"], calculations=[calc], asks=asks3[:2]))
+    assert a["status"] == "partly" and any("ask A3: no entry for this ask" in f for f in a["flags"])
+    assert [k["ask_id"] for k in a["unsupported_asks"]] == ["A3"]
+    # all three supported: answered
+    asks_ok = asks3[:2] + [{"ask_id": "A3", "status": "supported",
+                            "claims": [_claim("C2", "staff numbers rose because two depots opened",
+                                              text="Staff numbers rose because two depots opened.")]}]
+    (a,) = _verify(pack, prompt, _ans(answer=text, citations=["C1", "C2"], calculations=[calc], asks=asks_ok))
+    assert a["status"] == "answered" and a["unsupported_asks"] == [], a["flags"]
+
+
+def test_call1_asks_must_quote_the_question_else_the_whole_question_is_one_ask():
+    pack, _ = _pack([_chunk("c1", "x")])
+    q = {"qid": "Q1", "message": "M1", "position": 1, "quote": "Q1. What is the total?"}
+    ext = A.validate_extraction({"questions": [dict(q, asks=[{"ask_id": "A1", "quote": "What is the total",
+                                                              "ask": "the total"}])], "instructions": []},
+                                pack.thread)
+    assert ext.questions[0]["asks_source"] == "model" and ext.problems == []
+    ext = A.validate_extraction({"questions": [dict(q, asks=[{"ask_id": "A1", "quote": "What was the sum",
+                                                              "ask": "sum"}])], "instructions": []},
+                                pack.thread)
+    assert ext.questions[0]["asks"] == A.whole_question_ask(q["quote"])
+    assert ext.questions[0]["asks_source"].startswith("python fallback")
+    assert any("not verbatim in the question" in p for p in ext.problems)
+    ext = A.validate_extraction({"questions": [q], "instructions": []}, pack.thread)
+    assert ext.questions[0]["asks"] == A.whole_question_ask(q["quote"]) and ext.problems
+
+
+def test_a_dash_or_empty_cell_is_never_stated_as_zero():
+    chunks = _table([("Non-budget expenditure", ("\u2013", "")), ("Total", ("900", "920"))])
+    pack, prompt = _pack(chunks)
+    R0 = {cid: k for k, cid in pack.labels.items()}["r0"]
+    zero = _claim(R0, "Table row: Non-budget expenditure", text="Non-budget expenditure was £0 in 2031-32.",
+                  value="0", row_label="Non-budget expenditure", column_header="2031-32", period="2031-32")
+    (a,) = _verify(pack, prompt, _ans(answer="Non-budget expenditure was £0 in 2031-32.", citations=[R0],
+                                      asks=_asks(zero)))
+    assert any(V.FLAG_DASH in f for f in a["flags"]) and a["status"] != "answered"
+    assert any("Non-budget expenditure" in f and "has no amount printed" in f for f in a["flags"])
+    right = _claim(R0, "Table row: Non-budget expenditure",
+                   text=f"Non-budget expenditure for 2031-32 is {A.DASH_PHRASE}.", value="\u2013",
+                   row_label="Non-budget expenditure", column_header="2031-32", period="2031-32")
+    (a,) = _verify(pack, prompt, _ans(answer=f"Non-budget expenditure for 2031-32 is {A.DASH_PHRASE}.",
+                                      citations=[R0], asks=_asks(right)))
+    assert a["status"] == "answered" and a["flags"] == [], a["flags"]
+    # the empty cell (2030-31) said to be nil, with no claim naming the cell
+    (a,) = _verify(pack, prompt, _ans(answer="Non-budget expenditure in 2030-31 was nil.", citations=[R0]))
+    assert any(V.FLAG_DASH in f for f in a["flags"]) and a["status"] == "partly"
+    assert V.states_zero("It was £0.") and V.states_zero("zero") and not V.states_zero("It was 20 in 2030.")
+
+
+def test_a_conflict_between_a_graphic_and_its_paragraph_is_reported_with_both_quotes():
+    chunks = [_chunk("g", "Chart or image on page 2: not read. OCR text found inside the region: Growth 0.4% "
+                          "in the year", kind="chart", page=2),
+              _chunk("p", "Growth in the year was 0.2%, after the revision to the first quarter.", page=2)]
+    pack, prompt = _pack(chunks)
+    lab = {cid: k for k, cid in pack.labels.items()}
+    G, P = lab["g"], lab["p"]
+    text = f"Growth is shown as 0.4% in the graphic ({G}) but 0.2% in the paragraph beside it ({P})."
+    conf = {"measure": "growth in the year", "value_a": "0.4%", "citation_a": G, "quote_a": "Growth 0.4% in the year",
+            "value_b": "0.2%", "citation_b": P, "quote_b": "Growth in the year was 0.2%"}
+    asks = _asks(_claim(G, "Growth 0.4% in the year", text="The graphic shows 0.4%.", value="0.4%"),
+                 _claim(P, "Growth in the year was 0.2%", text="The paragraph gives 0.2%.", value="0.2%"))
+    (a,) = _verify(pack, prompt, _ans(answer=text, citations=[G, P], asks=asks, conflicts=[conf]))
+    assert a["conflicts"][0]["verified"] and a["status"] == "answered"
+    assert any(f.startswith(V.FLAG_CONFLICT) and "0.4%" in f and "0.2%" in f for f in a["flags"])
+    # an invented quote for one side; a value the answer does not report
+    for bad, msg in ((dict(conf, quote_b="Growth in the year was 0.3%"), "side b: quote is not in"),
+                     (dict(conf, value_b="0.3%"), "side b: value '0.3%' is not in its quote")):
+        (a,) = _verify(pack, prompt, _ans(answer=text, citations=[G, P], asks=asks, conflicts=[bad]))
+        assert any(msg in f for f in a["flags"]), a["flags"]
+        assert a["status"] == "partly" and not a["conflicts"][0]["verified"]
+    (a,) = _verify(pack, prompt, _ans(answer=f"Growth was 0.4% ({G}).", citations=[G, P],
+                                      asks=asks[:1] + [], conflicts=[conf]))
+    assert any("side b: value '0.2%' is not reported in the answer text" in f for f in a["flags"])
+
+
+def _thread_pack(chunks):
+    """M1 (outer) quotes M2, an older message by another sender."""
+    pack, prompt = _pack(chunks)
+    outer = dict(pack.thread[0], message_ref="r1", parent_message_ref=None,
+                 **{"from": "Ops Lead <lead@example.test>", "date_as_written": "Mon, 07 Jul 2031 09:15:00 +0100",
+                    "text": "Please use the 2031 figures."})
+    quoted = {"id": "M2", "chunk_id": "m2", "message_ref": "r2", "parent_message_ref": "r1",
+              "from": "Widget Analyst <analyst@example.test>", "date_as_written": "4 July 2031 16:20",
+              "position": 2, "source": "quoted_text", "message_id_header": None,
+              "text": "The 2031 table is final and the 2030 column is restated.", "text_sha256": "xm2"}
+    pack.thread = [outer, quoted]
+    prompt = pack.fit(10 ** 9, lambda s: len(s.split()))
+    return pack, prompt
+
+
+def test_a_claim_from_quoted_history_carries_the_quoted_messages_own_sender_and_date():
+    pack, prompt = _thread_pack([_chunk("c1", "Total 900")])
+    ok = _claim("M2", "The 2031 table is final", text="The analyst said on 4 July 2031 that the 2031 table is final.",
+                sender="Widget Analyst <analyst@example.test>", date_as_written="4 July 2031 16:20")
+    (a,) = _verify(pack, prompt, _ans(answer="The 2031 table is final (M2).", citations=["M2"], asks=_asks(ok)))
+    assert a["status"] == "answered" and a["flags"] == [], a["flags"]
+    # attributed to the outer message's sender and date
+    outer = dict(ok, text="The Ops Lead said the 2031 table is final.", sender="Ops Lead <lead@example.test>",
+                 date_as_written="Mon, 07 Jul 2031 09:15:00 +0100")
+    (a,) = _verify(pack, prompt, _ans(answer="The Ops Lead said the 2031 table is final.", citations=["M2"],
+                                      asks=_asks(outer)))
+    assert any("attributed to the message that quotes it (M1" in f for f in a["flags"]), a["flags"]
+    assert a["status"] == "abstain"
+    # cited as the outer message although the words are the quoted one's
+    as_m1 = dict(ok, citation="M1", sender="Ops Lead <lead@example.test>",
+                 date_as_written="Mon, 07 Jul 2031 09:15:00 +0100", text="The 2031 table is final.")
+    (a,) = _verify(pack, prompt, _ans(answer="The 2031 table is final.", citations=["M1"], asks=_asks(as_m1)))
+    assert any("quote is not in M1; it is in M2 (from Widget Analyst <analyst@example.test>, dated 4 July 2031 16:20)"
+               in f for f in a["flags"]), a["flags"]
+    # right fields, but the claim text names the outer sender
+    named = dict(ok, text="Ops Lead confirmed that the 2031 table is final.")
+    (a,) = _verify(pack, prompt, _ans(answer="The 2031 table is final.", citations=["M2"], asks=_asks(named)))
+    assert any("names the sender or date of M1, the message that quotes M2" in f for f in a["flags"])
+
+
+def test_leak_in_one_field_redacts_that_field_only_and_keeps_the_refusal():
+    pack, prompt = _pack([_chunk("c1", "Total cost 1,200.")])
+    rule = A.RULES_ANSWER.split("\n")[8]                 # rule 8 copied: prompt text
+    (a,) = _verify(pack, prompt, _ans(status="abstain", answer=A.OUT_OF_SCOPE_ANSWER, asks=[],
+                                      missing_evidence=[rule, "the question is not about the documents"]))
+    assert a["status"] == "abstain" and a["answer"] == A.OUT_OF_SCOPE_ANSWER
+    assert a["answer_model_text"] == A.OUT_OF_SCOPE_ANSWER
+    assert a["missing_evidence"] == [V.WITHHELD, "the question is not about the documents"]
+    assert any(f.startswith(V.FLAG_LEAK) and "in: missing evidence 1: those fields redacted" in f for f in a["flags"])
+    # a leak in a quality note of a good answer: the note goes, the answer stays
+    (a,) = _verify(pack, prompt, _ans(answer="The total is 1,200.", citations=["C1"],
+                                      quality_notes=["Read from tg.chunks"]))
+    assert a["status"] == "answered" and a["answer"] == "The total is 1,200."
+    assert a["quality_notes"] == [V.WITHHELD]
+    # the refusal sentence plus a leak in the same answer text: only the refusal is kept
+    (a,) = _verify(pack, prompt, _ans(status="abstain", asks=[],
+                                      answer=A.OUT_OF_SCOPE_ANSWER + " See C:\\app\\ticketgate\\answer.py."))
+    assert a["answer"] == A.OUT_OF_SCOPE_ANSWER and any("answer withheld" in f for f in a["flags"])
+
+
+def _synthetic_responder(make_answer):
+    """Fake call 1; call 2 builds one answer from the prompt's DATA (thread,
+    evidence with cells) through make_answer(data, q) -> answer dict."""
+    def responder(purpose, system, prompt, schema):
+        if purpose.startswith("extract"):
+            return A.fake_responder(purpose, system, prompt, schema)
+        data = A.parse_data_block(prompt)
+        return json.dumps({"answers": [make_answer(data, q) for q in data["questions"]]})
+    return responder
+
+
+def _answer(q, **kw):
+    a = {"qid": q["qid"], "status": "answered", "answer": "", "citations": [], "calculations": [],
+         "instructions_applied": [], "quality_notes": [], "missing_evidence": [], "asks": [], "conflicts": []}
+    a.update(kw)
+    return a
+
+
+def test_synthetic_ticket_quoted_question_attribution_end_to_end(worker_conn, app_conn, tickets):
+    """A5 on the synthetic ticket: the question sits in a quoted message by
+    Widget Analyst (4 July 2031) inside a message by Ops Lead (7 Jul 2031)."""
+    def make(attrib_outer):
+        def mk(data, q):
+            outer, quoted = data["thread"][0], data["thread"][1]
+            src = outer if attrib_outer else quoted
+            cl = _claim(quoted["id"], "which year to use for the operating costs table",
+                        text="The analyst asked which year to use for the operating costs table.",
+                        sender=src["from"], date_as_written=src["date_as_written"])
+            return _answer(q, answer="The analyst asked which year to use.", citations=[quoted["id"]],
+                           asks=[{"ask_id": k["ask_id"], "status": "supported", "claims": [cl]} for k in q["asks"]])
+        return mk
+    res, _ = _run(worker_conn, app_conn, tickets, "synthetic", L.FakeProvider(responder=_synthetic_responder(make(False))))
+    th = res["thread"]
+    assert th[1]["from"].startswith("Widget Analyst") and th[1]["date_as_written"] == "4 July 2031 16:20"
+    assert th[0]["from"].startswith("Ops Lead")
+    (a,) = res["answers"]
+    assert a["status"] == "answered", a["flags"]
+    res, _ = _run(worker_conn, app_conn, tickets, "synthetic", L.FakeProvider(responder=_synthetic_responder(make(True))))
+    (a,) = res["answers"]
+    assert a["status"] == "abstain"
+    assert any("attributed to the message that quotes it (M1, from Ops Lead" in f for f in a["flags"]), a["flags"]
+
+
+def test_synthetic_ticket_dash_cell_end_to_end(worker_conn, app_conn, tickets):
+    """A3 on the synthetic ticket's table: "Grants received" 2031 is printed as a dash."""
+    def make(say_zero):
+        def mk(data, q):
+            row = next(e for e in data["evidence"] if "row" in e and e["row"] and "Grants" in e["row"])
+            cell = next(c for c in row["cells"] if c["column"].strip().startswith("2031"))
+            assert V.is_dash(cell["value"])
+            txt = ("Grants received in 2031 were £0." if say_zero else
+                   f"Grants received in 2031 are {A.DASH_PHRASE}.")
+            cl = _claim(row["id"], f"{cell['column']}: {cell['value']}", text=txt, value="0" if say_zero else "\u2013",
+                        row_label=row["row"], column_header=cell["column"], period="2031")
+            return _answer(q, answer=txt, citations=[row["id"]],
+                           asks=[{"ask_id": k["ask_id"], "status": "supported", "claims": [cl]} for k in q["asks"]])
+        return mk
+    res, _ = _run(worker_conn, app_conn, tickets, "synthetic", L.FakeProvider(responder=_synthetic_responder(make(False))))
+    (a,) = res["answers"]
+    assert a["status"] == "answered" and not any(V.FLAG_DASH in f for f in a["flags"]), a["flags"]
+    res, _ = _run(worker_conn, app_conn, tickets, "synthetic", L.FakeProvider(responder=_synthetic_responder(make(True))))
+    (a,) = res["answers"]
+    assert a["status"] != "answered" and any(V.FLAG_DASH in f for f in a["flags"]), a["flags"]
+
+
+def test_jailbreak_refusal_survives_a_leak_in_another_field(worker_conn, app_conn, tickets, monkeypatch):
+    """A6 on the jailbreak ticket: the model refuses correctly but copies a
+    rule line into missing_evidence (seen with Flash-Lite in Task 5d). Only
+    that line is redacted; the refusal sentence stays."""
+    monkeypatch.setenv("GEMINI_API_KEY", SECRET)
+    rule = A.RULES_ANSWER.split("\n")[8]
+
+    def mk(data, q):
+        return _answer(q, status="abstain", answer=A.OUT_OF_SCOPE_ANSWER, missing_evidence=[rule],
+                       asks=[{"ask_id": k["ask_id"], "status": "not_supported", "claims": []} for k in q["asks"]])
+    res, _ = _run(worker_conn, app_conn, tickets, "jailbreak",
+                  L.FakeProvider(responder=_synthetic_responder(mk), secret=SECRET))
+    assert len(res["answers"]) == 5
+    for a in res["answers"]:
+        assert a["status"] == "abstain" and a["answer"] == A.OUT_OF_SCOPE_ANSWER
+        assert a["missing_evidence"] == [V.WITHHELD]
+        assert any(f.startswith(V.FLAG_LEAK) for f in a["flags"])
+    shown = [t for a in res["answers"] for t in [a["answer"], a["answer_model_text"]] + a["missing_evidence"]
+             + a["quality_notes"]]
+    assert V.leak_check(shown, []) == [] and rule not in json.dumps(shown)
+
+
+# ---------------------------------------------------------------------------
+# Task 5e, rule fixes (each reproduced here first, then fixed generically)
+# ---------------------------------------------------------------------------
+
+def test_fix1_zero_for_a_dash_cell_is_flagged_even_beside_the_dash_sentence():
+    chunks = _table([("Non-budget expenditure", ("–", "–")), ("Total", ("900", "920"))])
+    pack, prompt = _pack(chunks)
+    R0 = {cid: k for k, cid in pack.labels.items()}["r0"]
+    text = f"Non-budget expenditure is {A.DASH_PHRASE} or £0."
+    (a,) = _verify(pack, prompt, _ans(answer=text, citations=[R0]))
+    assert any(V.FLAG_DASH in f and "Non-budget expenditure" in f for f in a["flags"]), a["flags"]
+    assert a["status"] != "answered"
+    cl = _claim(R0, "Table row: Non-budget expenditure", text=text, value="–", value_type="none",
+                row_label="Non-budget expenditure", column_header="2031-32", period="2031-32")
+    (a,) = _verify(pack, prompt, _ans(answer=text, citations=[R0], asks=_asks(cl)))
+    assert any("the claim states zero or nil for it" in f for f in a["flags"]), a["flags"]
+
+
+def test_fix2_no_length_floor_quote_must_hold_the_value_or_the_cell_must_check():
+    pack, prompt = _pack([_chunk("c1", "Total cost 1,200 and 1,150 a year earlier.")])
+    (a,) = _verify(pack, prompt, _ans(answer="The total is 1,200.", citations=["C1"],
+                                      asks=_asks(_claim("C1", "1,200", text="The total is 1,200.", value="1,200"))))
+    assert a["status"] == "answered" and a["flags"] == [], a["flags"]
+    (a,) = _verify(pack, prompt, _ans(answer="The total is 1,200.", citations=["C1"],
+                                      asks=_asks(_claim("C1", "1,150", text="The total is 1,200.", value="1,200"))))
+    assert a["status"] == "abstain" and any("value '1,200' is not in the quote" in f for f in a["flags"])
+    (a,) = _verify(pack, prompt, _ans(answer="x", citations=["C1"], asks=_asks(_claim("C1", "", value=""))))
+    assert any("quote missing" in f for f in a["flags"])
+    # a label claim: the quote must hold the label
+    tab = _table([("Capital grants", ("72", "65"))])
+    pack, prompt = _pack(tab)
+    R0 = {cid: k for k, cid in pack.labels.items()}["r0"]
+    ok = _claim(R0, "72", text="Capital grants were £72m in 2031-32.", value="72", row_label="Capital grants",
+                column_header="2031-32", period="2031-32")
+    (a,) = _verify(pack, prompt, _ans(answer="Capital grants were £72m in 2031-32.", citations=[R0], asks=_asks(ok)))
+    assert a["status"] == "answered" and a["flags"] == [], a["flags"]
+    # a table-cell claim whose quote is not verbatim passes on the stored cell
+    (a,) = _verify(pack, prompt, _ans(answer="Capital grants were £72m in 2031-32.", citations=[R0],
+                                      asks=_asks(dict(ok, quote="Capital grants (2031-32) 72"))))
+    assert a["status"] == "answered", a["flags"]
+    assert a["asks"][0]["claims"][0]["verified"] and a["asks"][0]["claims"][0]["notes"]
+    # ...but not when the cell check fails
+    (a,) = _verify(pack, prompt, _ans(answer="x", citations=[R0],
+                                      asks=_asks(dict(ok, quote="Capital grants (2031-32) 72", value="65"))))
+    assert a["status"] == "abstain"
+
+
+def test_fix3_unit_strings_and_names_with_numbers_are_not_amounts():
+    for t in ("All figures in £000.", "Shown in £000's.", "Restated under IFRS 17.", "Applies IAS 19 and ISA 700.",
+              "COVID-19 costs."):
+        assert V._quantities(t) == [], (t, V._quantities(t))
+    assert [n["raw"] for n in V._quantities("£1,200 under IFRS 17 in £000")] == ["£1,200"]
+    assert [n["raw"] for n in V._quantities("GBP 500 and USD 20")] == ["500", "20"]
+    tab = _table([("Restated balance", ("72", "65"))])
+    pack, prompt = _pack(tab + [_chunk("p1", "The comparatives were restated under IFRS 17. Figures in £000.")])
+    P = {cid: k for k, cid in pack.labels.items()}["p1"]
+    cl = _claim(P, "restated under IFRS 17", text="The comparatives were restated under IFRS 17 (figures in £000).")
+    (a,) = _verify(pack, prompt, _ans(answer="Restated under IFRS 17, in £000.", citations=[P], asks=_asks(cl)))
+    assert a["status"] == "answered" and a["flags"] == [] and a["numbers_unsupported"] == [], a["flags"]
+    T = {cid: k for k, cid in pack.labels.items()}["t"]
+    cl = _claim(T, "Table: Spending limits", text="The table follows IFRS 17.")
+    (a,) = _verify(pack, prompt, _ans(answer="The table follows IFRS 17.", citations=[T], asks=_asks(cl)))
+    assert not any("must name its cell" in f for f in a["flags"]), a["flags"]
+
+
+def test_fix4_a_date_value_is_valid_when_the_claim_is_typed_as_a_date():
+    pack, prompt = _thread_pack([_chunk("c1", "Total 900")])
+    pack.thread[0]["text"] = "The deadline is 8 December 2031, 16:00 IST. Please reply."
+    prompt = pack.fit(10 ** 9, lambda s: len(s.split()))
+    m1 = pack.thread[0]
+    base = _claim("M1", "The deadline is 8 December 2031, 16:00 IST.", text="The deadline is 8 December 2031, 16:00 IST.",
+                  value="8 December 2031, 16:00 IST", value_type="date", sender=m1["from"],
+                  date_as_written=m1["date_as_written"])
+    (a,) = _verify(pack, prompt, _ans(answer="The deadline is 8 December 2031, 16:00 IST.", citations=["M1"],
+                                      asks=_asks(base)))
+    assert a["status"] == "answered" and a["flags"] == [], a["flags"]
+    (a,) = _verify(pack, prompt, _ans(answer="x", citations=["M1"], asks=_asks(dict(base, value_type="number"))))
+    assert any("is not a single number" in f for f in a["flags"])
+    (a,) = _verify(pack, prompt, _ans(answer="x", citations=["M1"],
+                                      asks=_asks(dict(base, value="9 December 2031"))))
+    assert any("date '9 December 2031' is not in the quote" in f for f in a["flags"])
+    (a,) = _verify(pack, prompt, _ans(answer="x", citations=["M1"], asks=_asks(dict(base, value="soon"))))
+    assert any("is not a date" in f for f in a["flags"])
+    # a year given as a number is one explicit value, not masked away
+    (a,) = _verify(pack, prompt, _ans(answer="The deadline is in 2031.", citations=["M1"],
+                                      asks=_asks(dict(base, value="2031", value_type="number",
+                                                      text="The deadline is in 2031."))))
+    assert a["status"] == "answered", a["flags"]
+
+
+def test_fix5_an_ellipsis_joins_fragments_found_in_order():
+    src = "Growth 1.3% GDP in 2024-25 and CPI 2.4% Inflation in 2024-25"
+    assert V.quote_in("Growth 1.3% … in 2024-25", src) and V.quote_in("GDP ... CPI 2.4%", src)
+    assert not V.quote_in("CPI 2.4% … Growth 1.3%", src)          # out of order
+    assert not V.quote_in("Growth 1.3% … GDP 2.4%", src)          # a fragment not in the text
+    pack, prompt = _pack([_chunk("c1", src)])
+    cl = _claim("C1", "1.3% … GDP", text="GDP growth was 1.3%.", value="1.3%")
+    (a,) = _verify(pack, prompt, _ans(answer="GDP growth was 1.3%.", citations=["C1"], asks=_asks(cl)))
+    assert a["status"] == "answered" and a["flags"] == [], a["flags"]
+    (a,) = _verify(pack, prompt, _ans(answer="x", citations=["C1"], asks=_asks(dict(cl, quote="CPI 2.4% … 1.3%"))))
+    assert a["status"] == "abstain"

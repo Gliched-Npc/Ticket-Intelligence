@@ -11,8 +11,11 @@ embeddings, pgvector storage, hybrid retrieval, evaluation) and Task 5c
 answering, Python verification, submission pack, one command from a raw
 email) and Task 5d (status integrity, canonical calculations, false-flag
 fixes, optional chart reading, leak guard, extraction code copy, an unseen
-synthetic ticket, packs never overwritten). Details and numbers:
-`docs/5b_progress.md`, `docs/5c_progress.md`, `docs/5d_progress.md`.
+synthetic ticket, packs never overwritten) and Task 5e Phase A (quote-backed
+claims, cell provenance, asks, dash rule, source conflicts, quoted-history
+attribution, leak guard per field). Details and numbers:
+`docs/5b_progress.md`, `docs/5c_progress.md`, `docs/5d_progress.md`,
+`docs/5e_progress.md`.
 
 ## Commits
 
@@ -25,6 +28,7 @@ synthetic ticket, packs never overwritten). Details and numbers:
 | `3b564c6` | Task 5b: migration 005, `docmodel`, `adapters`, `chunking`, `conservation`, `embedding`, `ragstore`, `retrieve`, build and eval scripts, gold files, tests |
 | `0c77f88` | Task 5c: migration 006, `llm`, `answer`, `answering`, `verify`, `pack`, `rerank`, retrieval repairs, `answer_ticket.py`, held-out gold, tests |
 | uncommitted | Ollama fallback restored to qwen2.5:7b (pinned; llama3.1 rejected on licence) and Task 5d: migration 007, `charts`, verification rules D1–D3/D6, packs per run, `extraction/`, fixtures, tests |
+| uncommitted | Task 5e Phase A: answer contract with asks, quote-backed claims and conflicts (`answer`), rules A1–A6 (`verify`), pack output, tests, mutation suite `5e` |
 
 ## Rules in force
 
@@ -118,6 +122,36 @@ Task 5d (details in `docs/5d_progress.md`):
 - Tests: 434 passed, 0 skipped (`RUN_SLOW=1 CLAMD_TESTS=1`). Mutation check
   `--suite 5d`: 16 of 16 rule breaks caught (5c rules updated + 10 new).
 
+Task 5e Phase A (details in `docs/5e_progress.md`; no re-index):
+
+- Contract: call 1 splits each question into asks (quotes verbatim in the
+  question, else the whole question is one ask); call 2 gives per ask a
+  status and claims, each claim one citation with a verbatim quote (and for
+  table values row label, column header, period; for messages sender and
+  date), plus reported conflicts.
+- Python: quotes compared after normalisation (whitespace, l/1 and o/0 next
+  to digits, q/g inside words); a claim's numbers must be in its quote;
+  table values checked against the stored cell; "answered" only if every ask
+  is supported, the final text lists the others; a dash or empty cell must
+  be "shown as – (no amount printed)", never 0; conflicts need two verified
+  quotes; claims from quoted history must carry the quoted message's own
+  sender and date; the leak guard redacts only the leaking field and keeps
+  the refusal sentence.
+- Five rule fixes (each reproduced on a synthetic test first): no zero
+  beside a dash cell even with the dash sentence; no quote length floor (the
+  quote must hold the claimed value or label, or the stored cell must check);
+  "£000" units and names such as "IFRS 17" are not amounts; claims carry
+  `value_type` (a date-typed value is valid); "…" joins fragments found in
+  order.
+- Real ticket, Flash-Lite on build `95f75ff1`: first 5e run
+  (`20261212T083857Z-5094a7`) 0 answered / 6 partly / 3 abstain, 31 claims,
+  18 not verified; after the fixes (`20261212T091820Z-7af6f9`, call 1
+  replayed) 3 answered / 6 partly / 0 abstain, 33 claims, 6 not verified
+  (5c: 9 answered by the model's own status, no claims).
+- Tests: 487 passed, 0 skipped (`RUN_SLOW=1 CLAMD_TESTS=1`, with
+  `--ignore=tests/test_ui_app.py`: that untracked file from the `ui/` work needs
+  `streamlit`, which is not installed). Mutation check `--suite 5e`: 40/40 rule breaks caught.
+
 ## How the gate works
 
 1. Scanner session: allowed host, deadline at most 1800 s, loaded settings
@@ -200,6 +234,11 @@ switch event triggers off; the app never connects as superuser.
   flags "fell by 20" against a Python result of -20 (no direction words).
 - **Chart reading** has not been run with a real vision model; only Gemini
   models are marked vision-capable (the Ollama fallback is skipped for it).
+- **5e limits:** Python does not search for conflicts the model did not
+  report, nor check that call 1 found every ask. A page number is chunk
+  metadata, not chunk text, so a claim quoting it cannot verify. The Ollama
+  fallback's `max_output_tokens` (2,048, not changed) may be too small for the
+  longer answer schema; to be tested in C1.
 
 ## Extraction (outside the repo)
 
@@ -225,6 +264,7 @@ RUN_SLOW=1 CLAMD_TESTS=1 .venv/Scripts/python -m pytest       # everything
 .venv/Scripts/python -I scripts/answer_ticket.py --eml <file> --provider gemini --profile testing --questions auto
 .venv/Scripts/python -I scripts/answer_ticket.py --eml <file> --provider gemini --profile testing --questions auto --read-charts
 .venv/Scripts/python -I scripts/mutation_check.py --suite 5d          # 5c rules + 5d rules
+.venv/Scripts/python -I scripts/mutation_check.py --suite 5e          # 5c + 5d + 5e rules
 
 # Task 5b (worker venv work/.venv-embed, GPU)
 .venv/Scripts/python -I scripts/build_index.py --ticket <id> --user <user> --frozen-run work/extract_run

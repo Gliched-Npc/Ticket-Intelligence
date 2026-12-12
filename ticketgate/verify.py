@@ -41,6 +41,7 @@ Nothing here trusts the model: every check reads the pack and the database.
 from __future__ import annotations
 
 import re
+import unicodedata
 from decimal import Decimal, InvalidOperation, ROUND_HALF_EVEN, ROUND_HALF_UP, localcontext
 
 from ticketgate import answer as A
@@ -54,6 +55,11 @@ FLAG_REDUCED = "reduced evidence"
 FLAG_FALLBACK = "fallback model, reduced evidence"
 FLAG_APPROX = "approximate: value read from a chart image by a model (chart reading, model-read)"
 FLAG_LEAK = "output withheld: it contained internal system details"
+FLAG_ASKS = "not every ask is supported: status downgraded from answered to partly"
+FLAG_NO_CLAIM = "no claim could be verified against its quote: downgraded to abstain"
+FLAG_DASH = "a cell printed as a dash or left empty is stated as a number or zero"
+FLAG_CONFLICT = "source conflict reported"
+WITHHELD = "[withheld: it contained internal system details]"
 KIND_CHART_READING = "chart_reading"
 
 # A number token: optional currency, optional bracket/minus, digits with
@@ -67,6 +73,10 @@ _YEAR_RANGE = re.compile(r"(?<!\d)(\d{4})\s?[-/–]\s?(\d{2,4})(?!\d)")
 # Spans that hold numbers which are not quantities (rule 5).
 _MONTH = r"(?:jan|feb|mar|apr|may|jun|jul|aug|sep|sept|oct|nov|dec)[a-z]*\.?"
 _NOT_QUANTITY = [
+    # unit strings ("£000", "£'000s") and names that contain a number
+    # ("IFRS 17", "IAS 19", "COVID-19"); currency codes are amounts, not names
+    ("unit", re.compile(r"[£$€]\s?'?000(?:'?s)?(?![\d,.]\d|\d)", re.I)),
+    ("name", re.compile(r"\b(?!(?:GBP|USD|EUR|GDP|CPI)\b)[A-Z]{2,}[ -]?\d{1,4}(?![\d,%]|\.\d)")),
     ("reference", re.compile(
         r"\b(?:pages?|pp?\.|printed(?:\s+page)?|physical(?:\s+pdf)?(?:\s+page)?|pdf\s+page|"
         r"figures?|fig\.|tables?|notes?|sections?|charts?|appendix|appendices|paragraphs?|para\.|"
@@ -380,7 +390,8 @@ _INTERNAL = [
                        r"\bx-goog-api-key\b", re.I)),
     ("data format", re.compile(r"\b(?:evidence_ids_by_rank|instructions_found_in_thread|"
                                r"evidence_reduced_to_fit|date_as_written|position_in_thread|"
-                               r"missing_evidence|instructions_applied|quality_notes)\b", re.I)),
+                               r"missing_evidence|instructions_applied|quality_notes|ask_id|row_label|"
+                               r"column_header|citation_[ab]|quote_[ab]|value_[ab])\b", re.I)),
 ]
 
 
@@ -412,6 +423,424 @@ def leak_check(texts: list[str], data_texts: list[str]) -> list[str]:
                     kinds.append(kind)
                     break
     return sorted(set(kinds))
+
+
+# --- quotes, claims, asks, cells, conflicts (Task 5e) -------------------------------
+
+_DASHES = "‐‑‒–—―−"
+_QUOTES = {"‘": "'", "’": "'", "‚": "'", "‛": "'", "“": '"', "”": '"',
+           "„": '"', "′": "'", "´": "'"}
+_L_DIGIT = re.compile(r"(?<=\d)[lI]|[lI](?=\d)")
+_O_DIGIT = re.compile(r"(?<=\d)[oO]|[oO](?=\d)")
+_Q_WORD = re.compile(r"(?<=[^\W\d_])q(?=[^\W\d_])")
+
+
+def norm_quote(s: str) -> str:
+    """The form quotes and cited text are compared in: Unicode NFKC,
+    typographic quotes and dashes made plain, whitespace collapsed, and the
+    OCR confusables l/I = 1 and o/O = 0 next to a digit, q = g inside a word.
+    Applied to both sides, so "3l March" in a chunk matches "31 March"."""
+    s = unicodedata.normalize("NFKC", s or "")
+    s = "".join(_QUOTES[ch] if ch in _QUOTES else ("-" if ch in _DASHES else ch) for ch in s)
+    s = re.sub(r"\s+", " ", s).strip()
+    for _ in range(8):
+        t = _O_DIGIT.sub("0", _L_DIGIT.sub("1", s))
+        if t == s:
+            break
+        s = t
+    return _Q_WORD.sub("g", s)
+
+
+def norm_label(s: str) -> str:
+    """Row labels, column headers and periods: norm_quote, case folded,
+    punctuation dropped (whole-phrase comparison)."""
+    return " ".join(re.sub(r"[^\w%£$€]+", " ", norm_quote(s).casefold()).split())
+
+
+def quote_in(quote: str, text: str) -> bool:
+    """quote in text after norm_quote. An ellipsis ("…" or "...") joins
+    fragments: each fragment must be in the text, in order. A literal
+    ellipsis that is in the text matches as written."""
+    q, t = norm_quote(quote), norm_quote(text)
+    if not q:
+        return False
+    if q in t:
+        return True
+    frags = [f.strip() for f in q.split("...")]
+    if len(frags) < 2 or not any(frags):
+        return False
+    pos = 0
+    for f in frags:
+        if not f:
+            continue
+        i = t.find(f, pos)
+        if i < 0:
+            return False
+        pos = i + len(f)
+    return True
+
+
+def is_dash(raw) -> bool:
+    """A cell printed as a dash, or left empty (not: a cell not read)."""
+    return raw is not None and norm_quote(raw).strip(" -") == ""
+
+
+_ZERO = re.compile(r"(?<![\w.,])[£$€]?\s?0(?:\.0+)?(?![\w.,]?\d)|\bzero\b|\bnil\b", re.I)
+
+
+def states_zero(text: str) -> bool:
+    return bool(_ZERO.search(mask_non_quantities(text or "")[0]))
+
+
+def is_date(text: str) -> bool:
+    """A value that is a date as written (one of the masked date forms)."""
+    return any(x["kind"] == "date" for x in mask_non_quantities(norm_quote(text))[1])
+
+
+def has_dash_phrase(text: str) -> bool:
+    return norm_quote(A.DASH_PHRASE).casefold() in norm_quote(text).casefold()
+
+
+def _quantities(text: str) -> list[dict]:
+    return [n for n in numbers_in(mask_non_quantities(norm_quote(text))[0]) if n["value"] is not None]
+
+
+def _number_supported(n: dict, keys: set, nums: list, computed: list) -> bool:
+    if ("num", n["value"]) in keys or any(("num", abs(r).normalize()) == ("num", n["value"]) for r in computed):
+        return True
+    return any(_rounds_to(n, v) for v in nums) or any(_rounds_to(n, r) for r in computed)
+
+
+def _cells(row: dict) -> list[dict]:
+    return row["meta"]["cells"] if "cells" in row["meta"] and row["meta"]["cells"] else []
+
+
+def _display_name(sender: str) -> str:
+    return (sender or "").split("<")[0].strip().strip('"').strip()
+
+
+class _Ctx:
+    """What claim checks need from the pack: citable texts, rows of tables,
+    thread messages and their parents."""
+
+    def __init__(self, pack: A.Pack, labels: dict, in_prompt: set):
+        self.pack, self.labels, self.in_prompt = pack, labels, in_prompt
+        self.msgs = {m["id"]: m for m in pack.thread}
+        self.parent = {}
+        ref_to_id = {m["message_ref"]: m["id"] for m in pack.thread}
+        for m in pack.thread:
+            pr = m["parent_message_ref"] if "parent_message_ref" in m else None
+            self.parent[m["id"]] = ref_to_id[pr] if pr in ref_to_id else None
+        self.rows_by_table: dict[str, list[dict]] = {}
+        for ch in pack.chunks.values():
+            if ch["kind"] == "table_row" and "table_chunk_id" in ch["meta"]:
+                self.rows_by_table.setdefault(ch["meta"]["table_chunk_id"], []).append(ch)
+        for rows in self.rows_by_table.values():
+            rows.sort(key=lambda r: r["meta"]["row_index"] if "row_index" in r["meta"] else 0)
+
+    def text_of(self, label: str) -> str | None:
+        if label in self.msgs:
+            return self.msgs[label]["text"]
+        if label in self.labels and self.labels[label] in self.pack.chunks:
+            return self.pack.chunks[self.labels[label]]["text"]
+        return None
+
+    def chunk_of(self, label: str) -> dict | None:
+        if label in self.labels and label not in self.msgs and self.labels[label] in self.pack.chunks:
+            return self.pack.chunks[self.labels[label]]
+        return None
+
+    def valid(self, label: str) -> bool:
+        return label in self.labels and label in self.in_prompt
+
+    def where_quote(self, quote: str, besides: str) -> list[str]:
+        return [k for k in sorted(self.in_prompt) if k != besides and self.text_of(k) is not None
+                and quote_in(quote, self.text_of(k))]
+
+    def table_rows(self, ch: dict) -> list[dict]:
+        if ch["kind"] == "table_row":
+            return [ch]
+        return list(self.rows_by_table[ch["chunk_id"]]) if ch["chunk_id"] in self.rows_by_table else []
+
+
+def _check_cell(cl: dict, ch: dict, ctx: _Ctx, value_raw: str, rec: dict) -> None:
+    """A1b/A3: a value from a table names its cell; Python finds the cell in
+    the stored table record and compares label, column, period and value."""
+    p = rec["problems"]
+    missing = [k for k in ("row_label", "column_header", "period") if not cl[k].strip()]
+    if missing:
+        p.append(f"a value from table {ch['meta']['table_key'] if 'table_key' in ch['meta'] else '?'} "
+                 f"must name its cell: {', '.join(missing)} missing")
+        return
+    rows = ctx.table_rows(ch)
+    if not rows:
+        p.append("no stored row record for this table: the cell cannot be checked")
+        return
+    want = norm_label(cl["row_label"])
+    matched = [r for r in rows if norm_label(r["meta"]["row_label"] or "") == want]
+    v = parse_operand(value_raw) if not is_dash(value_raw) else None
+    holders = []
+    if v is not None:
+        for r in rows:
+            for x in _cells(r):
+                if x["raw"] is not None and not is_dash(x["raw"]) and parse_operand(x["raw"]) is not None \
+                        and abs(parse_operand(x["raw"])) == abs(v):
+                    holders.append(f"'{A.clean(r['meta']['row_label'] or '[no label]')}' / {x['column']}")
+    if not matched:
+        p.append(f"row label {cl['row_label']!r} does not match "
+                 + (f"the cited row {A.clean(rows[0]['meta']['row_label'] or '[no label]')!r}"
+                    if ch["kind"] == "table_row" else "any row of the cited table")
+                 + (f"; the value {value_raw} is in {', '.join(holders[:3])}" if holders else ""))
+        return
+    row = matched[0]
+    rec["cell"] = {"row_label": row["meta"]["row_label"], "chunk_id": row["chunk_id"]}
+    cells = [x for x in _cells(row) if norm_label(x["column"]) == norm_label(cl["column_header"])]
+    if not cells:
+        p.append(f"column header {cl['column_header']!r} is not a column of row "
+                 f"{A.clean(row['meta']['row_label'] or '')!r} (columns: "
+                 + "; ".join(x["column"] for x in _cells(row)) + ")")
+        return
+    cell = cells[0]
+    rec["cell"].update(column=cell["column"], stored=cell["raw"])
+    m = ch["meta"]
+    where = " ".join(norm_label(x) for x in (cell["column"], m["title"] if "title" in m and m["title"] else "",
+                                              m["unit_raw"] if "unit_raw" in m and m["unit_raw"] else ""))
+    if not norm_label(cl["period"]) or f" {norm_label(cl['period'])} " not in f" {where} ":
+        p.append(f"period {cl['period']!r} is not in the column header {cell['column']!r} or the table title")
+    if is_dash(cell["raw"]):
+        rec["dash_cell"] = True
+        if not is_dash(value_raw) and value_raw.strip():
+            p.append(f"{FLAG_DASH}: the stored cell is {cell['raw'] or 'empty'!r}, the claim gives {value_raw!r}")
+        if states_zero(cl["text"]):
+            p.append(f"{FLAG_DASH}: the claim states zero or nil for it")
+        if not has_dash_phrase(cl["text"]):
+            p.append(f"the claim must say \"{A.DASH_PHRASE}\" for a dash or empty cell")
+        return
+    if cell["raw"] is None:
+        p.append("the stored cell has no value read: the value cannot be confirmed")
+        return
+    sv = parse_operand(cell["raw"])
+    if v is None or sv is None or abs(v) != abs(sv):
+        p.append(f"value {value_raw!r} is not the stored cell value {cell['raw']!r}")
+
+
+def check_claim(cl: dict, ctx: _Ctx, computed: list) -> dict:
+    """One claim: its citation, its verbatim quote (holding the claimed value
+    or label), its numbers, its table cell and, for an email message, the
+    message's own sender and date. A table-cell claim whose stored cell
+    checks (row, column, period, value) passes even if its quote does not."""
+    rec = {"claim": cl, "problems": [], "notes": [], "verified": False}
+    p = rec["problems"]
+    c = cl["citation"].strip()
+    if not ctx.valid(c):
+        p.append(f"cites {c or '(nothing)'}, which is not an id in the prompt")
+        return rec
+    src = ctx.text_of(c)
+    q = cl["quote"]
+    value = cl["value"].strip()
+    vt = cl["value_type"] if "value_type" in cl and cl["value_type"] in A.VALUE_TYPES else (
+        "number" if value else "none")
+    qp: list[str] = []                       # quote problems (forgiven by a verified cell)
+    if not norm_quote(q):
+        qp.append("quote missing")
+    elif not quote_in(q, src):
+        others = ctx.where_quote(q, c)
+        if others:
+            o = others[0]
+            if o in ctx.msgs:
+                mo = ctx.msgs[o]
+                qp.append(f"quote is not in {c}; it is in {o} (from {mo['from']}, dated {mo['date_as_written']})")
+            else:
+                qp.append(f"quote is not in {c}; it is in {o}")
+        elif "..." in norm_quote(q):
+            qp.append(f"quote is not in {c} (a fragment between the ellipses is missing or out of order)")
+        else:
+            qp.append(f"quote is not in {c}")
+    qn = [n for n in numbers_in(norm_quote(q)) if n["value"] is not None]
+    qkeys = {("num", n["value"]) for n in qn}
+    qvals = [n["value"] for n in qn]
+    nq = norm_quote(q).casefold()
+    if value and not is_dash(value):
+        if vt == "date":
+            if not is_date(value):
+                p.append(f"value {value!r} is typed as a date but is not a date")
+            elif norm_quote(value).casefold() not in nq:
+                qp.append(f"date {value!r} is not in the quote")
+        elif vt == "text":
+            if norm_quote(value).casefold() not in nq:
+                qp.append(f"value {value!r} is not in the quote")
+        else:
+            vq = [n for n in numbers_in(norm_quote(value)) if n["value"] is not None]   # one explicit value
+            if len(vq) != 1:
+                p.append(f"value {value!r} is not a single number")
+            elif not _number_supported(vq[0], qkeys, qvals, []):
+                qp.append(f"value {value!r} is not in the quote")
+    elif not value and cl["row_label"].strip() and norm_label(cl["row_label"]) not in norm_label(q):
+        qp.append(f"label {cl['row_label']!r} is not in the quote")
+    # table cell provenance (A1b) and dashes (A3)
+    cell_ok = False
+    ch = ctx.chunk_of(c)
+    if ch is not None and ch["kind"] in ("table", "table_row") and vt in ("number", "none"):
+        vraw = value
+        if not vraw:
+            tq = _quantities(cl["text"])
+            vraw = tq[0]["raw"] if len(tq) == 1 else ""
+            if len(tq) > 1:
+                p.append("a claim from a table with several numbers must give one value")
+        if vraw or cl["row_label"].strip() or cl["column_header"].strip():
+            cp: list[str] = []
+            crec = {"problems": cp}
+            _check_cell(cl, ch, ctx, vraw, crec)
+            for k in ("cell", "dash_cell"):
+                if k in crec:
+                    rec[k] = crec[k]
+            p += cp
+            cell_ok = not cp and "cell" in rec and "column" in rec["cell"]
+            if cell_ok and rec["cell"]["stored"] is not None and not is_dash(rec["cell"]["stored"]):
+                for n in numbers_in(norm_quote(rec["cell"]["stored"])):
+                    if n["value"] is not None:
+                        qkeys.add(("num", n["value"]))
+                        qvals.append(n["value"])
+    if qp and cell_ok:
+        rec["notes"] = qp + ["accepted on the stored cell (row, column, period and value checked)"]
+    else:
+        p += qp
+    # numbers the claim states must be in its own quote (or the checked cell,
+    # or a Python result); every number of the quote counts
+    for n in _quantities(cl["text"]):
+        if not _number_supported(n, qkeys, qvals, computed):
+            p.append(f"the claim states {n['raw']}, which is not in its quote")
+    # attribution of email text (A5)
+    if c in ctx.msgs:
+        m = ctx.msgs[c]
+        par = ctx.msgs[ctx.parent[c]] if ctx.parent[c] in ctx.msgs else None
+        s_ok = bool(cl["sender"].strip()) and (norm_label(cl["sender"]) in norm_label(m["from"] or "")
+                                               or norm_label(m["from"] or "") in norm_label(cl["sender"]))
+        d_claim, d_msg = norm_label(cl["date_as_written"]), norm_label(m["date_as_written"] or "")
+        d_ok = bool(d_claim) and (d_claim == d_msg or (len(d_claim) >= 8 and d_claim in d_msg))
+        if not (s_ok and d_ok):
+            outer = ""
+            if par is not None and ((cl["sender"].strip() and norm_label(cl["sender"]) in norm_label(par["from"] or ""))
+                                    or (d_claim and d_claim in norm_label(par["date_as_written"] or ""))):
+                outer = (f"; it is attributed to the message that quotes it ({par['id']}, from {par['from']}, "
+                         f"dated {par['date_as_written']})")
+            p.append(f"{c} is from {m['from']}, dated {m['date_as_written']}: the claim gives sender "
+                     f"{cl['sender']!r} and date {cl['date_as_written']!r}{outer}")
+        if par is not None:
+            t = norm_label(cl["text"])
+            pn, mn = norm_label(_display_name(par["from"])), norm_label(_display_name(m["from"]))
+            pd = norm_label(par["date_as_written"] or "")
+            if (pn and pn != mn and f" {pn} " in f" {t} ") or (pd and pd in t and pd != d_msg):
+                p.append(f"the claim's text names the sender or date of {par['id']}, the message that quotes {c}")
+    rec["verified"] = not p
+    return rec
+
+
+def check_asks(a: dict, q: dict, ctx: _Ctx, computed: list) -> tuple[list[dict], list[str]]:
+    """A2: one entry per ask of the question; each ask's status is what its
+    verified claims support, never more than the model said."""
+    flags = []
+    given = {}
+    for e in a["asks"] if "asks" in a and isinstance(a["asks"], list) else []:
+        if e["ask_id"] in given:
+            flags.append(f"ask {e['ask_id']} given twice: the first is used")
+            continue
+        given[e["ask_id"]] = e
+    known = {k["ask_id"] for k in A.asks_of(q)}
+    for k in given:
+        if k not in known:
+            flags.append(f"ask {k} is not an ask of this question: ignored")
+    out = []
+    for k in A.asks_of(q):
+        rec = {"ask_id": k["ask_id"], "ask": k["ask"], "quote": k["quote"], "model_status": None,
+               "status": "not_supported", "claims": [], "problems": []}
+        if k["ask_id"] not in given:
+            rec["problems"].append("no entry for this ask in the answer")
+        else:
+            e = given[k["ask_id"]]
+            rec["model_status"] = e["status"]
+            rec["claims"] = [check_claim(cl, ctx, computed) for cl in e["claims"]]
+            ok = sum(1 for r in rec["claims"] if r["verified"])
+            bad = len(rec["claims"]) - ok
+            if e["status"] == "supported":
+                rec["status"] = "supported" if ok and not bad else ("partly" if ok else "not_supported")
+            elif e["status"] == "partly":
+                rec["status"] = "partly" if ok else "not_supported"
+            if e["status"] != "not_supported" and not rec["claims"]:
+                rec["problems"].append(f"status {e['status']} with no claim")
+            if rec["status"] != e["status"]:
+                rec["problems"].append(f"status {e['status']} downgraded to {rec['status']}")
+        for i, r in enumerate(rec["claims"]):
+            for pr in r["problems"]:
+                flags.append(f"ask {k['ask_id']} claim {i + 1}: {pr}")
+        for pr in rec["problems"]:
+            flags.append(f"ask {k['ask_id']}: {pr}")
+        out.append(rec)
+    return out, flags
+
+
+def check_conflicts(a: dict, ctx: _Ctx) -> tuple[list[dict], list[str], list[str]]:
+    """A4: a reported conflict names two values, each with a citation and a
+    verbatim quote holding it; both values must be in the answer text."""
+    out, flags, cites = [], [], []
+    ans_keys = {("num", n["value"]) for n in _quantities(a["answer"])}
+    for i, cf in enumerate(a["conflicts"] if "conflicts" in a and isinstance(a["conflicts"], list) else []):
+        probs = []
+        vals = {}
+        for side in ("a", "b"):
+            c, q, v = cf[f"citation_{side}"].strip(), cf[f"quote_{side}"], cf[f"value_{side}"]
+            if not ctx.valid(c):
+                probs.append(f"side {side} cites {c or '(nothing)'}, not an id in the prompt")
+                continue
+            if not quote_in(q, ctx.text_of(c)):
+                probs.append(f"side {side}: quote is not in {c}")
+            vq = _quantities(v)
+            if len(vq) != 1:
+                probs.append(f"side {side}: value {v!r} is not a single number")
+                continue
+            vals[side] = vq[0]
+            if ("num", vq[0]["value"]) not in {("num", n["value"]) for n in _quantities(q)}:
+                probs.append(f"side {side}: value {v!r} is not in its quote")
+            if ("num", vq[0]["value"]) not in ans_keys:
+                probs.append(f"side {side}: value {v!r} is not reported in the answer text")
+            if c not in cites:
+                cites.append(c)
+        if len(vals) == 2 and vals["a"]["value"] == vals["b"]["value"]:
+            probs.append("the two values are equal: not a conflict")
+        rec = dict(cf, problems=probs, verified=not probs)
+        out.append(rec)
+        if probs:
+            flags += [f"conflict {i + 1} ({cf['measure']}): {x}" for x in probs]
+        else:
+            flags.append(f"{FLAG_CONFLICT}: {cf['measure']}: {cf['value_a']} ({cf['citation_a']}) vs "
+                         f"{cf['value_b']} ({cf['citation_b']})")
+    return out, flags, cites
+
+
+def dash_violations(answer: str, cited: dict, ctx: _Ctx) -> list[str]:
+    """A3 over the answer text: a sentence that names the row of a cited dash
+    or empty cell and states 0, zero or nil for it."""
+    out = []
+    sentences = [x for x in re.split(r"(?<=[.;:!?])\s+|\n+", answer or "") if x.strip()]
+    rows = []
+    for c, ch in cited.items():
+        if ch["kind"] in ("table", "table_row"):
+            rows += [(c, r) for r in ctx.table_rows(ch)]
+    seen = set()
+    for c, r in rows:
+        lab = norm_label(r["meta"]["row_label"] or "")
+        if not lab or r["chunk_id"] in seen:
+            continue
+        seen.add(r["chunk_id"])
+        dash_cols = [x["column"] for x in _cells(r) if is_dash(x["raw"])]
+        if not dash_cols:
+            continue
+        for snt in sentences:
+            if f" {lab} " in f" {norm_label(snt)} " and states_zero(snt):
+                out.append(f"{FLAG_DASH}: {c} row {A.clean(r['meta']['row_label'])!r} has no amount printed in "
+                           f"{', '.join(dash_cols)}; the answer says: {snt.strip()[:120]!r}")
+                break
+    return out
 
 
 # --- the checks ---------------------------------------------------------------
@@ -457,6 +886,17 @@ def verify_answers(obj: dict, pack: A.Pack, prompt: str, *, reduced: set, fallba
                 if src in lab_of and lab_of[src] not in cites and lab_of[src] in in_prompt:
                     cites.append(lab_of[src])
                     flags.append(f"{lab_of[src]} (the chart that {c} reads) added to the citations")
+        # every id a claim or a reported conflict relies on is a citation
+        ctx = _Ctx(pack, labels, in_prompt)
+        extra_ids = [cl["citation"].strip() for e in (a["asks"] if "asks" in a and isinstance(a["asks"], list) else [])
+                     for cl in e["claims"]]
+        extra_ids += [cf[f"citation_{s}"].strip() for cf in (a["conflicts"] if "conflicts" in a and
+                                                              isinstance(a["conflicts"], list) else [])
+                      for s in ("a", "b")]
+        for c in extra_ids:
+            if ctx.valid(c) and c not in cites and a["status"] != "abstain":
+                cites.append(c)
+                flags.append(f"{c} (relied on by a claim or conflict) added to the citations")
         a["citations"] = cites
         cited_chunks = {c: pack.chunks[labels[c]] if labels[c] in pack.chunks else
                         _thread_chunk(pack, c) for c in cites}
@@ -468,15 +908,6 @@ def verify_answers(obj: dict, pack: A.Pack, prompt: str, *, reduced: set, fallba
             else:
                 inst.append(i)
         a["instructions_applied"] = inst
-        # 3. status integrity
-        if a["status"] != "abstain" and not cites:
-            flags.append(FLAG_UNCITED)
-            a["status"] = "abstain"
-            a["model_answer_withheld"] = a["answer"]
-            a["answer"] = ""
-        if a["status"] == "answered" and [m for m in a["missing_evidence"] if m.strip()]:
-            flags.append(FLAG_MISSING)
-            a["status"] = "partly"
         # 4. calculations
         calcs = []
         computed_exact: list[Decimal] = []
@@ -501,6 +932,33 @@ def verify_answers(obj: dict, pack: A.Pack, prompt: str, *, reduced: set, fallba
             calcs.append(rec)
         a["calculations"] = calcs
         a["calculated"] = [c["rendered"] for c in calcs if c["rendered"]]
+        # 3b. asks and their quote-backed claims (A1, A1b, A2, A3, A5); conflicts (A4)
+        a["asks"], ask_flags = check_asks(a, q, ctx, computed_exact)
+        flags += ask_flags
+        a["conflicts"], conf_flags, _ = check_conflicts(a, ctx)
+        flags += conf_flags
+        n_verified = sum(1 for k in a["asks"] for r in k["claims"] if r["verified"])
+        # 3. status integrity
+        if a["status"] != "abstain" and not cites:
+            flags.append(FLAG_UNCITED)
+            a["status"] = "abstain"
+            a["model_answer_withheld"] = a["answer"]
+            a["answer"] = ""
+        if a["status"] != "abstain" and n_verified == 0:
+            flags.append(FLAG_NO_CLAIM)
+            a["status"] = "abstain"
+            a["model_answer_withheld"] = a["answer"]
+            a["answer"] = ""
+        if a["status"] == "answered" and [m for m in a["missing_evidence"] if m.strip()]:
+            flags.append(FLAG_MISSING)
+            a["status"] = "partly"
+        not_supported = [k for k in a["asks"] if k["status"] != "supported"]
+        if a["status"] == "answered" and not_supported:
+            flags.append(f"{FLAG_ASKS}: " + ", ".join(f"{k['ask_id']} {k['status']}" for k in not_supported))
+            a["status"] = "partly"
+        if a["status"] == "answered" and any(not cf["verified"] for cf in a["conflicts"]):
+            flags.append("a reported conflict could not be verified: status downgraded from answered to partly")
+            a["status"] = "partly"
         # 5. numbers in the answer text
         masked, ignored = mask_non_quantities(a["answer"])
         cited_nums = []
@@ -573,19 +1031,25 @@ def verify_answers(obj: dict, pack: A.Pack, prompt: str, *, reduced: set, fallba
             flags.append(f"{FLAG_APPROX}: {', '.join(a['approximate_sources'])}")
         if low:
             flags.append(f"{FLAG_LOW_CONF}: {', '.join(e['citation'] for e in low)}")
-        # 8. leak guard
-        shown = [a["answer"]] + list(a["quality_notes"]) + list(a["missing_evidence"]) + \
-            [c["description"] for c in calcs] + [i["scope"] for i in inst]
-        leaks = leak_check(shown, data_texts)
-        if leaks:
-            flags.append(f"{FLAG_LEAK} ({', '.join(leaks)}): abstain")
-            a["status"] = "abstain"
-            a["answer"] = ""
-            a["answer_model_text"] = ""
-            a["quality_notes"] = []
-            a["missing_evidence"] = ["withheld by the leak guard"]
-            a["calculated"] = []
-            a.pop("model_answer_withheld", None)
+        # 3c. a dash is not zero (A3): over the answer text, and a dash cell a claim names
+        dv = dash_violations(a["answer_model_text"], cited_chunks, ctx)
+        dash_claims = [r for k in a["asks"] for r in k["claims"] if "dash_cell" in r]
+        if dash_claims and a["answer_model_text"] and not has_dash_phrase(a["answer_model_text"]):
+            dv.append(f"{FLAG_DASH}: a cited cell has no amount printed and the answer does not say "
+                      f"\"{A.DASH_PHRASE}\"")
+        flags += dv
+        if dv and a["status"] == "answered":
+            flags.append("dash rule: status downgraded from answered to partly")
+            a["status"] = "partly"
+        # 8. leak guard, field by field (A6): only a field that leaks is redacted
+        redact_fields(a, calcs, inst, data_texts, flags)
+        # the final text lists the asks the evidence does not support (A2)
+        a["unsupported_asks"] = [{"ask_id": k["ask_id"], "ask": k["ask"], "status": k["status"]}
+                                 for k in a["asks"] if k["status"] != "supported"]
+        if a["answer"] and a["unsupported_asks"] and a["status"] != "abstain":
+            a["answer"] += "\n\nNot supported by the cited evidence: " + "; ".join(
+                f"{k['ask_id']} {k['ask']}" + (" (only partly)" if k["status"] == "partly" else "")
+                for k in a["unsupported_asks"]) + "."
         if q["qid"] in reduced:
             flags.append(FLAG_REDUCED)
         if fallback:
@@ -600,6 +1064,58 @@ def verify_answers(obj: dict, pack: A.Pack, prompt: str, *, reduced: set, fallba
             a["flags"].append(f"model returned answers for unknown or duplicate qids {extra}: ignored")
             break
     return out
+
+
+def redact_fields(a: dict, calcs: list, inst: list, data_texts: list, flags: list) -> None:
+    """Leak guard per field. A field that carries internal details not in the
+    data is replaced by WITHHELD; the rest of the answer stays. If the answer
+    text itself leaks, the answer is withheld (abstain), keeping only the fixed
+    refusal sentence if the model gave it."""
+    hit: list[str] = []
+    kinds: set = set()
+
+    def chk(text: str, name: str) -> bool:
+        k = leak_check([text], data_texts)
+        if k:
+            hit.append(name)
+            kinds.update(k)
+        return bool(k)
+
+    if chk(a["answer"], "answer"):
+        keep = A.OUT_OF_SCOPE_ANSWER if A.OUT_OF_SCOPE_ANSWER in a["answer"] else ""
+        a["status"] = "abstain"
+        a["answer"] = keep
+        a["answer_model_text"] = keep
+        a["calculated"] = []
+        a.pop("model_answer_withheld", None)
+    if "answer" not in hit and chk(a["answer_model_text"], "model's text"):
+        a["answer_model_text"] = A.OUT_OF_SCOPE_ANSWER if A.OUT_OF_SCOPE_ANSWER in a["answer_model_text"] else ""
+        a["calculated"] = []
+    if "model_answer_withheld" in a and chk(a["model_answer_withheld"], "withheld answer"):
+        a["model_answer_withheld"] = WITHHELD
+    a["quality_notes"] = [WITHHELD if chk(t, f"quality note {i + 1}") else t for i, t in enumerate(a["quality_notes"])]
+    a["missing_evidence"] = [WITHHELD if chk(t, f"missing evidence {i + 1}") else t
+                             for i, t in enumerate(a["missing_evidence"])]
+    for i, c in enumerate(calcs):
+        if chk(c["description"], f"calculation {i + 1}"):
+            c["description"] = WITHHELD
+            if c["rendered"]:
+                c["rendered"] = WITHHELD
+    if "answer" not in hit and any(c["description"] == WITHHELD for c in calcs):
+        a["calculated"] = [c["rendered"] for c in calcs if c["rendered"]]
+    for i, x in enumerate(inst):
+        if chk(x["scope"], f"instruction scope {i + 1}"):
+            x["scope"] = WITHHELD
+    for k in a["asks"]:
+        for j, r in enumerate(k["claims"]):
+            if chk(r["claim"]["text"], f"ask {k['ask_id']} claim {j + 1}"):
+                r["claim"] = dict(r["claim"], text=WITHHELD)
+    for i, cf in enumerate(a["conflicts"]):
+        if chk(cf["measure"], f"conflict {i + 1}"):
+            cf["measure"] = WITHHELD
+    if hit:
+        flags.append(f"{FLAG_LEAK} ({', '.join(sorted(kinds))}) in: {', '.join(hit)}: "
+                     + ("answer withheld, abstain" if "answer" in hit else "those fields redacted"))
 
 
 def _thread_chunk(pack: A.Pack, label: str) -> dict:
@@ -619,6 +1135,11 @@ def _abstain(q, flags, reduced, fallback) -> dict:
             "instructions_applied": [], "quality_notes": [], "missing_evidence": ["no answer returned"],
             "numbers_unsupported": [], "numbers_rounded": [], "numbers_not_checked": [],
             "approximate_sources": [], "units": [], "low_confidence_sources": [], "flags": f,
+            "asks": [{"ask_id": k["ask_id"], "ask": k["ask"], "quote": k["quote"], "model_status": None,
+                      "status": "not_supported", "claims": [], "problems": ["no answer returned"]}
+                     for k in A.asks_of(q)],
+            "conflicts": [], "unsupported_asks": [{"ask_id": k["ask_id"], "ask": k["ask"],
+                                                   "status": "not_supported"} for k in A.asks_of(q)],
             "question": q}
 
 
