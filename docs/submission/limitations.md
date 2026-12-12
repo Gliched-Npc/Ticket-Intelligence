@@ -84,7 +84,10 @@ Each item below states what the records show.
 19. **The dashboard is for localhost only.** It shows only an error unless
     it is bound to the loopback address and the right token is given. It has
     not been hardened for exposure beyond the local machine.
-20. **AMBER review** needs review rights to be granted and has no real run.
+20. **AMBER is read with flags, not reviewed.** There is no human approve
+    or reject. An AMBER ("not sure") attachment is used in answers, and each
+    answer that cites it carries its codes. The reader has to judge whether
+    to trust it.
 21. **ClamAV is reported by database version** (28207 / 28208), not by
     signature count.
 22. **The `extraction/` copy of the extraction code still uses `dict.get`.**

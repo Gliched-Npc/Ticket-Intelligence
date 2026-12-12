@@ -205,12 +205,24 @@ def test_untrusted_session_scans_nothing():
 
 # --- 21 / duplicates in the pipeline -----------------------------------------
 
-def test_archives_and_unsupported_are_amber(clamd):
+def test_archives_and_unsupported_are_red(clamd):
+    # Task 7: "don't touch" (never opened, no reader) is RED, not AMBER.
     res = _run(F.unsupported_and_archive_eml(), clamd)
     files = _files(res)
-    assert res.part_lanes[files["bundle.zip"].part_id] == (L.AMBER, [L.C_ARCHIVE])
-    assert res.part_lanes[files["log.gz"].part_id] == (L.AMBER, [L.C_ARCHIVE])
-    assert res.part_lanes[files["data.bin"].part_id] == (L.AMBER, [L.C_UNSUPPORTED])
+    assert res.part_lanes[files["bundle.zip"].part_id] == (L.RED, [L.C_ARCHIVE])
+    assert res.part_lanes[files["log.gz"].part_id] == (L.RED, [L.C_ARCHIVE])
+    assert res.part_lanes[files["data.bin"].part_id] == (L.RED, [L.C_UNSUPPORTED])
+
+
+def test_not_sure_is_amber_and_dont_touch_is_red(clamd):
+    res = _run(F.amber_lanes_eml(), clamd)
+    files = _files(res)
+    assert res.part_lanes[files["risk_note.pdf"].part_id] == (
+        L.AMBER, ["PDF_ACTIVE_CONTENT", "PDF_TOKENS_OUTSIDE_STREAMS"])
+    assert res.part_lanes[files["statement.png"].part_id] == (L.AMBER, [L.C_TYPE_MISMATCH])
+    lane, codes = res.part_lanes[files["tool.exe"].part_id]
+    assert lane == L.RED and codes[0] == L.C_EXECUTABLE
+    assert res.part_lanes[files["bundle.zip"].part_id] == (L.RED, [L.C_ARCHIVE])
 
 
 def test_duplicate_linked_not_rescanned(clamd):

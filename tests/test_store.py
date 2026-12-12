@@ -155,8 +155,6 @@ def test_red_part_never_released_and_cannot_be_changed(app_conn, worker_conn, su
     assert app_conn.execute("SELECT tg.part_lane(%s, %s)", (uuid.UUID(t), uuid.UUID(bad))).fetchone()[0] == "RED"
     with pytest.raises(store.NotReleased, match="RED"):
         store.fetch_released_part(worker_conn, "alice", t, bad)
-    with pytest.raises(store.ReviewRefused):
-        store.review(app_conn, "rita", t, bad, L.APPROVED, "trying to release")
     for decision, actor in (("GREEN", "system"), ("AMBER", "system"), ("APPROVED", "human"),
                             ("REJECTED", "human"), ("RED", "system")):
         for conn in (app_conn, super_conn):
@@ -173,38 +171,89 @@ def test_red_part_never_released_and_cannot_be_changed(app_conn, worker_conn, su
                                               "WHERE ticket_id = %s", (uuid.UUID(t),)).fetchall())
 
 
-# --- AMBER: logged approve / reject -------------------------------------------------
+# --- task 7: AMBER read with flags, RED never, no human decisions ---------------------
 
-def test_amber_needs_logged_review(app_conn, worker_conn, clamd):
-    res = _ingest(app_conn, F.unsupported_and_archive_eml(), clamd)
+def _release(conn, t, p):
+    return conn.execute("SELECT tg.part_release(%s, %s)", (uuid.UUID(t), uuid.UUID(p))).fetchone()[0]
+
+
+def test_amber_is_released_with_flags_and_red_is_not(app_conn, worker_conn, clamd):
+    # Task 7: AMBER = not sure (read, flagged); RED = don't touch (never read).
+    res = _ingest(app_conn, F.amber_lanes_eml(), clamd)
     t = res.ticket_id
-    z, g = _part(res, "bundle.zip"), _part(res, "log.gz")
-    with pytest.raises(store.NotReleased, match="AMBER"):
-        store.fetch_released_part(worker_conn, "alice", t, z)
-    with pytest.raises(store.ReviewRefused, match="may not review"):
-        store.review(app_conn, "alice", t, z, L.APPROVED)      # submitter is not a reviewer
+    js, mis = _part(res, "risk_note.pdf"), _part(res, "statement.png")
+    exe, z = _part(res, "tool.exe"), _part(res, "bundle.zip")
+    for p in (js, mis):
+        assert app_conn.execute("SELECT tg.part_lane(%s, %s)", (uuid.UUID(t), uuid.UUID(p))).fetchone()[0] == "AMBER"
+        assert _release(worker_conn, t, p) == "flagged"
+    assert store.fetch_released_part(worker_conn, "alice", t, mis) == F.PDF_B
+    assert b"/JavaScript" in store.fetch_released_part(worker_conn, "alice", t, js)
+    for p in (exe, z):
+        assert _release(worker_conn, t, p) is None
+        with pytest.raises(store.NotReleased, match="RED"):
+            store.fetch_released_part(worker_conn, "alice", t, p)
+    # a GREEN part is "full"
+    body = next(p.part_id for p in res.intake.leaves() if p.role == "body")
+    assert _release(worker_conn, t, body) == "full"
+
+
+def test_amber_list_in_python_equals_the_database(app_conn):
+    db_codes = app_conn.execute("SELECT tg.amber_readable_codes()").fetchone()[0]
+    assert sorted(db_codes) == sorted(L.AMBER_CODES)
+
+
+def test_python_release_mode_matches_the_database(app_conn, clamd):
+    res = _ingest(app_conn, F.amber_lanes_eml(), clamd)
+    t = res.ticket_id
+    for p in res.intake.leaves():
+        lane, codes = res.part_lanes[p.part_id]
+        assert L.release_mode(lane, codes) == _release(app_conn, t, p.part_id), p.filename
+
+
+def test_release_rule_is_the_same_in_python_and_the_database(app_conn):
+    """Every (decision, codes) pair, including ones the lane guard never lets
+    be stored: the SQL rule behind part_release is a second line of defence."""
+    code_sets = ([[]] + [[c] for c in sorted(L.AMBER_CODES | L.RED_CODES)]
+                 + [sorted(L.AMBER_CODES), [L.C_TYPE_MISMATCH, L.C_ARCHIVE],
+                    ["PDF_ACTIVE_CONTENT", "SOMETHING_NEW"], ["SOMETHING_NEW"]])
+    lanes = [L.GREEN, L.APPROVED, L.AMBER, L.RED, L.REJECTED, L.NEEDS_ATTENTION]
+    seen = set()
+    for lane in lanes:
+        for codes in code_sets:
+            db_mode = app_conn.execute("SELECT tg.release_mode(%s, %s::text[])", (lane, codes)).fetchone()[0]
+            assert L.release_mode(lane, codes) == db_mode, (lane, codes)
+            seen.add(db_mode)
+    assert seen == {L.RELEASE_FULL, L.RELEASE_FLAGGED, None}
+    # AMBER with any don't-touch or unknown code is never read
+    for bad in ([L.C_ARCHIVE], ["PDF_ACTIVE_CONTENT", L.C_EXECUTABLE], ["SOMETHING_NEW"], []):
+        assert app_conn.execute("SELECT tg.release_mode('AMBER', %s::text[])", (bad,)).fetchone()[0] is None
+    assert app_conn.execute("SELECT tg.release_mode('AMBER', NULL)").fetchone()[0] is None
+
+
+def test_database_refuses_every_human_decision(app_conn, super_conn, clamd):
+    res = _ingest(app_conn, F.amber_lanes_eml(), clamd)
+    t, js = res.ticket_id, _part(res, "risk_note.pdf")
     store.grant_access(app_conn, t, "rita", can_review=True, granted_by="admin")
-    store.review(app_conn, "rita", t, z, L.APPROVED, "checked the archive by hand")
-    store.review(app_conn, "rita", t, g, L.REJECTED, "not needed")
-    assert store.fetch_released_part(worker_conn, "alice", t, z) == F.zip_bytes()
-    with pytest.raises(store.NotReleased, match="REJECTED"):
-        store.fetch_released_part(worker_conn, "alice", t, g)
-    with pytest.raises(store.ReviewRefused):
-        store.review(app_conn, "rita", t, g, L.APPROVED)       # REJECTED is final
-    who, when = app_conn.execute(
-        "SELECT decided_by, decided_at FROM tg.lane_decisions WHERE ticket_id = %s AND part_id = %s "
-        "AND actor_kind = 'human'", (uuid.UUID(t), uuid.UUID(z))).fetchone()
-    assert who == "rita" and when is not None
+    for decision in ("APPROVED", "REJECTED"):
+        for conn, by in ((app_conn, "alice"), (app_conn, "rita"), (super_conn, "rita")):
+            with pytest.raises(psycopg.errors.InsufficientPrivilege, match="system only"):
+                _insert_decision(conn, t, js, decision, actor="human", by=by)
+    assert _release(app_conn, t, js) == "flagged"           # unchanged
 
 
-def test_database_refuses_review_by_user_without_review_right(app_conn, clamd):
-    # Bypass store.review(): the database must still refuse a reviewer without can_review.
-    res = _ingest(app_conn, F.unsupported_and_archive_eml(), clamd)
-    t, z = res.ticket_id, _part(res, "bundle.zip")
-    with pytest.raises(psycopg.errors.InsufficientPrivilege, match="may not review"):
-        _insert_decision(app_conn, t, z, "APPROVED", actor="human", by="alice")
-    with pytest.raises(store.NotReleased, match="AMBER"):
-        store.fetch_released_part(app_conn, "alice", t, z)
+def test_database_refuses_amber_with_a_dont_touch_code(app_conn, clamd):
+    raw = F.amber_lanes_eml()
+    sess = S.ScannerSession(host="127.0.0.1", port=clamd.port, deadline_s=10,
+                            settings_provider=lambda: FAKE_SETTINGS,
+                            image_provider=lambda: FAKE_IMAGE).start()
+    res = P.process_email(raw, session=sess, submitted_by="alice")
+    z = _part(res, "bundle.zip")
+    res.part_lanes[z] = (L.AMBER, [L.C_ARCHIVE])            # as if Python had mislabelled it
+    with pytest.raises(psycopg.errors.CheckViolation, match="AMBER needs reason codes"):
+        store.persist(app_conn, raw, res)
+    res.part_lanes[z] = (L.AMBER, [])                       # AMBER with no code at all
+    with pytest.raises(psycopg.errors.CheckViolation, match="AMBER needs reason codes"):
+        store.persist(app_conn, raw, res)
 
 
 def test_gate_needs_ticket_green_even_if_part_is_green(app_conn, worker_conn, clamd):
@@ -240,15 +289,18 @@ def test_gate_refuses_part_without_any_lane(app_conn, worker_conn, clamd):
 
 
 def test_system_cannot_relax_and_humans_cannot_set_lanes(app_conn, clamd):
-    res = _ingest(app_conn, F.unsupported_and_archive_eml(), clamd)
-    t, z = res.ticket_id, _part(res, "bundle.zip")
+    res = _ingest(app_conn, F.amber_lanes_eml(), clamd)
+    t, js = res.ticket_id, _part(res, "risk_note.pdf")
     store.grant_access(app_conn, t, "rita", can_review=True, granted_by="admin")
     with pytest.raises(psycopg.errors.InsufficientPrivilege, match="only tighten"):
-        _insert_decision(app_conn, t, z, "GREEN")
+        _insert_decision(app_conn, t, js, "GREEN")
+    with pytest.raises(psycopg.errors.InsufficientPrivilege, match="system only"):
+        _insert_decision(app_conn, t, js, "GREEN", actor="human", by="rita")
     with pytest.raises(psycopg.errors.CheckViolation):
-        _insert_decision(app_conn, t, z, "GREEN", actor="human", by="rita")
-    with pytest.raises(psycopg.errors.CheckViolation):
-        _insert_decision(app_conn, t, z, "APPROVED", actor="system")
+        _insert_decision(app_conn, t, js, "APPROVED", actor="system")
+    _insert_decision(app_conn, t, js, "RED")                # the system may tighten AMBER to RED
+    with pytest.raises(store.NotReleased, match="RED"):
+        store.fetch_released_part(app_conn, "alice", t, js)
 
 
 def test_green_without_clean_receipt_refused(app_conn, clamd):
@@ -291,16 +343,6 @@ def test_store_refuses_to_run_inside_an_open_transaction(app_conn, clamd):
             store.persist(app_conn, raw, res)
 
 
-def test_review_is_committed_and_visible_to_other_connections(app_conn, worker_conn, clamd):
-    res = _ingest(app_conn, F.unsupported_and_archive_eml(), clamd)
-    t, z = res.ticket_id, _part(res, "data.bin")
-    store.grant_access(app_conn, t, "rita", can_review=True, granted_by="admin")
-    store.list_parts(app_conn, "rita", t)                       # a read first (the old trap)
-    store.review(app_conn, "rita", t, z, L.APPROVED, "ok")
-    lane = worker_conn.execute("SELECT tg.part_lane(%s, %s)", (uuid.UUID(t), uuid.UUID(z))).fetchone()[0]
-    assert lane == "APPROVED"
-
-
 # --- 4: NEEDS_ATTENTION is stored, never released, never reviewable ------------------
 
 def _ingest_with(conn, raw: bytes, sess, *, user="alice") -> P.TicketResult:
@@ -324,8 +366,6 @@ def test_needs_attention_part_never_released_or_reviewed(app_conn, worker_conn, 
     with pytest.raises(store.NotReleased, match="NEEDS_ATTENTION"):
         store.fetch_released_part(worker_conn, "alice", t, stuck)
     store.grant_access(app_conn, t, "rita", can_review=True, granted_by="admin")
-    with pytest.raises(store.ReviewRefused):
-        store.review(app_conn, "rita", t, stuck, L.APPROVED)
     for decision, actor in (("GREEN", "system"), ("AMBER", "system"), ("NEEDS_ATTENTION", "system"),
                             ("APPROVED", "human"), ("REJECTED", "human")):
         for conn in (app_conn, super_conn):

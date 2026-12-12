@@ -404,7 +404,7 @@ def main() -> int:
         for p in tk["parts"]:
             if p.kind != "leaf" or p.detected_family != "pdf" or p.duplicate_of is not None:
                 continue
-            if tk["part_lanes"][p.part_id] not in ("GREEN", "APPROVED"):
+            if tk["part_release"][p.part_id] is None:
                 routes[p.part_id] = {"filename": p.filename, "route": "not released"}
                 continue
             data = store.fetch_released_part(conn, args.user, ticket, p.part_id)

@@ -70,10 +70,16 @@ def load_ticket(conn: psycopg.Connection, user_id: str, ticket_id: str) -> dict:
                 "WHERE m.ticket_id = %s ORDER BY m.thread_position", (user_id, t)).fetchall()]
     parts = []
     lanes = {}
+    release = {}    # part_id -> 'full' | 'flagged' | None (tg.part_release, migration 011)
+    codes = {}      # part_id -> reason codes of its current lane decision
     for r in conn.execute(
             "SELECT a.part_id, a.part_path, a.message_ref, a.role, a.declared_type, "
             "a.detected_family, a.filename, a.size, a.sha256, a.kind, a.parent_part_id, "
-            "a.duplicate_of, tg.part_lane(a.ticket_id, a.part_id), a.charset FROM tg.attachments a "
+            "a.duplicate_of, tg.part_lane(a.ticket_id, a.part_id), a.charset, "
+            "tg.part_release(a.ticket_id, a.part_id), "
+            "(SELECT d.reason_codes FROM tg.lane_decisions d WHERE d.ticket_id = a.ticket_id "
+            " AND d.part_id = a.part_id ORDER BY d.decision_id DESC LIMIT 1) "
+            "FROM tg.attachments a "
             "JOIN tg.ticket_access x ON x.ticket_id = a.ticket_id AND x.user_id = %s "
             "WHERE a.ticket_id = %s ORDER BY a.part_path", (user_id, t)).fetchall():
         parts.append(C.EmailPart(part_id=str(r[0]), part_path=r[1], message_ref=str(r[2]), role=r[3],
@@ -83,13 +89,16 @@ def load_ticket(conn: psycopg.Connection, user_id: str, ticket_id: str) -> dict:
                                  duplicate_of=str(r[11]) if r[11] else None,
                                  charset=r[13]))
         lanes[str(r[0])] = r[12]
+        release[str(r[0])] = r[14]
+        codes[str(r[0])] = list(r[15]) if r[15] else []
     mentions = [{"message_ref": str(r[0]), "mentioned_name": r[1], "status": r[2]}
                 for r in conn.execute(
                     "SELECT n.message_ref, n.mentioned_name, n.status FROM tg.attachment_mentions n "
                     "JOIN tg.ticket_access x ON x.ticket_id = n.ticket_id AND x.user_id = %s "
                     "WHERE n.ticket_id = %s ORDER BY n.mention_id", (user_id, t)).fetchall()]
     return {"ticket_id": ticket_id, "email_sha256": row[0], "ticket_lane": row[1],
-            "messages": msgs, "parts": parts, "part_lanes": lanes, "mentions": mentions}
+            "messages": msgs, "parts": parts, "part_lanes": lanes, "part_release": release,
+            "part_codes": codes, "mentions": mentions}
 
 
 # ---------------------------------------------------------------------------

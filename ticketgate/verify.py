@@ -46,6 +46,7 @@ from decimal import Decimal, InvalidOperation, ROUND_HALF_EVEN, ROUND_HALF_UP, l
 from ticketgate import answer as A
 from ticketgate import docmodel as D
 from ticketgate import ragstore as R
+from ticketgate.lanes import FLAG_PREFIX as AMBER_FLAG_PREFIX
 
 FLAG_LOW_CONF = "low-confidence source reading"
 FLAG_UNCITED = "no valid citation: downgraded to abstain"
@@ -1271,7 +1272,14 @@ def readback(conn, user_id: str, ticket_id: str, build_id: str, pack: A.Pack, an
         for c in a["citations"]:
             cid = labels[c]
             r = rows[cid] if cid in rows else None
+            # AMBER ("not sure") source: codes as stored on the chunk in the database
+            amber = [f[len(AMBER_FLAG_PREFIX):] for f in r["quality_flags"]
+                     if f.startswith(AMBER_FLAG_PREFIX)] if r and "quality_flags" in r else []
+            if amber:
+                a["flags"].append(f"{c} is from an AMBER attachment (not sure, check it): "
+                                  + ", ".join(amber))
             a["citation_details"].append({
+                "amber": amber,
                 "citation": c, "chunk_id": cid,
                 "readback": "ok" if r is not None and cid not in report["hash_mismatch"] else "FAILED",
                 "kind": r["kind"] if r else None,

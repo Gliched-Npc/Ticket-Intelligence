@@ -583,36 +583,28 @@ def page_board() -> None:
                 st.text(f"{t['ticket'][:8]}  {t['created_at']}")
                 if lane in ("RED", "NEEDS_ATTENTION"):
                     st.text(f"  door: {t['door_verdict']}; codes: {', '.join(t['door_reason_codes'] + t['ticket_codes']) or 'none'}")
-    st.subheader("AMBER parts awaiting a logged human decision")
-    any_amber = False
-    for t in groups["AMBER"]:
+    st.subheader("Flagged attachments")
+    st.caption("Lanes are decided by the system only. AMBER = not sure: the attachment is read and every "
+               "answer that cites it shows these codes. RED = don't touch: never read.")
+    any_flagged = False
+    for t in tickets:
+        if t["lane"] != "GREEN" or not t["parts"]:
+            continue
         for p in t["parts"]:
-            if p["lane"] != "AMBER":
+            if p["lane"] not in ("AMBER", "RED"):
                 continue
-            any_amber = True
+            any_flagged = True
+            lane_badge(p["lane"])
             st.text(f"Ticket {t['ticket']} · part {p['part_id'][:8]} · {p['type']} · {p['size']} bytes")
             st.text(f"File name: {p['filename'] or ''}")
-            st.text(f"Scan: {p['scan']}{' (transient)' if p['scan_transient'] else ''}; codes: {', '.join(p['scan_codes']) or 'none'}")
-            reviewable = p["scan"] == "CLEAN" and not p["scan_transient"] and not st.session_state["demo"]
-            if not reviewable:
-                st.caption("Review not available: the scan is incomplete or failed, or this is the read-only demo.")
-                continue
-            if not t["can_review"]:
-                st.caption("This user has no review right on this ticket; the database would refuse.")
-            note = st.text_input("Note", key=f"note_{p['part_id']}", max_chars=300)
-            c1, c2 = st.columns(2)
-            for c, decision in ((c1, "APPROVED"), (c2, "REJECTED")):
-                with c:
-                    if st.button("Approve" if decision == "APPROVED" else "Reject",
-                                 key=f"{decision}_{p['part_id']}"):
-                        r = C.backend(["review", "--ticket", t["ticket"], "--part", p["part_id"],
-                                       "--decision", decision, "--note", note])
-                        if "ok" in r:
-                            _box("success", "Decision logged.")
-                        else:
-                            _box("error", "Refused.")
-                            st.text(C.scrub(r["refused"] if "refused" in r else r["error"] if "error" in r else ""))
-    if not any_amber:
+            codes = p["lane_codes"] if "lane_codes" in p else []
+            st.text(f"Codes: {', '.join(codes) or 'none'}")
+            st.text(f"Scan: {p['scan']}{' (transient)' if p['scan_transient'] else ''}; "
+                    f"scan codes: {', '.join(p['scan_codes']) or 'none'}")
+            release = p["release"] if "release" in p else None
+            st.caption("Read, with flags on every answer that cites it." if release == "flagged"
+                       else "Read." if release == "full" else "Not read.")
+    if not any_flagged:
         st.text("none")
     st.subheader("Audit log (lane decisions)")
     table(b["audit"], "no decisions")

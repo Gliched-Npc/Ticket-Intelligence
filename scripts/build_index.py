@@ -40,6 +40,7 @@ from ticketgate import conservation as K  # noqa: E402
 from ticketgate import db  # noqa: E402
 from ticketgate import docmodel as D  # noqa: E402
 from ticketgate import embedding as E  # noqa: E402
+from ticketgate import lanes as Lanes  # noqa: E402
 from ticketgate import quoted as Q  # noqa: E402
 from ticketgate import ragstore as R  # noqa: E402
 from ticketgate import runrecord  # noqa: E402
@@ -131,7 +132,7 @@ def main() -> int:
                 reasons[p.part_id] = "container"
                 continue
             lane = tk["part_lanes"][p.part_id]
-            if lane not in ("GREEN", "APPROVED"):
+            if tk["part_release"][p.part_id] is None:
                 reasons[p.part_id] = f"not released: lane {lane}"
                 continue
             if p.duplicate_of is not None:
@@ -216,12 +217,21 @@ def main() -> int:
         extra = []
         for p in parts:
             if p.kind == "leaf" and p.part_id not in chunked and p.part_id not in reasons:
-                why = ("not released" if tk["part_lanes"][p.part_id] not in ("GREEN", "APPROVED")
+                why = ("not released" if tk["part_release"][p.part_id] is None
                        else f"no extractor for {p.detected_family or p.declared_type}")
                 extra.append(C.attachment_record_chunk(args.ticket, p, why))
         for c, n in zip(extra, embedder.count_tokens([c.text_norm for c in extra])):
             c.token_count = int(n)
         chunks.extend(extra)
+        # AMBER ("not sure") parts are read; every chunk from one carries its
+        # flags (the database refuses such a chunk without them, migration 011).
+        flagged = {pid: Lanes.amber_flags(tk["part_codes"][pid])
+                   for pid, mode in tk["part_release"].items() if mode == Lanes.RELEASE_FLAGGED}
+        for c in chunks:
+            if c.part_id in flagged:
+                c.quality_flags = list(c.quality_flags) + [f for f in flagged[c.part_id]
+                                                           if f not in c.quality_flags]
+        report["amber_parts"] = {pid: tk["part_codes"][pid] for pid in flagged}
         ids = [c.chunk_id for c in chunks]
         if len(set(ids)) != len(ids):
             raise K.ConservationError("chunk_ids_unique", {"n_problems": len(ids) - len(set(ids))})

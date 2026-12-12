@@ -151,6 +151,33 @@ def unsupported_and_archive_eml() -> bytes:
     return _as_bytes(m)
 
 
+AMBER_PDF_TEXT = "Synthetic risk note: the reserve is 4200 units"
+
+
+def _js_pdf(text: str) -> bytes:
+    """A readable one-page PDF whose catalog opens with a JavaScript action (AMBER)."""
+    content = pdfbuild.stream_obj(b"BT /F1 12 Tf 20 100 Td (" + text.encode("ascii") + b") Tj ET")
+    page = (b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 200] /Contents 4 0 R "
+            b"/Resources << /Font << /F1 5 0 R >> >> >>")
+    font = b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>"
+    catalog = b"<< /Type /Catalog /Pages 2 0 R /OpenAction << /S /JavaScript /JS (app.alert(1)) >> >>"
+    return pdfbuild.build_pdf({1: catalog, 2: pdfbuild.PAGES, 3: page, 4: content, 5: font})
+
+
+def amber_lanes_eml() -> bytes:
+    """Task 7 lanes: two "not sure" parts (AMBER, read with flags), two "don't touch" (RED)."""
+    m = _msg("Ops <ops@example.test>", "desk@example.test", "Mixed files",
+             "Sun, 13 Dec 2026 10:00:00 +0000", "<lanes1@example.test>", "Files attached.")
+    m.add_attachment(_js_pdf(AMBER_PDF_TEXT), maintype="application", subtype="pdf",
+                     filename="risk_note.pdf")                                   # PDF_ACTIVE_CONTENT
+    m.add_attachment(PDF_B, maintype="image", subtype="png", filename="statement.png")  # TYPE_MISMATCH
+    m.add_attachment(b"MZ" + bytes(254), maintype="application", subtype="octet-stream",
+                     filename="tool.exe")                                        # EXECUTABLE
+    m.add_attachment(zip_bytes(), maintype="application", subtype="zip",
+                     filename="bundle.zip")                                      # ARCHIVE_UNSUPPORTED
+    return _as_bytes(m)
+
+
 QUOTED_BODY = """Please see below.
 
 -----Original Message-----

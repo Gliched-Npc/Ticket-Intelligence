@@ -1,0 +1,256 @@
+# Task 7: any attachment, honest lanes (progress log)
+
+Branch: `word-adapter`. This file is the single record of decisions, findings
+and test results for this task. It is updated after every step, so nothing
+depends on chat history.
+
+## Starting point (2026-12-13)
+
+Two synthetic emails were tried in the dashboard (same text, same questions
+Q1-Q7; one attaches `Route_Cost_Review.pdf`, the other
+`Route_Cost_Review.docx`). The email bodies were read correctly; the
+attachments were not used, and most answers abstained.
+
+Findings, reproduced offline (intake + PDF screen, no database, no model):
+
+| Sample | What happened | Cause |
+|---|---|---|
+| PDF email | part AMBER, codes `PDF_ACTIVE_CONTENT`, `PDF_TOKENS_OUTSIDE_STREAMS` | catalog has `/OpenAction [1 0 R /XYZ null null 0]` ("open at page 1"). LibreOffice Writer made the file; Word and LibreOffice add this to almost every export. The screen treated any `/OpenAction` as active content, and its raw token in the catalog as unexplained. |
+| Word email | part GREEN, but no text reached the model | no reader for `.docx`: `scripts/build_index.py` writes only an "attachment record" chunk ("no extractor for word"). The model then said the document was "missing". |
+| Approve/Reject on the security board | refused: "user 'answer-cli' may not review this ticket" | the submitter gets `can_review = false` (`store.persist`), the UI runs as the submitter, and nothing grants a reviewer. |
+
+## Decisions (user, 2026-12-13)
+
+1. **Lane policy (final; two groups).**
+   - AMBER = "not sure": read and used in answers, and every answer that
+     cites an AMBER part shows its flags (reason codes).
+   - RED = "don't touch": fully blocked, never read. Executables, archives,
+     unsupported types, encrypted or unparseable files, and any code the
+     system does not know go here.
+   - (An earlier draft had a third group, "unreadable AMBER, flags only".
+     The user replaced it with this two-group rule, so it was never built.)
+2. **No human override.** No reviewer right; the Approve/Reject form is
+   removed, not repaired.
+3. **Docling** reads only what Paddle cannot: Word, Excel, PowerPoint, CSV,
+   HTML. Own venv (`work/.venv-docling`), worker process, no Docling ML
+   models. Scanned PDFs stay on the Paddle pipeline (unchanged); images are
+   wrapped in a one-page PDF and sent to Paddle. `extraction/` and the
+   frozen runs are not touched.
+4. Work step by step; tests (with edge cases) after every step; this file
+   updated after every step.
+
+## Plan
+
+| # | Step | Status |
+|---|---|---|
+| 1 | PDF screen: a harmless `/OpenAction` page destination stays GREEN | done |
+| 2 | AMBER (read, flagged) vs RED (blocked); DB migration 011 for the release gate; flags in answers | done, waiting for the user's dashboard test |
+| 3 | Remove the Approve/Reject form and the backend `review` command | done (merged into step 2 / migration 011) |
+| 4 | Office file screen (macros, embedded objects, external links) | todo |
+| 5 | Docling worker + adapter; location references for non-paged files | todo |
+| 6 | Images -> one-page PDF -> Paddle | todo |
+| 7 | Both sample emails end to end; README / limitations updated | todo |
+
+## Step 1: harmless `/OpenAction`
+
+Baseline before the change: `tests/test_pdf_screen.py` 25 passed.
+
+Note: the old test `test_real_open_action_is_amber` required a harmless
+`[3 0 R /Fit]` OpenAction to be AMBER. That was a deliberate earlier choice;
+it is reversed here by decision of the user (step 1 approved), and the test is
+replaced, not deleted silently.
+
+### What changed
+
+`ticketgate/pdf_screen.py`:
+- A top-level `/OpenAction` key of a dictionary with `/Type /Catalog` is
+  checked by `_benign_open_action`. Harmless only if its value (directly or
+  through exactly one reference) is an explicit destination array: element 0
+  a reference to a `/Page`, element 1 one of `/XYZ /Fit /FitB /FitH /FitV
+  /FitBH /FitBV /FitR`, then exactly 3/0/0/1/1/1/1/4 numbers or nulls
+  (PDF 32000-1, table 151).
+- For an object stored as plain bytes (`xref@N`, `orphan@N`), the object's
+  bytes must hold exactly one raw `/OpenAction` token and it must not be
+  hex-escaped; that token is then marked `explained_by` and no longer counts
+  as "outside streams". For an object in a compressed object stream there
+  are no raw bytes; the structural check alone decides.
+- Harmless ones go to `structure.benign` and `green_evidence.harmless_open_actions`;
+  everything else stays in `structure.hits` (AMBER) as before.
+- Not changed: every other name, every other rule, pdfid, deadlines, the
+  database receipt (it stores the count of `hits`).
+
+`README.md` "PDF lane rules" updated to match.
+
+### Tests (all run 2026-12-13)
+
+`tests/test_pdf_screen.py`: 25 -> 59 tests, all pass. New edge cases:
+
+| GREEN (harmless) | AMBER (stays a hit) |
+|---|---|
+| `[p /Fit]`, the LibreOffice/Word form `[p /XYZ null null 0]` | action dicts: `/JavaScript` (direct and by reference), `/Launch`, `/URI` (direct and by reference), `/GoTo`, `/GoToR` |
+| all 8 destination types with the right argument count | `[p]`, too many / too few numbers, unknown type `/Zoom`, a string as a number, a dict inside the array |
+| destination reached through one reference (`5 0 R` -> array) | `[0 /Fit]` (page number), reference to a non-page, reference to a missing object, reference to a reference |
+| harmless destination inside a compressed object stream | named destination `/SomeName`, string value |
+| | `/OpenAction` on a page instead of the catalog |
+| | harmless `/OpenAction` + catalog `/AA` JavaScript (benign recorded, `/AA` still a hit) |
+| | harmless key + a second `/OpenAction` name in the same object |
+| | hex-escaped `/Open#41ction` with a harmless value (existing test) |
+| | JavaScript `/OpenAction` hidden in an object stream (existing test, now with a JS value) |
+
+Other runs:
+- Full suite (`.venv`): 599 passed, 4 skipped (UI x2 -> run in `ui/.venv`,
+  clamd, slow).
+- `RUN_SLOW=1 tests/test_real_pdf.py` (the real ticket PDF): 2 passed, so
+  its screen result is unchanged.
+- UI tests (`ui/.venv`): 27 passed, 1 skipped (clamd).
+- The user's sample `Route_Cost_Review.pdf` (from the PDF email): was AMBER
+  `PDF_ACTIVE_CONTENT`, `PDF_TOKENS_OUTSIDE_STREAMS`; now **GREEN, no
+  codes**. This confirms the unexplained token was the same `/OpenAction`.
+  The sample is not committed (user-supplied); the tests rebuild the same
+  structure byte by byte (`pdfbuild.libreoffice_style_pdf`).
+
+### Security effect (asked by the user)
+
+Only one thing moved from AMBER to GREEN: a catalog `/OpenAction` whose
+value is a bare page destination. A destination can only tell a viewer which
+page to show and at what zoom; it cannot run code, launch a program, open a
+link, submit data or load another file. Every action dictionary (including
+`/GoTo`), `/AA`, `/JS`, `/JavaScript`, `/Launch`, `/URI`, `/SubmitForm`,
+`/ImportData`, `/EmbeddedFile`, `/RichMedia`, `/XFA` stay AMBER; hex-escaped
+names stay AMBER; a harmless `/OpenAction` does not hide any other hit in the
+same file (tested). ClamAV still runs first, and nothing in the pipeline
+opens a PDF in a viewer (text extraction never executes `/OpenAction`).
+Unchanged residual risk: the check depends on pypdf parsing the file, as
+before.
+
+Not yet verified: the PDF email end to end through the dashboard (needs
+clamd, the database and the model). Planned for step 7.
+
+## Step 2: AMBER is read, with flags
+
+### How the gate works today (read before changing)
+
+- Every lane is a row in `tg.lane_decisions` (append-only; the latest row per
+  part is its lane; it stores `reason_codes`). The system may set a first
+  lane or tighten to RED, never relax (`tg.lane_decision_guard`).
+- Two SQL functions are the release gate: `tg.fetch_released_source` (002,
+  bytes of a part) and `tg.released_part` (005, used by the document and
+  chunk insert guards and by every chunk read and search). Both require the
+  ticket lane GREEN and the part lane GREEN or APPROVED.
+- The test database is rebuilt from all migrations on every test run
+  (`tests/conftest.py`), so a new migration is tested automatically.
+
+### What was built (final two-group policy)
+
+Code groups. One list lives in Python (`ticketgate/lanes.py`) and one in SQL
+(`tg.amber_readable_codes()`, migration 011). Tests check that they are equal.
+
+| Lane | Codes | Effect |
+|---|---|---|
+| AMBER ("not sure") | `PDF_ACTIVE_CONTENT`, `PDF_TOKENS_OUTSIDE_STREAMS`, `PDF_TOKEN_COUNT_MISMATCH`, `PDF_PARSER_PROBLEMS`, `PDF_UNREADABLE_OBJECTS`, `TYPE_MISMATCH`, `DECODE_DEFECT` | read; every chunk carries `amber:<CODE>`; every answer citing it gets a flag |
+| RED ("don't touch") | `EXECUTABLE`, `ARCHIVE_UNSUPPORTED`, `UNSUPPORTED_TYPE`, `RECOVERY_MISMATCH`, `PDF_SCREEN_MISSING`, `PDF_ENCRYPTED`, `PDF_PARSE_FAILED`, `PDF_PDFID_FAILED`, and **any unknown code** | never read, never indexed |
+
+Rule: no codes gives GREEN. AMBER only if every code is an AMBER code.
+Anything else is RED (fail closed). Office codes join in step 4.
+
+Python:
+- `ticketgate/lanes.py`: `AMBER_CODES`, `RED_CODES`, `lane_for_codes`,
+  `release_mode` ('full' / 'flagged' / None), `amber_flags`. `decide_part`
+  uses `lane_for_codes`. An executable is still RED, and its codes now keep
+  any other code too.
+- `ticketgate/ragstore.load_ticket`: returns `part_release` and `part_codes`
+  per part, from the database.
+- `scripts/build_index.py`: reads a part whenever `part_release` is not None.
+  It appends the AMBER flags to every chunk of a flagged part, and the build
+  report lists `amber_parts`. `scripts/answer_ticket.py` routes the same way.
+- `ticketgate/verify.readback`: for each citation, it reads the `amber:`
+  flags from the chunk as stored in the database. It adds the answer flag
+  "Sn is from an AMBER attachment (not sure, check it): CODES", and sets
+  `citation_details[].amber`. The answer status is not changed. The UI
+  answer card and the pack already show answer flags.
+- Review removed: `store.review` / `ReviewRefused`, the `review` command in
+  `ui/backend.py`, and the Approve/Reject form in `ui/app.py`. The security
+  board now has a read-only "Flagged attachments" list (lane, codes, scan,
+  and "Read, with flags" / "Not read"). `ui/backend.cmd_board` adds
+  `lane_codes` and `release` per part.
+
+Database, `db/migrations/011_amber_flagged.sql` (new file; 002-010 not
+edited):
+- `tg.amber_readable_codes()`, `tg.part_decision()`, `tg.release_mode(decision, codes)` (the pure rule, same as Python `lanes.release_mode`), `tg.part_release()` (applies it to the latest decision).
+- `tg.released_part` and `tg.fetch_released_source`: release when the
+  ticket lane is GREEN and `part_release` is not NULL.
+- `tg.chunk_guard`: a chunk of a flagged part must carry every
+  `amber:<CODE>` of the part's latest decision, or the insert is refused.
+- `tg.lane_decision_guard`: refuses every `actor_kind = 'human'` decision
+  ("lanes are decided by the system only"). Refuses an AMBER part decision
+  with no codes or with a code outside the AMBER list ("use RED"). All
+  earlier rules are kept (never relax, RED final, NEEDS_ATTENTION only to
+  RED, receipt and screen checks).
+
+Old tickets keep their old lanes (append-only). To use the new rules on the
+sample emails, upload them again after migrating.
+
+### Tests (all run 2026-12-13)
+
+New and changed tests:
+- `tests/test_lanes.py` (new): every code is in exactly one group; cases for
+  `lane_for_codes`, `release_mode` and `amber_flags`; unknown code gives RED.
+- `tests/test_pipeline.py`: archives and unsupported files are now RED. A
+  new fixture `amber_lanes_eml` (JS PDF, PDF labelled image/png, .exe, .zip)
+  gives AMBER, AMBER, RED, RED.
+- `tests/test_store.py`: AMBER released as 'flagged', RED not released. The
+  Python and SQL lists are equal, and `release_mode` equals `part_release`
+  for every case. The database refuses every human decision, and refuses
+  AMBER with a don't-touch code. The system cannot relax a lane.
+- `tests/test_amber_index.py` (new, end to end with the database):
+  - AMBER chunks have text and flags; GREEN chunks have no AMBER flag.
+  - RED parts are not indexed.
+  - The database refuses an AMBER chunk with no flags or with one flag
+    missing, and accepts it with all flags.
+  - The database refuses a chunk of a RED part.
+  - Readback flags an AMBER citation.
+
+Runs:
+- Full suite (`.venv`): **634 passed, 4 skipped** (final run).
+- UI tests (`ui/.venv`, test_ui_app + test_ui_core + test_ui_jobs): **63
+  passed, 1 skipped**.
+- Mutation check: the gate mutations R2, R3, C5, C6 and P4 used to target
+  the 002/004 function bodies that 011 replaces, so they now target 011. The
+  old A1-A4 (review path) are replaced by:
+  - A1: AMBER chunk without its flags.
+  - A2: AMBER with a don't-touch code released.
+  - A3: a human sets a lane.
+  - A4: AMBER with a don't-touch code stored.
+  - A5: unknown code becomes AMBER.
+  - A6: index drops the flags.
+  `tests/test_lanes.py` and `tests/test_amber_index.py` join the gate test
+  list. Every mutation target in all suites still occurs exactly once
+  (checked).
+- Gate mutation run: **26 of 26 killed** (first run 24/26, then two fixes
+  and a rerun of R2, P4, A2, A6):
+  - A2 survived. The lane guard already stops anyone storing AMBER with a
+    don't-touch code, so no test could reach the same check in
+    `part_release`. Fix: the rule moved into a pure function
+    `tg.release_mode(decision, codes)`, and the new test
+    `test_release_rule_is_the_same_in_python_and_the_database` compares it
+    with Python for every lane times code set, including pairs that cannot
+    be stored.
+  - A6 gave a setup error, not a failure. Dropping the flags made the
+    database refuse the chunks inside the module fixture. The fixture now
+    records the build error, and `test_index_build_succeeds` fails on it.
+- The 5c/5d/5e answer-suite mutations were not rerun. Their targets all
+  still match exactly once, and none of the changed verify.py lines is a
+  target.
+- Housekeeping: some files had been written with CRLF by a Python edit on
+  Windows. They were converted back to LF (the repo uses LF).
+
+### How the user tests it in the dashboard
+
+1. Apply the migration to the real database:
+   `.venv/Scripts/python scripts/db_migrate.py`
+2. Restart Streamlit.
+3. Upload the PDF email again (a new ticket; the old one keeps its AMBER
+   lane). Expected: the PDF is GREEN and answers Q1-Q7 from it.
+4. Optional: a PDF with real active content should now answer with an
+   "AMBER attachment (not sure, check it)" flag instead of abstaining.
+5. The Word email still has no reader (step 5, Docling); that is expected.

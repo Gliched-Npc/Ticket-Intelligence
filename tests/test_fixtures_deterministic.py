@@ -22,6 +22,7 @@ BUILDERS = {
     "three_messages_eml": F.three_messages_eml,
     "octet_stream_pdf_eml": F.octet_stream_pdf_eml,
     "unsupported_and_archive_eml": F.unsupported_and_archive_eml,
+    "amber_lanes_eml": F.amber_lanes_eml,
     "quoted_no_attachment_eml": F.quoted_no_attachment_eml,
     "duplicate_pdf_eml": F.duplicate_pdf_eml,
     "eicar_eml": F.eicar_eml,

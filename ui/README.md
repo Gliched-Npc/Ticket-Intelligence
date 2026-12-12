@@ -1,9 +1,10 @@
 # Dashboard (Task 6)
 
 A small local Streamlit dashboard over the pipeline's run packs (`out/`) and
-database receipts, with `.eml` upload. Read-only except for three actions,
-each through existing code: starting `scripts/answer_ticket.py`, the ask box
-(`answering.run` + `pack.write`), and the logged AMBER review (`store.review`).
+database receipts, with `.eml` upload. Read-only except for two actions,
+each through existing code: starting `scripts/answer_ticket.py` and the ask
+box (`answering.run` + `pack.write`). Lanes cannot be changed from the
+dashboard (task 7: there is no human review).
 
 ## Setup (once)
 
@@ -57,8 +58,9 @@ default user), `UI_DATABASE` (default: the main database), `UI_OUT_ROOT`
   recorded" where a stage has none) and timings.
 - **Ask**: a free-form question on an existing ticket, through the same answer
   path (see `ui/backend.py`, `cmd_ask`); output in `ui/vault/asks/`.
-- **Security board**: GREEN / AMBER / RED / NEEDS_ATTENTION, AMBER parts with
-  approve/reject through `store.review`, the lane-decision audit log.
+- **Security board**: GREEN / AMBER / RED / NEEDS_ATTENTION, a read-only
+  "Flagged attachments" list (lane, reason codes, scan, and whether the part
+  is read with flags or not read), the lane-decision audit log.
 - **Demo mode** (sidebar): opens the real ticket's latest run, read-only.
 
 ## Defaults, state and job control (Task 8b)

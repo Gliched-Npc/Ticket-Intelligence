@@ -91,6 +91,35 @@ def open_action_pdf() -> bytes:
     return build_pdf({1: catalog, 2: PAGES, 3: PAGE, 4: CONTENT})
 
 
+def catalog_with(open_action: bytes, extra: bytes = b"") -> bytes:
+    return b"<< /Type /Catalog /Pages 2 0 R /OpenAction " + open_action + b" " + extra + b">>"
+
+
+def open_action_variant_pdf(open_action: bytes, extra_objects: dict[int, bytes] | None = None,
+                            catalog_extra: bytes = b"") -> bytes:
+    """Clean one-page PDF whose catalog has the given /OpenAction value."""
+    objects = {1: catalog_with(open_action, catalog_extra), 2: PAGES, 3: PAGE, 4: CONTENT}
+    objects.update(extra_objects or {})
+    return build_pdf(objects)
+
+
+def libreoffice_style_pdf() -> bytes:
+    """What LibreOffice/Word exports write: open at page 1, /XYZ with nulls and zoom 0."""
+    return open_action_variant_pdf(b"[3 0 R /XYZ null null 0]")
+
+
+def objstm_open_action_pdf(open_action: bytes) -> bytes:
+    """Catalog (with the given /OpenAction) packed in a compressed object stream."""
+    return build_pdf_with_objstm({2: PAGES, 3: PAGE, 4: CONTENT}, {1: catalog_with(open_action)})
+
+
+def open_action_on_page_pdf() -> bytes:
+    """/OpenAction as a key of a page dictionary (not the catalog)."""
+    page = (b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] /Contents 4 0 R "
+            b"/OpenAction [3 0 R /Fit] >>")
+    return build_pdf({1: CATALOG, 2: PAGES, 3: page, 4: CONTENT})
+
+
 def decoy_tokens_pdf() -> bytes:
     """Names only inside stream bytes: pdfid counts them, nothing parsed has them."""
     content = stream_obj(b"BT ET\n% decoy bytes: /JS /AA /OpenAction /Launch\n")
@@ -101,12 +130,6 @@ def hex_obfuscated_pdf() -> bytes:
     """/OpenAction spelled with a #41 hex escape (decodes to 'A')."""
     catalog = b"<< /Type /Catalog /Pages 2 0 R /Open#41ction [3 0 R /Fit] >>"
     return build_pdf({1: catalog, 2: PAGES, 3: PAGE, 4: CONTENT})
-
-
-def objstm_hidden_pdf() -> bytes:
-    """Catalog with /OpenAction inside a compressed object stream (pdfid is blind to it)."""
-    catalog = b"<< /Type /Catalog /Pages 2 0 R /OpenAction [3 0 R /Fit] >>"
-    return build_pdf_with_objstm({2: PAGES, 3: PAGE, 4: CONTENT}, {1: catalog})
 
 
 def orphan_pdf() -> bytes:

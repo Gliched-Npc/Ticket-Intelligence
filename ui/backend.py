@@ -1,18 +1,17 @@
 #!/usr/bin/env python3
-"""Dashboard backend: database reads, the existing logged review path, and the
-ask box. Run by the dashboard with the pipeline's own interpreter (it imports
-ticketgate); prints one line "UIJSON:<json>" for the dashboard to read.
+"""Dashboard backend: database reads and the ask box. Run by the dashboard
+with the pipeline's own interpreter (it imports ticketgate); prints one line
+"UIJSON:<json>" for the dashboard to read.
 
     python -I ui/backend.py texts  --ticket T --build B --ids a,b,c --user U
     python -I ui/backend.py board  --user U
-    python -I ui/backend.py review --ticket T --part P --decision APPROVED|REJECTED --note N --user U
     python -I ui/backend.py ask    --ticket T --question Q --provider fake --embedder hash --user U --vault V
 
 Only existing functions are called: ragstore.read_chunks (per-user access,
-sealed build), store.review (the logged human review of an AMBER part), and
-answering.run + pack.write (the answer path, with its verification, leak
-guard and readback) for the ask box. Nothing here writes to the database
-except store.review and the LLM call record written by answering.
+sealed build) and answering.run + pack.write (the answer path, with its
+verification, leak guard and readback) for the ask box. Nothing here writes
+to the database except the LLM call record written by answering. Lanes are
+decided by the system only; there is no review path (task 7).
 """
 
 from __future__ import annotations
@@ -73,6 +72,7 @@ def cmd_texts(args) -> dict:
 
 
 def cmd_board(args) -> dict:
+    from ticketgate import lanes as L
     from ticketgate import store
     conn = connect(args, "app")
     try:
@@ -98,15 +98,21 @@ def cmd_board(args) -> dict:
                     "SELECT DISTINCT ON (part_id) part_id, verdict, reason_codes, transient FROM tg.scan_receipts "
                     "WHERE ticket_id = %s AND target_kind = 'part' ORDER BY part_id, started_at DESC",
                     (tid,)).fetchall()}
+                lane_codes = {str(r[0]): list(r[1] or []) for r in conn.execute(
+                    "SELECT DISTINCT ON (part_id) part_id, reason_codes FROM tg.lane_decisions "
+                    "WHERE ticket_id = %s AND target_kind = 'part' ORDER BY part_id, decision_id DESC",
+                    (tid,)).fetchall()}
                 parts = []
                 for p in store.list_parts(conn, args.user, tid):
                     if p["kind"] != "leaf":
                         continue
                     pid = str(p["part_id"])
                     sc = last[pid] if pid in last else (None, [], False)
+                    codes = lane_codes[pid] if pid in lane_codes else []
                     parts.append({"part_id": pid, "filename": p["filename"], "type": p["detected_type"],
                                   "size": p["size"], "lane": p["lane"], "scan": sc[0], "scan_codes": sc[1],
-                                  "scan_transient": sc[2]})
+                                  "scan_transient": sc[2], "lane_codes": codes,
+                                  "release": L.release_mode(p["lane"], codes)})
                 t["parts"] = parts
             tickets.append(t)
         ids = [t["ticket"] for t in tickets]
@@ -120,37 +126,6 @@ def cmd_board(args) -> dict:
                               "part": r[3][:8] if r[3] else "", "decision": r[4], "actor": r[5], "by": r[6],
                               "reason_codes": ", ".join(r[7] or []), "note": r[8] or ""})
         return {"tickets": tickets, "audit": audit}
-    finally:
-        conn.close()
-
-
-def cmd_review(args) -> dict:
-    from ticketgate import store
-    if not UUID_RE.match(args.ticket) or not UUID_RE.match(args.part) \
-            or args.decision not in ("APPROVED", "REJECTED"):
-        return {"refused": "bad arguments"}
-    conn = connect(args, "app")
-    try:
-        lane = conn.execute("SELECT tg.ticket_lane(%s::uuid)", (args.ticket,)).fetchone()[0]
-        if lane != "GREEN":
-            return {"refused": f"ticket lane is {lane}: no review"}
-        door = conn.execute(
-            "SELECT verdict FROM tg.scan_receipts WHERE ticket_id = %s AND target_kind = 'email' "
-            "ORDER BY started_at DESC LIMIT 1", (args.ticket,)).fetchone()
-        if not door or door[0] not in ("CLEAN", "INFECTED"):
-            return {"refused": "the email scan is incomplete or failed: no review"}
-        sc = conn.execute(
-            "SELECT verdict, transient FROM tg.scan_receipts WHERE ticket_id = %s AND part_id = %s "
-            "ORDER BY started_at DESC LIMIT 1", (args.ticket, args.part)).fetchone()
-        if not sc or sc[0] != "CLEAN" or sc[1]:
-            return {"refused": "the part's scan is incomplete or failed: no review"}
-        try:
-            store.review(conn, args.user, args.ticket, args.part, args.decision, args.note or None)
-        except store.ReviewRefused as exc:
-            return {"refused": str(exc)}
-        except Exception:  # noqa: BLE001 - the database refused (guard trigger): report, never retry
-            return {"refused": "the database refused the decision"}
-        return {"ok": True}
     finally:
         conn.close()
 
@@ -284,16 +259,13 @@ def main() -> int:
     if hasattr(sys.stdout, "reconfigure"):
         sys.stdout.reconfigure(encoding="utf-8")
     ap = argparse.ArgumentParser()
-    ap.add_argument("command", choices=["texts", "board", "review", "ask", "stop"])
+    ap.add_argument("command", choices=["texts", "board", "ask", "stop"])
     ap.add_argument("--user", required=True)
     ap.add_argument("--database", default=None)
     ap.add_argument("--vault", default=os.path.join(UI_DIR, "vault"))
     ap.add_argument("--ticket", default="")
     ap.add_argument("--build", default="")
     ap.add_argument("--ids", default="")
-    ap.add_argument("--part", default="")
-    ap.add_argument("--decision", default="")
-    ap.add_argument("--note", default="")
     ap.add_argument("--question", default="")
     ap.add_argument("--provider", default="fake")
     ap.add_argument("--embedder", default="worker", choices=["worker", "hash"])
@@ -303,8 +275,7 @@ def main() -> int:
     ap.add_argument("--reason", default="")
     ap.add_argument("--out-root", default="")
     args = ap.parse_args()
-    fn = {"texts": cmd_texts, "board": cmd_board, "review": cmd_review, "ask": cmd_ask,
-          "stop": cmd_stop}[args.command]
+    fn = {"texts": cmd_texts, "board": cmd_board, "ask": cmd_ask, "stop": cmd_stop}[args.command]
     emit(fn(args))
     return 0
 

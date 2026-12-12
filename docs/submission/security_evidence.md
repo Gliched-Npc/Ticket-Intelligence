@@ -53,15 +53,23 @@ located 1,670 streams; 0 of these tokens lie outside stream data, and no
 parsed object uses those names as keys or name values. So they are bytes
 inside compressed streams, not active PDF features. Each step runs in its own
 process with a deadline (pdfid 300 s, parse 120 s); a timeout makes the PDF
-AMBER.
+RED (since task 7; it was AMBER when this pack's ticket was gated).
 
 ## Lanes
 
-- **GREEN**: scanned clean, screened clean; may be read.
-- **AMBER**: not readable automatically (archives, unsupported types, PDFs
-  with active content, encryption, screen timeouts); needs a person with
-  review rights.
-- **RED**: infected or failed for good; quarantined, never read.
+Since task 7 (`docs/7_progress.md`, migration 011) the reason codes decide
+the lane, and no person can set or relax one: the database refuses every
+human lane decision.
+
+- **GREEN**: scanned clean, screened clean; read.
+- **AMBER** ("not sure"): clean, but with a code from a fixed list (active
+  PDF content, unexplained tokens, parser problems, unreadable objects, type
+  label not matching the bytes, decode defect). Read, and every chunk and
+  every answer that cites it carries the codes as flags. The database
+  refuses an AMBER chunk without its flags.
+- **RED** ("don't touch"): infected, executable, archive, unsupported type,
+  encrypted, pdfid or parse failure or timeout, any unknown code; never
+  read. RED is final.
 - **PENDING → NEEDS_ATTENTION**: a failure that may be temporary is retried
   (3 attempts or 1,800 s, whichever comes first), then the item is never read.
 
@@ -90,10 +98,12 @@ admitted is RED and never read; a pending deadline stops retries; a
 transient failure never passes a lane; duplicates are re-scanned when the
 signature database changes.
 
-`tests/test_pdf_screen.py`: an open action, truncation, hex-obfuscated keys,
-keys hidden in compressed object streams, orphan objects, annotation actions,
-encryption, parser and pdfid timeouts, not-a-PDF and a crashed worker all
-give AMBER.
+`tests/test_pdf_screen.py`: an open action that runs anything, truncation,
+hex-obfuscated keys, keys hidden in compressed object streams, orphan
+objects and annotation actions give AMBER. Encryption, parser and pdfid
+timeouts, not-a-PDF and a crashed worker give a failure code, which is RED
+(task 7). A catalog `/OpenAction` that only names a page to open at is
+GREEN, with the reason recorded (task 7, step 1).
 
 `tests/test_receipts.py` (not run for this pack): RED and NEEDS_ATTENTION
 tickets get a run folder with the gate record and `stopped.json`, with the

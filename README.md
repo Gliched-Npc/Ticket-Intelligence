@@ -231,9 +231,12 @@ SHA-256; an applied file that changes is an error). They create:
   `run_records`. All except `ticket_access` are append-only (see below).
 - the gate: `tg.fetch_released_source(user, ticket, part)` is the only way
   to read part bytes. It checks the user's access, that the ticket lane is
-  GREEN and that the part lane is GREEN or an approved AMBER.
-  `lane_decision_guard` makes RED and REJECTED final, lets humans decide only
-  AMBER parts (with `can_review`), refuses GREEN or AMBER for a part
+  GREEN and that the part lane is GREEN, or AMBER with only "not sure" codes
+  (`tg.part_release`, migration 011). Every chunk of an AMBER part must carry
+  its `amber:<CODE>` flags (`chunk_guard`).
+  `lane_decision_guard` makes RED and REJECTED final, refuses every human
+  lane decision (lanes are set by the system only), refuses AMBER with no
+  codes or with a "don't touch" code, refuses GREEN or AMBER for a part
   without a CLEAN scan receipt, and lets only RED follow NEEDS_ATTENTION.
   `scan_receipt_guard` lets a duplicate inherit a verdict only from a scan in
   the same scanner session with the same signature database version.
@@ -301,8 +304,15 @@ unless `--json` or `--persist`):
 5. **CLEAN parts only**: PDF screen, then quoted earlier messages in the
    text. A file named in a quoted message with no bytes in the email is
    recorded as "not present".
-6. **lanes**: GREEN, AMBER (needs a logged human approve or reject), RED
-   (final) or NEEDS_ATTENTION (never readable; only RED may follow).
+6. **lanes**: GREEN, AMBER ("not sure": read, and every answer that cites it
+   is flagged with its codes), RED ("don't touch": final, never read) or
+   NEEDS_ATTENTION (never readable; only RED may follow). The codes decide
+   the lane (`ticketgate/lanes.py`). AMBER needs every code to be one of
+   `PDF_ACTIVE_CONTENT`, `PDF_TOKENS_OUTSIDE_STREAMS`,
+   `PDF_TOKEN_COUNT_MISMATCH`, `PDF_PARSER_PROBLEMS`,
+   `PDF_UNREADABLE_OBJECTS`, `TYPE_MISMATCH` or `DECODE_DEFECT`. Any other
+   code, including an unknown one, makes the part RED. There is no human
+   approve or reject.
 
 If the door scan says INFECTED and no part's own scan explains it, the
 ticket is RED and no content stage runs. The MIME structure has been split
@@ -343,15 +353,26 @@ pypdf parses every object (xref entries, object streams, orphans).
 
 - **AMBER** if pypdf finds any of the names as a real key or name value in
   a parsed object (catalog, pages, annotations, form fields, anything else).
+- **Except** an `/OpenAction` that only opens a page, which Word and
+  LibreOffice write into almost every exported PDF
+  (`/OpenAction [page /XYZ null null 0]`). It counts as harmless only as a
+  top-level catalog key whose value is an explicit destination (a `/Page`
+  reference, a known destination type, the exact count of numbers or nulls),
+  with its raw token the only, non-hex-escaped `/OpenAction` token in that
+  object. It is listed in the green evidence. Any action dictionary (even
+  `/GoTo`), a named destination or anything else stays AMBER.
 - **GREEN** if pdfid's tokens are all explained: the locator, which
   reproduces pdfid's tokenizer, finds the same count for each name, every
   token lies inside stream data, and no parsed object has the names. The
   receipt lists each token with the stream object holding it.
-- **AMBER** on any doubt: pdfid or parser error, a timeout
+- **not GREEN** on any doubt: pdfid or parser error, a timeout
   (`PDFID_DEADLINE_SECONDS`, `PDF_PARSE_DEADLINE_SECONDS`), a crashed
   worker, an encrypted file, an unreadable object, any problem pypdf
   reports while parsing (even one it worked around), counts that don't
-  match, or a token outside stream data.
+  match, or a token outside stream data. Active names, unexplained tokens,
+  count mismatches, parser problems and unreadable objects make the part
+  AMBER (read, flagged). An encrypted file, or a pdfid or parse failure
+  (including timeouts and a crashed worker), makes it RED.
 
 pdfid alone over-reports (it counts bytes inside compressed streams and
 images) and under-reports (it cannot see inside compressed object streams).
@@ -468,7 +489,7 @@ from the original; see `extraction/README.md`. The pipeline runs it from
 
 `scripts/mutation_check.py` breaks one gate rule at a time (RED released,
 a read before CLEAN, PENDING passable, a stale duplicate verdict, an AMBER
-approval not logged, a dict get) in a temporary copy of the code and shows
+part read without its flags, a human setting a lane, a dict get) in a temporary copy of the code and shows
 that a test fails for each. `--suite 5c` does the same for the answer
 verification rules (`tests/test_answering.py`); `--suite 5d` adds status
 integrity, calculation roles and unit conversion, the sign check, masking,
@@ -528,8 +549,8 @@ built in memory only.
 - `tests/test_no_dict_get.py`: fails if a dict get call appears anywhere in
   the source, scripts, migrations or tests.
 - `tests/test_store.py`: limited roles, append-only tables, per-user
-  access, RED never released or changed (even by the superuser), the AMBER
-  review flow, the gate function returning byte-identical parts.
+  access, RED never released or changed (even by the superuser), AMBER
+  released only with flags, human lane decisions refused, the gate function returning byte-identical parts.
 - `tests/test_pdf_screen.py`: tiny PDFs built byte by byte in
   `tests/pdfbuild.py`, timeouts, a crashed worker, and the locator matching
   pdfid's counts.

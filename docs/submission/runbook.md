@@ -44,8 +44,8 @@ or paste it anywhere.
 | `POSTGRES_PORT` | Host port for Postgres (localhost only) | `5433` |
 | `CLAMD_PORT` | Host port for clamd (localhost only) | `3310` |
 | `SCAN_DEADLINE_SECONDS` | Deadline for each scan (whole email and each part), at most 1800 | `600` |
-| `PDFID_DEADLINE_SECONDS` | Deadline for the pdfid step of the PDF screen; a timeout gives AMBER | `300` |
-| `PDF_PARSE_DEADLINE_SECONDS` | Deadline for the structure-parse step; a timeout gives AMBER | `120` |
+| `PDFID_DEADLINE_SECONDS` | Deadline for the pdfid step of the PDF screen; a timeout gives RED (never read) | `300` |
+| `PDF_PARSE_DEADLINE_SECONDS` | Deadline for the structure-parse step; a timeout gives RED (never read) | `120` |
 | `CLAMD_HOST` | clamd address: loopback, the compose service `clamav`, or listed in `CLAMD_ALLOWED_HOSTS` | `127.0.0.1` |
 | `CLAMD_ALLOWED_HOSTS` | Extra allowed clamd hosts, comma separated | empty |
 | `TG_APP_PASSWORD` | Password of the limited application role created by `scripts/db_migrate.py` | empty: generate one |

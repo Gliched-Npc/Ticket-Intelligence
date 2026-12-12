@@ -35,24 +35,27 @@ from ticketgate.config import load_dotenv  # noqa: E402
 COPY = ["ticketgate", "db", "tests", "scripts", "config", "pytest.ini", "requirements-embed.txt",
         "requirements-llm.txt"]
 TESTS = ["tests/test_pipeline.py", "tests/test_store.py", "tests/test_append_only.py",
-         "tests/test_no_dict_get.py"]
+         "tests/test_no_dict_get.py", "tests/test_lanes.py", "tests/test_amber_index.py"]
 SQL_GATE = "db/migrations/002_schema.sql"
 SQL_004 = "db/migrations/004_attention_duplicates_freeze.sql"
+# Task 7: 011 replaces fetch_released_source, chunk_guard and lane_decision_guard,
+# so the gate mutations on those functions target 011 (the 002/004 bodies are dead).
+SQL_011 = "db/migrations/011_amber_flagged.sql"
 
 # (id, rule broken, file, old text, new text)
 MUTATIONS = [
     # --- RED released ----------------------------------------------------------
     ("R1", "RED released", "ticketgate/lanes.py",
      "RELEASABLE = frozenset({GREEN, APPROVED})", "RELEASABLE = frozenset({GREEN, APPROVED, RED})"),
-    ("R2", "RED released", SQL_GATE,
-     "IF plane IS NULL OR plane NOT IN ('GREEN', 'APPROVED') THEN",
-     "IF plane IS NULL OR plane NOT IN ('GREEN', 'APPROVED', 'RED') THEN"),
-    ("R3", "RED released", SQL_004,
+    ("R2", "RED released", SQL_011,
+     "    IF p_decision IN ('GREEN', 'APPROVED') THEN",
+     "    IF p_decision IN ('GREEN', 'APPROVED', 'RED') THEN"),
+    ("R3", "RED released", SQL_011,
      "    IF cur IN ('RED', 'REJECTED') THEN", "    IF cur IN ('REJECTED') THEN"),
     ("R4", "RED released", "ticketgate/lanes.py",
      "    if receipt[\"verdict\"] == VERDICT_INFECTED:\n        return RED,",
      "    if receipt[\"verdict\"] == VERDICT_INFECTED:\n        return GREEN,"),
-    # --- a part read before it is CLEAN or approved AMBER ---------------------------
+    # --- a part read before it is CLEAN, or a part that is not released ---------------------------
     ("C1", "read before CLEAN", "ticketgate/vault.py",
      "        if self._verdict[part_id] != VERDICT_CLEAN:\n            self._log(part_id, purpose, False",
      "        if False:\n            self._log(part_id, purpose, False"),
@@ -66,11 +69,10 @@ MUTATIONS = [
     ("C4", "read before CLEAN", "ticketgate/pipeline.py",
      "    if res.ticket_lane != L.GREEN:\n        # Container not admitted",
      "    if False:\n        # Container not admitted"),
-    ("C5", "read before CLEAN", SQL_GATE,
+    ("C5", "read before CLEAN", SQL_011,
      "    IF tlane IS DISTINCT FROM 'GREEN' THEN", "    IF false THEN"),
-    ("C6", "read before CLEAN", SQL_GATE,
-     "IF plane IS NULL OR plane NOT IN ('GREEN', 'APPROVED') THEN",
-     "IF plane NOT IN ('GREEN', 'APPROVED') THEN"),
+    ("C6", "read before CLEAN", SQL_011,
+     "    IF tg.part_release(p_ticket, p_part) IS NULL THEN", "    IF false THEN"),
     # --- PENDING treated as passable --------------------------------------------------
     ("P1", "PENDING passable", "ticketgate/lanes.py",
      "            return NEEDS_ATTENTION, list(receipt[\"reason_codes\"])",
@@ -81,9 +83,9 @@ MUTATIONS = [
     ("P3", "PENDING passable", "ticketgate/pipeline.py",
      "    if door[\"verdict\"] not in (VERDICT_CLEAN, VERDICT_INFECTED):",
      "    if door[\"verdict\"] not in (VERDICT_CLEAN, VERDICT_INFECTED) and not door[\"transient\"]:"),
-    ("P4", "PENDING passable", SQL_GATE,
-     "IF plane IS NULL OR plane NOT IN ('GREEN', 'APPROVED') THEN",
-     "IF plane IS NULL OR plane NOT IN ('GREEN', 'APPROVED', 'NEEDS_ATTENTION') THEN"),
+    ("P4", "PENDING passable", SQL_011,
+     "    IF p_decision IN ('GREEN', 'APPROVED') THEN",
+     "    IF p_decision IN ('GREEN', 'APPROVED', 'NEEDS_ATTENTION') THEN"),
     ("P5", "PENDING has no limit", "ticketgate/pipeline.py",
      "if attempt >= self.retry.max_attempts or", "if attempt >= self.retry.max_attempts * 10 or"),
     # --- a duplicate's stale verdict reused -------------------------------------------
@@ -97,19 +99,22 @@ MUTATIONS = [
      "        IF o.session_id <> NEW.session_id OR o.signature_db_version IS NULL\n"
      "                OR o.signature_db_version IS DISTINCT FROM NEW.signature_db_version THEN",
      "        IF false THEN"),
-    # --- the AMBER approval not logged -----------------------------------------------
-    ("A1", "AMBER approval not logged", "ticketgate/store.py",
-     "            raise ReviewRefused(f\"only AMBER can be reviewed; lane is {cur}\")\n",
-     "            raise ReviewRefused(f\"only AMBER can be reviewed; lane is {cur}\")\n        return\n"),
-    ("A2", "AMBER approval not logged", SQL_GATE,
-     "IF plane IS NULL OR plane NOT IN ('GREEN', 'APPROVED') THEN",
-     "IF plane IS NULL OR plane NOT IN ('GREEN', 'APPROVED', 'AMBER') THEN"),
-    ("A3", "AMBER approval not logged", SQL_GATE,
-     "    CHECK ((decision IN ('APPROVED', 'REJECTED')) = (actor_kind = 'human'))\n",
-     "    CHECK (true)\n"),
-    ("A4", "AMBER approval not logged", SQL_004,
-     "WHERE ticket_id = NEW.ticket_id AND user_id = NEW.decided_by AND can_review) THEN",
-     "WHERE ticket_id = NEW.ticket_id AND user_id = NEW.decided_by) THEN"),
+    # --- task 7: AMBER is read only with its flags; RED and humans never set lanes ---------
+    ("A1", "AMBER read without its flags", SQL_011,
+     "        IF NOT (need <@ NEW.quality_flags) THEN", "        IF false THEN"),
+    ("A2", "AMBER with a don't-touch code released", SQL_011,
+     "    IF p_decision = 'AMBER' AND coalesce(cardinality(p_codes), 0) > 0\n"
+     "            AND p_codes <@ tg.amber_readable_codes() THEN",
+     "    IF p_decision = 'AMBER' THEN"),
+    ("A3", "a human sets a lane", SQL_011,
+     "    IF NEW.actor_kind = 'human' THEN", "    IF false THEN"),
+    ("A4", "AMBER with a don't-touch code stored", SQL_011,
+     "            cardinality(NEW.reason_codes) > 0 AND NEW.reason_codes <@ tg.amber_readable_codes()) THEN",
+     "            true) THEN"),
+    ("A5", "unknown code is AMBER, not RED", "ticketgate/lanes.py",
+     "    if all(c in AMBER_CODES for c in codes):", "    if True:"),
+    ("A6", "index drops the AMBER flags", "scripts/build_index.py",
+     "            if c.part_id in flagged:", "            if False:"),
     # --- rule 6: dict get --------------------------------------------------------------
     ("G1", "dict get used", "ticketgate/lanes.py",
      "RELEASABLE = frozenset({GREEN, APPROVED})",

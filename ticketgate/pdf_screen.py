@@ -16,10 +16,22 @@ objects come from:
 It also finds every raw token pdfid would count and records which stream
 data range each one lies in, to show why pdfid counted it.
 
+One exception is not a hit: an /OpenAction that only opens a page. Word,
+LibreOffice and most other tools write "/OpenAction [page /XYZ null null 0]"
+into the catalog of every PDF they export. It is harmless when it is a
+top-level catalog key whose value is an explicit destination array (first
+element a reference to a /Page, second a known destination type, then the
+exact number of numbers or nulls) and, for an object stored as plain bytes,
+its raw token is the only /OpenAction token in that object and is not
+hex-escaped. It is recorded under "benign" and in the green evidence; its
+raw token counts as explained. Any action dictionary (even /GoTo), a name
+or string value, or anything else stays a hit.
+
 Lane rules:
   GREEN : pdfid and the structural check both ran cleanly, no parsed hits,
           and every raw token pdfid counted is accounted for: its count
-          agrees with pdfid's, and it lies inside stream data.
+          agrees with pdfid's, and it lies inside stream data or is the key
+          of a harmless /OpenAction.
   AMBER : anything else. That includes a parsed hit, a pdfid or parser
           error, a timeout, an encrypted file, an unreadable object, any
           problem pypdf reports while parsing (even one it worked around), or
@@ -233,7 +245,7 @@ def structural_check(pdf_bytes: bytes) -> dict:
         "encrypted": None, "parser_messages": [], "parser_message_count": 0,
         "objects": {"xref_entries": 0, "object_stream_entries": 0, "orphans": 0,
                     "parsed": 0, "unreadable": []},
-        "hits": [], "tokens": [], "token_counts": {}, "tokens_outside_streams": 0,
+        "hits": [], "benign": [], "tokens": [], "token_counts": {}, "tokens_outside_streams": 0,
         "token_count_total": 0, "tokens_truncated": False,
         "streams_located": 0, "streams_not_located": [], "duration_seconds": None,
     }
@@ -387,6 +399,7 @@ def structural_check(pdf_bytes: bytes) -> dict:
 
                 # Walk every parsed object (and the trailer) for real keys / name values
                 wanted = set(PARSED_NAMES)
+                benign_candidates: list[dict] = []
                 targets = [("trailer", "trailer", reader.trailer)] + parsed
                 for objid, source, obj in targets:
                     res["objects"]["parsed"] += 1
@@ -403,7 +416,14 @@ def structural_check(pdf_bytes: bytes) -> dict:
                                 v = node.raw_get(k)
                                 here = f"{kpath}{ks}"
                                 if ks in wanted:
-                                    res["hits"].append(_hit(ks, "key", objid, source, here, lpath, obj))
+                                    h = _hit(ks, "key", objid, source, here, lpath, obj)
+                                    dest = (_benign_open_action(reader, obj, v)
+                                            if ks == "/OpenAction" and kpath == "" else None)
+                                    if dest is None:
+                                        res["hits"].append(h)
+                                    else:
+                                        h["value"] = dest
+                                        benign_candidates.append(h)
                                 if isinstance(v, NameObject) and str(v) in wanted:
                                     res["hits"].append(_hit(str(v), "name value", objid, source, here, lpath, obj))
                                 if isinstance(v, (DictionaryObject, ArrayObject)):
@@ -420,13 +440,38 @@ def structural_check(pdf_bytes: bytes) -> dict:
                 tokens = locate_name_tokens(pdf_bytes, SCREEN_KEYWORDS)
                 for kw in SCREEN_KEYWORDS:
                     res["token_counts"][kw] = sum(1 for t in tokens if t["name"] == kw)
+
+                # A harmless /OpenAction stays out of the hits only if its raw
+                # token (when the object is stored as plain bytes) is exactly
+                # one plain, non-hex-escaped token inside that object's bytes.
+                # That token is then explained by the harmless key.
+                explained: dict[int, str] = {}
+                for h in benign_candidates:
+                    span = _object_span(pdf_bytes, h["source"])
+                    if span is None:          # inside a compressed object stream
+                        res["benign"].append(h)
+                        continue
+                    toks = [t for t in tokens if t["name"] == "/OpenAction"
+                            and span[0] <= t["offset"] < span[1]]
+                    if len(toks) == 1 and not toks[0]["hex"]:
+                        explained[toks[0]["offset"]] = h["object"]
+                        res["benign"].append(h)
+                    else:
+                        h["why_not_benign"] = (f"{len(toks)} raw /OpenAction token(s) in the object, "
+                                               f"hex-escaped: {any(t['hex'] for t in toks)}")
+                        res["hits"].append(h)
+
                 for t in tokens:
                     r = in_stream(t["offset"])
                     t["inside_stream_of"] = r[2] if r else None
                     t["stream_filter"] = r[3] if r else None
                     t["stream_range"] = [r[0], r[1]] if r else None
+                    t["explained_by"] = None
                     if r is None:
-                        res["tokens_outside_streams"] += 1
+                        if t["offset"] in explained:
+                            t["explained_by"] = f"harmless /OpenAction in object {explained[t['offset']]}"
+                        else:
+                            res["tokens_outside_streams"] += 1
                 res["token_count_total"] = len(tokens)
                 res["tokens"] = tokens[:MAX_REPORTED_TOKENS]
                 res["tokens_truncated"] = len(tokens) > MAX_REPORTED_TOKENS
@@ -449,6 +494,67 @@ def _hit(name: str, role: str, objid: str, source: str, key_path: str,
     return {"name": name, "role": role, "object": objid, "source": source,
             "key_path": key_path, "logical_path": logical_path,
             "context": _context_of(obj, logical_path)}
+
+
+# Explicit destination types and how many numbers (or nulls) follow each one
+# (PDF 32000-1:2008, 12.3.2.2, table 151).
+_DEST_ARGS = {"/XYZ": 3, "/Fit": 0, "/FitB": 0, "/FitH": 1, "/FitV": 1,
+              "/FitBH": 1, "/FitBV": 1, "/FitR": 4}
+
+
+def _benign_open_action(reader, owner, value) -> str | None:
+    """Return a short text of the destination if this /OpenAction only opens a page.
+
+    Harmless means all of: the key is a top-level key of the document
+    catalog; its value (directly or through one reference) is an explicit
+    destination array [page /Type n...] whose first element refers to a
+    /Page, whose second is a known destination type, and whose remaining
+    elements are exactly the right number of numbers or nulls. Anything
+    else (an action dictionary of any kind, even /GoTo; a name or string;
+    a wrong length; a non-page target) is not harmless and stays a hit.
+    """
+    from pypdf.generic import (ArrayObject, DictionaryObject, FloatObject, IndirectObject,
+                               NameObject, NullObject, NumberObject)
+    try:
+        if not isinstance(owner, DictionaryObject) or "/Type" not in owner:
+            return None
+        if owner.raw_get("/Type") != "/Catalog":
+            return None
+        arr = reader.get_object(value) if isinstance(value, IndirectObject) else value
+        if not isinstance(arr, ArrayObject) or len(arr) < 2:
+            return None
+        page_ref, kind = arr[0], arr[1]
+        if not isinstance(page_ref, IndirectObject):
+            return None
+        page = reader.get_object(page_ref)
+        if not isinstance(page, DictionaryObject) or "/Type" not in page \
+                or page.raw_get("/Type") != "/Page":
+            return None
+        if not isinstance(kind, NameObject) or str(kind) not in _DEST_ARGS:
+            return None
+        rest = list(arr[2:])
+        if len(rest) != _DEST_ARGS[str(kind)]:
+            return None
+        if not all(isinstance(x, (NumberObject, FloatObject, NullObject)) for x in rest):
+            return None
+        parts = [f"{page_ref.idnum} {page_ref.generation} R", str(kind)]
+        parts += ["null" if isinstance(x, NullObject) else str(x) for x in rest]
+        return "[" + " ".join(parts) + "]"
+    except Exception:  # anything odd while resolving: not proven harmless
+        return None
+
+
+def _object_span(pdf_bytes: bytes, source: str) -> tuple[int, int] | None:
+    """Byte range of an object stored as plain bytes ('xref@N' or 'orphan@N').
+
+    None for an object inside a compressed object stream (no raw bytes).
+    """
+    for prefix in ("xref@", "orphan@"):
+        if source.startswith(prefix):
+            start = int(source[len(prefix):])
+            end = pdf_bytes.find(b"endobj", start)
+            return start, (end if end >= 0 else len(pdf_bytes))
+    return None
 
 
 # ---------------------------------------------------------------------------
@@ -562,7 +668,7 @@ def decide_lane(pdfid_res: dict, struct_res: dict) -> tuple[str, list[str]]:
 def _failed_step(tool: str, status: str, payload) -> dict:
     return {"tool": tool, "ok": False, "error": f"{status}: {payload}",
             "encrypted": None, "parser_messages": [], "parser_message_count": 0,
-            "objects": {"unreadable": []}, "hits": [], "tokens": [], "token_counts": {},
+            "objects": {"unreadable": []}, "hits": [], "benign": [], "tokens": [], "token_counts": {},
             "tokens_outside_streams": 0, "token_count_total": 0, "tokens_truncated": False,
             "counts": {}}
 
@@ -579,13 +685,19 @@ def screen_pdf(pdf_bytes: bytes, name: str = "attachment.pdf",
 
     lane, codes, reasons = decide_lane_coded(pdfid_res, struct_res)
     evidence = None
-    if lane == LANE_GREEN and any(pdfid_res["counts"][kw]["count"] for kw in SCREEN_KEYWORDS):
+    benign = struct_res["benign"] if "benign" in struct_res else []
+    if lane == LANE_GREEN and (benign or any(pdfid_res["counts"][kw]["count"]
+                                             for kw in SCREEN_KEYWORDS)):
         evidence = {
-            "summary": "every raw token pdfid counted lies inside stream data; no parsed "
-                       "object has these names as keys or name values",
+            "summary": "every raw token pdfid counted lies inside stream data or is the key "
+                       "of a harmless /OpenAction (open at a page); no parsed object has "
+                       "these names as keys or name values otherwise",
             "objects_parsed": struct_res["objects"]["parsed"],
+            "harmless_open_actions": [{k: h[k] for k in ("object", "source", "logical_path",
+                                                         "value")} for h in benign],
             "tokens": [{k: t[k] for k in ("name", "offset", "hex", "inside_stream_of",
-                                          "stream_filter")} for t in struct_res["tokens"]],
+                                          "stream_filter", "explained_by")}
+                       for t in struct_res["tokens"]],
         }
     return {
         "lane": lane,

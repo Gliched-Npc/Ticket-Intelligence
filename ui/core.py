@@ -1067,7 +1067,7 @@ def pending_gate_for(sha: str, since: float) -> str | None:
     return best
 
 
-# --- backend calls (database reads and the logged review path) ------------------------------
+# --- backend calls (database reads only; lanes are set by the system) ------------------------------
 
 def backend(args: list[str], timeout: float = 120.0) -> dict:
     """Run ui/backend.py with the pipeline's interpreter; retried once. Returns

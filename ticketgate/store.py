@@ -1,4 +1,4 @@
-"""Persistence, review and the release gate.
+"""Persistence and the release gate.
 
 Every query that returns ticket data takes a user id and checks
 tg.ticket_access for that user and ticket. Later stages read part bytes
@@ -6,8 +6,10 @@ only through fetch_released_part(), which goes through the database
 function tg.fetch_released_source() (lane and access checked there) and
 then verifies the recovered bytes against the stored hash.
 
-There is no function here, and no database path, that changes a RED or
-REJECTED lane. review() answers AMBER only.
+Lanes are decided by the system only (migration 011 refuses every human
+lane decision). There is no function here, and no database path, that
+changes a RED lane. A part is released when it is GREEN, or AMBER with
+"not sure" codes only (read with flags); see ticketgate.lanes.
 """
 
 from __future__ import annotations
@@ -27,10 +29,6 @@ SYSTEM_ACTOR = "system:ticketgate"
 
 class NotReleased(Exception):
     """The gate refused to release a part."""
-
-
-class ReviewRefused(Exception):
-    """A review was not allowed."""
 
 
 def _require_own_transaction(conn: psycopg.Connection) -> None:
@@ -203,27 +201,6 @@ def list_parts(conn: psycopg.Connection, user_id: str, ticket_id: str) -> list[d
             "message_ref", "header_message_id", "header_from", "header_date",
             "thread_position", "lane"]
     return [dict(zip(cols, r)) for r in rows]
-
-
-def review(conn: psycopg.Connection, user_id: str, ticket_id: str, part_id: str,
-           decision: str, note: str | None = None) -> None:
-    """Log a human APPROVED or REJECTED for an AMBER part. Nothing else."""
-    if decision not in (L.APPROVED, L.REJECTED):
-        raise ReviewRefused(f"a review can only be {L.APPROVED} or {L.REJECTED}")
-    _require_own_transaction(conn)
-    with conn.transaction():
-        row = conn.execute("SELECT can_review FROM tg.ticket_access "
-                           "WHERE ticket_id = %s AND user_id = %s",
-                           (_u(ticket_id), user_id)).fetchone()
-        if row is None or not row[0]:
-            raise ReviewRefused(f"user {user_id!r} may not review this ticket")
-        cur = conn.execute("SELECT tg.part_lane(%s, %s)", (_u(ticket_id), _u(part_id))).fetchone()[0]
-        if cur != L.AMBER:
-            raise ReviewRefused(f"only AMBER can be reviewed; lane is {cur}")
-        conn.execute(
-            "INSERT INTO tg.lane_decisions (ticket_id, target_kind, part_id, decision, actor_kind, "
-            "decided_by, note) VALUES (%s, 'part', %s, %s, 'human', %s, %s)",
-            (_u(ticket_id), _u(part_id), decision, user_id, note))
 
 
 def fetch_released_part(conn: psycopg.Connection, user_id: str, ticket_id: str,
