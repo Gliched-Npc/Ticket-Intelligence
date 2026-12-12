@@ -370,3 +370,400 @@ before the pack's `notes` field was added (verification code identical).
 
 `.eml` sha256 `a65dec29…a805`, FROZEN.json `46e3cbf3…ba5a` (259 files):
 unchanged. LF only. Nothing committed by this session. Phase B not started.
+
+## Phase B (started after the user's "Committed", HEAD 2ce007e)
+
+### B4: a page claim is checked against page metadata (done)
+
+Reproduced first: `tests/test_answering.py::test_b4_*` (a question "Which
+page states the opinion?", a chunk on physical page 9 / printed 7) failed
+before the change: the unit test with "value '7' is not in the quote", the
+synthetic-ticket run with "model output did not match the schema" (no
+"page" type).
+
+Change (generic): `value_type` gains `"page"` (`answer.VALUE_TYPES`, rule 11
+says the value is the item's page_physical or page_printed from DATA, with
+"printed"/"physical" to say which). `verify._check_page`: the value must parse
+as a page (`7`, `page 7`, `printed page vii`, `physical page 9`, `p. 9`);
+"printed" matches only the printed label, "physical"/"pdf" only the physical
+page, a bare page either; an email message has no page (fails); the quote
+must still be in the cited item (it is the evidence that sits there) but the
+page need not be in it; the matched page is recorded in the claim
+(`page: {page_physical, page_printed, matched}`, written to answers.json).
+A number in the chunk's text equal to the page proves nothing (tested).
+
+Tests: both pass (unit: match printed, match physical, wrong page fails,
+"printed 9" vs physical 9 fails, page number found only in text fails, email
+fails, empty value fails; end-to-end on the synthetic ticket via the Fake:
+page of the cited chunk passes, page + 1 abstains). Mutations B4a–B4c added
+(run with the full mutation check at the end).
+
+### B2: search-normalised copy for the full-text and exact legs (done)
+
+- `docmodel.search_norm` is now the one definition of the confusable fixes
+  (NFKC, plain quotes/dashes, whitespace, l/I = 1 and o/O = 0 next to a
+  digit, q = g inside a word); `verify.norm_quote` calls it (no behaviour
+  change; mutation E1d retargeted to docmodel).
+- `Chunk.text_search` = `search_norm(text)`; stored in a new column.
+  `db/migrations/008_search_text.sql`: `tg.chunks.text_search` (nullable) and
+  `tsv_search` (generated from `coalesce(text_search, text_norm)`, GIN
+  index); `CHECK (text_search IS NOT NULL) NOT VALID` (every new row must
+  carry it; existing rows are not touched); `tg.search_text` uses
+  `tsv_search`, `tg.search_exact` and `tg.read_chunks` the search copy.
+  Rows of builds made before 008 have `text_search` NULL, so their
+  `tsv_search` equals their old `tsv`: old builds search exactly as before.
+  `text`, `text_norm`, `tsv` and the embeddings are unchanged. Note: adding a
+  stored generated column makes Postgres rewrite the table file; no row
+  value changes and no UPDATE runs (append-only triggers not involved).
+- `retrieve.py`: the exact leg's IDF and matching read `text_search`; the
+  query is normalised the same way for the text and exact legs only (the
+  dense leg uses the query as written). Hits show the stored text.
+- Migration applied to the main database `tickets` (008).
+- Test (`tests/test_rag_db.py::test_b2_*`, new synthetic canal ticket, hash
+  embedder): the chunk stored as "3l March 2025" (text and text_norm keep
+  "3l"); the old `tsv` matches "31 March 2025" in 0 chunks, `tsv_search` in 1;
+  query "31 March 2025" ranks it first (text rank 1); the quoted query
+  ranks it first on the exact leg; a query written "3l March 2025" is
+  normalised to "31". Passes.
+
+### B3: chunk hygiene (done)
+
+- Layout regions labelled header / footer / number
+  (`docmodel.FURNITURE_LABELS`) are skipped as chunk text and before heading
+  detection; each is listed in the page's chunks' `meta.page_furniture`
+  and in the skipped-blocks report ("page furniture (layout label ...)").
+  `adapters._promote_page_titles` (which turned a non-repeating "header"
+  region into a heading) is removed: it is what made a page header a
+  section heading in A0. Conservation: furniture words are counted
+  (`n_furniture_words`), not required in chunks; a page with furniture only
+  gets the reason "page furniture only".
+- A paragraph whose last line ends with ":" or is a list item keeps the
+  following list items (blocks starting with a bullet, dash, "(a)", "1." ...)
+  on the same page in one chunk (`meta.list_blocks`, flag `list_joined`;
+  local key `<first block>:list`). Not across a page break (stated limit).
+- `FROZEN_VERSION` frozen-run/2.
+- Tests `tests/test_chunk_hygiene.py` (2, hand-made documents): furniture
+  not in any chunk text or heading chain, kept as metadata, conservation
+  passes with 16 furniture words and a furniture-only page reason; intro +
+  two bullets in one chunk, a following plain paragraph apart, a second
+  list with "(a)", "-", "1." markers joined, a bullet on the next page
+  apart. Pass. The canal fixture's text-layer list (intro + 22 bullet
+  blocks) also becomes one chunk.
+
+### B1: figure text, geometry-grouped (done, synthetic only)
+
+- `ticketgate/figure_geometry.py` (no model calls): values mode (columns
+  from value lines by x-overlap; a line spanning several columns is a
+  title/note; a value is numeric, OCR score >= 0.85 and >= 1.25x the median
+  label-line height; following smaller lines in its column are its label
+  until the next value or a gap > 2 label heights); timeline mode (>= 3
+  month/quarter lines on one vertical axis are the spine; lines on each
+  side grouped into boxes; each box paired with the spine label nearest by
+  y).
+- The frozen adapter now keeps a chart region's OCR lines with boxes and
+  scores (`chart.ocr_lines`); `chunking.figure_text_chunk` adds one chunk of
+  the new kind `figure_text` ("Figure text, geometry-grouped, page ...,
+  region ... (approximate)"), meta `source_chunk_id`, groups, unpaired. The
+  chart chunk is unchanged (same id and text; `ocr_lines` kept out of its
+  meta). Migration `009_figure_text.sql` widens the kind list. Verification
+  flags a cited figure_text chunk as approximate.
+- Pairing accuracy on synthetic figures (`tests/test_figure_geometry.py`,
+  seeds 0-19, shuffled OCR order, jittered positions, labels with small
+  numbers in them, title and footnote): infographic **120/120** pairs,
+  timeline **158/158** boxes. These are generated layouts; nothing was taken
+  from the real PDF. Not measured: real OCR of a rendered figure.
+
+#### B1 measured on real OCR (an extra run, labelled as such)
+
+The synthetic figures (infographic seeds 0-1, timeline seeds 0-1) were
+rendered to a 4-page raster PDF (`figs.pdf`, scratch folder) and run once
+through the extraction copy (see C1 for how it was launched): 57 s, 0
+errors. The layout model called all four figures `image` regions, so each
+page got a chart chunk plus a `figure_text` chunk. Pairing on the real OCR
+lines: infographic 5/6 and 5/6, timeline 6/6 and 9/10 with exact text
+(25/28); in all three misses the right lines were paired but OCR merged
+words ("harbourroute", "ferryfreight") or misread them ("ticktin2-3").
+Every value and month was found and paired with its own label lines.
+
+### C1: robustness (done)
+
+1. **Long synthetic text-layer PDF end to end** (new fixture
+   `canal_ticket_eml` / `canal_report_pdf`: 7 pages, four paragraphs of
+   ~730 words (~1,130 bge-m3 tokens each), an intro + 22-item bullet list,
+   an 8-row table with a unit, a dash and a total row, a running header;
+   written to `work/fixtures_5e/canal_ticket.eml`, sha256 `4d6c0c1f…b647`).
+   `scripts/answer_ticket.py --provider fake --questions auto` (worker
+   embedder bge-m3): exit 0. First run (build `dc7455d6`): the build report
+   showed `paragraphs_split` 4 and conservation 0 problems, **but** the
+   joined list (669 tokens) was flagged `over_token_limit_single_sentence`
+   and never split: the sentence splitter did not break before a bullet.
+   Fixed generically (`chunking._SENT_RE` also breaks before a bullet glyph;
+   a split list repeats its intro line, "List: …", on every later piece;
+   test `test_chunk_hygiene.py::test_a_long_list_is_split_at_its_items_…`).
+   Second run (ticket `336085f9…`, build `2b3b875c`, pack
+   `out/336085f9-…/20261212T095419Z-79e2f3`): `paragraphs_split` **5**
+   (pages 1, 2, 5, 6 prose: 4, 6, 4, 4 pieces, each <= 449 tokens; page 3
+   list: 3 pieces), 0 chunks over the limit unsplit, conservation chunks:
+   0 problems, 0 uncovered words; identities built = stored = embedded =
+   indexed = 34; sealed. The Fake answers abstain (2/2), as the Fake's
+   claims do not quote this document.
+2. **Extraction launched from the extraction/ copy.** `common.WORK` is the
+   parent of the script folder, so the copy was placed (byte-identical: all
+   14 .py files match `extraction/MANIFEST.json` copy_sha256) in a scratch
+   folder beside junctions to `work/models`, `work/.venv`, `work/.venv-paddle`
+   (junctions removed afterwards with `rmdir`, targets untouched). Nothing
+   under `work/extract` or `work/extract_run` was used or changed.
+   - 3-page synthetic scan (`ferry_scan_pdf`, sha256 `458d0b59…a9b0`):
+     controller + audit --select + freeze all exit 0, 113 s, 3 pages stage 1,
+     1 table escalated and read by stage 2, 0 errors; FROZEN.json verified
+     (7 files) and bound by `FrozenRunAdapter`; model conservation 0
+     problems, chunks 16, conservation 0 problems; its three layout
+     "header" regions went to page furniture (B3 on real OCR).
+   - Also run (first, by mistake for "the 3-page scan"): the 2-page
+     `scanned_report_pdf`, 76 s, exit 0, frozen (6 files), bound.
+3. **Ollama fallback once on the synthetic ticket's answer format**
+   (`work/fixtures_5c/synthetic_ticket.eml`, `--provider ollama`, config
+   untouched): exit 0, 114 s; answer call 3,046 tokens in, **370 tokens out
+   of the 2,048 limit**: the JSON was complete and schema-valid, **no
+   truncation**. The one answer abstained because qwen2.5 put two ids in one
+   claim's citation ("C1, C3").
+   Not truncated here, but the real ticket would be: the last real
+   Flash-Lite answer call produced 8,524 output tokens for nine questions
+   (~950 per question). With `max_output_tokens` 2,048 the Ollama fallback
+   could finish about two questions' JSON. Raising it alone is not enough:
+   `num_ctx` 8,192 must hold the 5,500-token prompt budget plus the output
+   (8,192 - 5,500 = 2,692 at most). **Proposal (not applied, waiting for
+   your reply):** `num_ctx` 16,384 and `max_output_tokens` 8,192 for
+   `ollama-qwen2.5-7b` (KV cache 16,384 x 56 KiB = 0.94 GB + 4.7 GB weights
+   = 5.6 GB, inside the 6.7 GB budget; 5,500 + 8,192 = 13,692 <= 16,384).
+   Alternative without more VRAM: send the fallback one question per call.
+
+### Phase B checks
+
+- **Full suite** `RUN_SLOW=1 CLAMD_TESTS=1 pytest --ignore=tests/test_ui_app.py`:
+  **500 passed, 0 skipped** (128 s). (`tests/test_ui_app.py` is the untracked
+  ui/ file that needs streamlit; not touched. The untracked
+  `tests/test_ui_core.py` ran and passed.)
+- **Mutation check** `scripts/mutation_check.py --suite 5e` (tests now
+  test_answering, test_charts, test_figure_geometry, test_chunk_hygiene,
+  test_rag_db): baseline 119 passed; **51/51 killed** (40 earlier + B4a–c,
+  B1a–d, B2a–b, B3a–b); after restore 119 passed.
+- **Real email index rebuilt once** (`build_index.py --ticket 592db799… --user
+  answer-cli --frozen-run work/extract_run`; FROZEN.json verified first, 259
+  files; .eml sha256 unchanged): build `13f7a84d-7ad3-4e36-829c-f04402e9e9ae`,
+  sealed; 3,249 chunks (previous build 3,311): 1,703 paragraph, 1,117
+  table_row, 153 table, 151 heading, 104 chart, **18 figure_text** (17 values
+  mode, 1 timeline; 116 pairs), 3 email. Conservation: 254/254 pages with
+  chunks, 0 uncovered words, 0 problems; 582 blocks skipped (running
+  headers and page furniture), 2,097 furniture words kept as metadata;
+  **24 lists joined**; no heading chain holds a furniture text;
+  `paragraphs_split` 0 (no real paragraph over 512 tokens). Identities
+  built = stored = embedded = indexed = 3,249. HNSW recall@10 and @50 = 1.0.
+  The post-store checks took 700 s (not investigated).
+
+### Real ticket re-run: Flash-Lite 503s, then gemini-3.8-flash
+
+**Flash-Lite (testing profile, build `13f7a84d`), two attempts, both stopped
+with no answers written** (`out/592db799-…/20261212T102212Z-83c2c5/stopped.json`
+and `…/20261212T102544Z-0e4b37/stopped.json`). Call 1 was replayed both
+times; call 2 got HTTP 503 "high demand". What the layer did (from
+`tg.llm_calls`): 4 attempts per run (1 + `max_retries` 3), waits 10 s, 30 s,
+60 s (`retry.backoff_seconds`, capped at 90 s), so ~3 minutes per run. 503 is
+already mapped to `TransientError` like 500/502/504 and retried like a 429
+(the 429 path also honours `retryDelay`). Each failed attempt reached the
+provider, so it is recorded `sent = true` and **counts against our own daily
+cap** (8 attempts counted; Flash-Lite cap 400). Then the chain went on to
+the next model, `ollama-qwen2.5-7b`, which refused before sending ("even one
+evidence item per question exceeds the budget 5500"). No answers, nothing
+overwritten.
+
+No code change was needed for 503 handling; the behaviour is now pinned by
+synthetic tests with an injected 503 (`tests/test_answering.py`):
+`test_server_errors_are_transient_like_429` (500/502/503/504 → transient,
+429 → rate limited, 400 → provider error, through the real
+`_gemini_error` mapping), `test_injected_503_is_retried_with_backoff_then_the_next_model_is_tried`
+(waits [10, 30, 60], 4 failed attempts counted as sent, then the next
+model), `test_a_503_then_success_stays_on_the_same_model`.
+
+New generic option `answer_ticket.py --no-fallback` (`LLMClient(no_fallback=True)`):
+only the profile's first model; if it fails the run stops and reports it.
+Config unchanged (no profile or fallback edits). Test
+`test_no_fallback_stops_on_the_first_model_and_reports_it`.
+
+**gemini-3.8-flash** (`--profile live_alt --no-fallback --reuse`), one run:
+`out/592db799-…/20261212T104220Z-e40183` (LATEST). Calls sent 2 (extract
+1,643 in / 3,180 out; answer 71,248 in / 10,309 out), no 503, no fallback,
+readback ok. Call 1 on this model found **10 questions** (Flash-Lite: 9):
+the extra Q10 "Could you confirm which scope and comparator we should
+use?" comes from the quoted history; and 18 instructions (Flash-Lite: 12).
+gemini-3.6-flash was not needed and not run.
+
+| Q | Flash-Lite, build 95f75ff1 (`7af6f9`) | 3.8-flash, build 13f7a84d (`e40183`) | asks not supported / claims not verified (3.8) |
+|---|---|---|---|
+| Q1 | answered, 4 claims / 0 | answered, 5 / 0 | none |
+| Q2 | partly, 4 / 3 | **answered**, 4 / 0 | none; cites figure_text C8 (flagged approximate) |
+| Q3 | answered, 4 / 0 | partly, 3 / 1 | A2 change: value -1,912 is not the stored cell 36,533 (cell check); A3 restatement footnote not supported |
+| Q4 | partly, 6 / 1 | partly, 5 / 1 | A2 reconcile: claim states 28,873, not in its quote |
+| Q5 | partly, 3 / 1 | abstain (model abstained), 3 / 0 | model abstained itself |
+| Q6 | partly, 4 / 0 | **answered**, 3 / 0 | none |
+| Q7 | partly, 3 / 0 | partly, 3 / 1 | A1 opinion not supported; A2: the two bullets (now one list chunk with their intro, B3) joined with "; and" in the value, not as in the quote |
+| Q8 | partly, 2 / 1 (page 254 not in quote) | **answered**, 2 / 0 | page claim "physical 254" verified against page metadata (B4: physical 254, printed 253) |
+| Q9 | answered, 3 / 0 | answered, 4 / 0 | none |
+| Q10 | (not extracted) | answered, 2 / 0 | none |
+
+Totals: Flash-Lite 3 answered / 6 partly / 0 abstain (33 claims, 6 not
+verified); 3.8-flash 6 answered / 3 partly / 1 abstain (34 claims, 3 not
+verified). Not a controlled comparison: model, build and question set all
+differ. Not checked: whether the answered texts are right (review sheet).
+Key-shaped strings in the new run directories, the index run and the
+scratch logs: 0.
+
+### Phase B end state
+
+`.eml` sha256 `a65dec29…a805`, FROZEN.json `46e3cbf3…ba5a` (259 files):
+unchanged. LF only (0 CR bytes in every changed or new file). Final suite
+after the last change: **507 passed, 0 skipped** (`--ignore=tests/test_ui_app.py`).
+Mutation `--suite 5e`: 51/51 (run before the `--no-fallback` option, which
+touches no mutated line). Nothing committed. Migrations 008 and 009 applied
+to `tickets`. Not changed: Ollama/fallback configuration (proposal above).
+
+### Real ticket: third Flash-Lite attempt (same model as `7af6f9`)
+
+Run as the retry scheduled before the switch to 3.8-flash, with
+`--no-fallback` added (the local model stays out of real-ticket runs):
+`answer_ticket.py --eml test_email/Financial_Review_Incoming_Email.eml
+--provider gemini --profile testing --no-fallback --questions auto --user
+answer-cli --reuse` → `out/592db799-…/20261212T105514Z-a7bd35` (LATEST).
+No 503 this time. Call 1 replayed (same 9 questions as `7af6f9`); call 2
+sent: 63,328 in / 8,153 out; readback ok. Build `13f7a84d` (B1–B4) vs
+`95f75ff1` for `7af6f9`, same model and question set, so this pair is the
+cleanest before/after for Phase B (still one sample each).
+
+| Q | `7af6f9` (build 95f75ff1) status, claims / not verified | `a7bd35` (build 13f7a84d) | asks not supported now, and why |
+|---|---|---|---|
+| Q1 | answered, 4 / 0 | answered, 4 / 0 | none |
+| Q2 | partly, 4 / 3 | **answered**, 4 / 0 | none; values cited to the figure_text chunk C8 (flagged approximate), where the old quotes reordered raw OCR words |
+| Q3 | answered, 4 / 0 | partly, 3 / 0 | A2 change calculation: no claim for it |
+| Q4 | partly, 6 / 1 | partly, 4 / 0 | A2 reconcile, A3 signs and units: no claims |
+| Q5 | partly, 3 / 1 | partly, 2 / 0 | A3 "rounded graphic not an exact ledger": no claim |
+| Q6 | partly, 4 / 0 | partly, 3 / 0 | A2 "preserve units and column meanings": no claim |
+| Q7 | partly, 3 / 0 | partly, 3 / 1 | A1: the value joins the two bullets of list chunk C43 with "; " where the chunk has "; and" between them |
+| Q8 | partly, 2 / 1 | partly, 2 / 1 | page claim "physical 254" **matches the page metadata** (physical 254, printed 253) but fails "quote missing": the model gave an empty quote, and B4 keeps the rule that every claim quotes its cited item |
+| Q9 | answered, 3 / 0 | answered, 3 / 0 | none |
+
+Totals: `7af6f9` 3 answered / 6 partly / 0 abstain, 33 claims, 6 not
+verified; `a7bd35` 3 answered / 6 partly / 0 abstain, 28 claims, 2 not
+verified. Not checked: whether the answer texts are right. Key-shaped
+strings in the run directory and log: 0. `.eml` sha256 `a65dec29…a805`,
+FROZEN.json verified (259 files): unchanged. No code changed for this run.
+
+## Decisions after Phase B (user: page claims, local limits, B5, B6)
+
+### Page claims need no quote (done)
+
+Reproduced first: `test_b4_a_page_claim_needs_no_quote_only_the_page_metadata`
+failed with "quote missing". Change: a claim with `value_type` "page" and an
+empty quote is checked on the cited chunk's page metadata only; a quote, if
+given, must still be in the chunk. Rule 11 says a page claim's quote may be
+"". Mutation B4d.
+
+### Local model limits raised, one measured synthetic run (done)
+
+`config/llm.json`, `ollama-qwen2.5-7b`: `num_ctx` 8,192 → **16,384**,
+`max_output_tokens` 2,048 → **8,192** (prompt budget 5,500 unchanged; note
+updated). Measured run: canal ticket (`work/fixtures_5e/canal_ticket.eml`,
+2 questions) with `--provider ollama`, new ticket `5217767c…`, pack
+`out/5217767c-…/20261212T130329Z-6585eb`: exit 0, **138 s** in total
+(call 1 26.5 s, call 2 43.7 s); call 2 4,264 tokens in / **579 out**;
+schema **valid** (no repair); 1 answered, 1 abstain (Q1: a table value
+without its period). GPU memory sampled every second with `nvidia-smi`
+(8,188 MiB card, 1,160 MiB in use before the run): peak **6,689 MiB** during
+the answer call, 6,677 MiB during call 1, 5,924 MiB during the embedding and
+retrieval stages. Not measured: a long output near the 8,192 limit (this
+answer was 579 tokens) and the real ticket on the local model (its prompt
+cannot fit the 5,500-token budget even at one item per question).
+
+### B5: deliverable and constraint asks (done)
+
+Call 1 now types each ask: `kind` "deliverable" (report, give, identify,
+state, calculate, reconcile, compare, explain) or "constraint" (how the
+answer must be given). Fail closed: a missing or unknown kind is a
+deliverable, and a question whose asks are all constraints falls back to one
+whole-question deliverable ask. The answering prompt shows the kind; rule 10
+says a constraint needs no claims. Python (`verify.check_constraint`): a
+constraint needs no claim; a unit constraint (the ask mentions "unit") is
+checked: the unit of every cited table chunk must appear in the answer,
+written as is ("£m") or around a number ("£28,873m", "£(181,784)m"); a sign
+constraint (mentions "sign") fails if a calculation's sign differs from the
+answer text; any other constraint keeps the model's status with the note
+"constraint: not checked by Python". A claim given for a constraint that does
+not verify downgrades it to partly. Deliverable asks are unchanged (they need
+verified claims). Synthetic tests: `test_b5_*` (4). Mutations B5a–B5e.
+
+### B6: quote fragments (done)
+
+Rule 11 now says: join fragments only with "…", never add punctuation or
+words between them, never drop words inside a fragment; a value spanning
+fragments joins them with "…" as the quote does. Tests `test_b6_*` (3).
+Mutations B6a, B6b.
+
+### Two defects found on the real 3.8-flash run, fixed generically
+
+The final verification run (below, `fa4693`) showed two errors in the new
+checks, not in the model:
+1. The unit check used a plain substring, so "£28,873m" did not count as
+   the unit "£m" (Q4 flagged wrongly). Reproduced in
+   `test_b5_a_unit_written_around_the_number_satisfies_the_unit_constraint`
+   (failed), then fixed (`verify.unit_in_answer`).
+2. The prompt (B6) asks for "…" in a value that spans fragments, but the
+   value check still wanted the value as one substring of the quote (Q10
+   failed although its fragments are in the quote, in order). Reproduced in
+   `test_b6_a_text_value_may_join_fragments_of_its_quote_with_an_ellipsis`
+   (failed), then fixed (a text value passes if its fragments are in the
+   quote in order; added punctuation or wrong order still fail).
+These were found on the real answers; both are generic checks, each
+proven on a synthetic test before the change. No other rule was changed
+after looking at the real run.
+
+### Final verification run on gemini-3.8-flash
+
+1. `answer_ticket.py --eml test_email/Financial_Review_Incoming_Email.eml
+   --provider gemini --profile live_alt --no-fallback --questions auto --user
+   answer-cli --reuse` → `out/592db799-…/20261212T130812Z-fa4693`: 3 calls
+   sent (extract 1,728 in / 3,494 out; answer 71,630 / 7,891; one schema
+   repair 71,681 / 8,427), 10 questions, 5 answered / 4 partly / 1 abstain
+   under the checks before the two fixes.
+2. Same command after the two fixes → `…/20261212T132823Z-1b8f63` (LATEST):
+   **0 calls sent, 3 replayed** (same prompts, the model output is the same
+   and only verification changed): **6 answered / 4 partly / 0 abstain**,
+   30 claims, 0 not verified.
+
+| Q | status (model said) | asks (D = deliverable, c = constraint) | claims / not verified | not answered because |
+|---|---|---|---|---|
+| Q1 | answered (answered) | DDDD | 4 / 0 | |
+| Q2 | answered (answered) | Dcc | 3 / 0 | |
+| Q3 | partly (partly) | DDcD | 2 / 0 | A2 calculate change: status supported but no claim (a calculation is not a claim); A4 restatement footnote: model said not supported |
+| Q4 | partly (answered) | DDc | 4 / 0 | A2 reconcile: supported with no claim (calculation only) |
+| Q5 | partly (partly) | DDc | 2 / 0 | A1 compare: model said partly; A2 rounding difference: model said not supported |
+| Q6 | answered (answered) | Dc | 3 / 0 | |
+| Q7 | partly (partly) | DDc | 1 / 0 | A1 auditor's opinion: model said not supported |
+| Q8 | answered (answered) | DD | 2 / 0 | page claim "physical 254", empty quote, verified on metadata |
+| Q9 | answered (answered) | DDD | 3 / 0 | |
+| Q10 | answered (answered) | D | 1 / 0 | |
+
+Open point (not changed): a "calculate"/"reconcile" deliverable answered only
+by a Python-checked calculation has no claim, so it is not supported.
+
+Final checks (on the final code):
+- Full suite `RUN_SLOW=1 CLAMD_TESTS=1 pytest --ignore=tests/test_ui_app.py`:
+  515 passed, 0 skipped.
+- Mutation `scripts/mutation_check.py --suite 5e`: baseline 134 passed;
+  58/59 killed on the first run. The 59th, E2b, was not applied: B5 added
+  `"notes": []` to the line it targets, so its text no longer matched. E2b was
+  retargeted to the current line (same mutation: an ask missing from the
+  answer counts as supported) and run alone with `--only E2b`: KILLED by
+  `test_answer_is_answered_only_when_every_ask_is_supported`. Total
+  **59/59 killed**; after restore 134 passed.
+- test_email .eml sha256 a65dec29…a805 unchanged; FROZEN.json 46e3cbf3…ba5a
+  verified, 259 files; key-shaped strings in the new run directories and logs:
+  0; CR bytes in changed/new files: 0.

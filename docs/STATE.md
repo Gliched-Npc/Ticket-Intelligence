@@ -13,7 +13,10 @@ email) and Task 5d (status integrity, canonical calculations, false-flag
 fixes, optional chart reading, leak guard, extraction code copy, an unseen
 synthetic ticket, packs never overwritten) and Task 5e Phase A (quote-backed
 claims, cell provenance, asks, dash rule, source conflicts, quoted-history
-attribution, leak guard per field). Details and numbers:
+attribution, leak guard per field) and Task 5e Phase B (figure text grouped
+by geometry, search-normalised text for the text and exact legs, page
+furniture and list hygiene, page claims checked against page metadata,
+robustness runs). Details and numbers:
 `docs/5b_progress.md`, `docs/5c_progress.md`, `docs/5d_progress.md`,
 `docs/5e_progress.md`.
 
@@ -28,7 +31,8 @@ attribution, leak guard per field). Details and numbers:
 | `3b564c6` | Task 5b: migration 005, `docmodel`, `adapters`, `chunking`, `conservation`, `embedding`, `ragstore`, `retrieve`, build and eval scripts, gold files, tests |
 | `0c77f88` | Task 5c: migration 006, `llm`, `answer`, `answering`, `verify`, `pack`, `rerank`, retrieval repairs, `answer_ticket.py`, held-out gold, tests |
 | uncommitted | Ollama fallback restored to qwen2.5:7b (pinned; llama3.1 rejected on licence) and Task 5d: migration 007, `charts`, verification rules D1–D3/D6, packs per run, `extraction/`, fixtures, tests |
-| uncommitted | Task 5e Phase A: answer contract with asks, quote-backed claims and conflicts (`answer`), rules A1–A6 (`verify`), pack output, tests, mutation suite `5e` |
+| `2ce007e` | Task 5e Phase A: answer contract with asks, quote-backed claims and conflicts, rules A1–A6, pack output, tests, mutation suite `5e` |
+| uncommitted | Task 5e Phase B: migrations 008 (search text) and 009 (figure_text kind), `figure_geometry`, chunk hygiene, page claims, `--no-fallback`, canal fixture, tests |
 
 ## Rules in force
 
@@ -69,7 +73,7 @@ a failing test (not re-run for Task 5b).
 Task 5b, on the same ticket (details in `docs/5b_progress.md`):
 
 - Frozen run `work/extract_run` verified (259 pinned files) and bound by the
-  PDF sha256 read through the gate; binding stored in `tg.documents`.
+- Build `376058d9-8ddb-4059-8dd2-dbe77e11edf4` (5b/5d build; superseded by `13f7a84d`, see below): 3,311
 - Build `376058d9-8ddb-4059-8dd2-dbe77e11edf4` (latest sealed): 3,311
   chunks; conservation 0 uncovered words of 101,131; built = stored =
   embedded = indexed (sets and hashes); re-embedding bit-identical; HNSW vs
@@ -152,6 +156,44 @@ Task 5e Phase A (details in `docs/5e_progress.md`; no re-index):
   `--ignore=tests/test_ui_app.py`: that untracked file from the `ui/` work needs
   `streamlit`, which is not installed). Mutation check `--suite 5e`: 40/40 rule breaks caught.
 
+Task 5e Phase B (details in `docs/5e_progress.md`):
+
+- B1: figure regions' OCR lines (with boxes) grouped by geometry into an
+  extra `figure_text` chunk (values with the labels under them; timeline
+  boxes with the nearest month). Synthetic pairing 120/120 and 158/158;
+  on real OCR of rendered synthetic figures every value/month paired with
+  its own lines (25/28 exact text, misses are OCR word errors).
+- B2: `text_search` (OCR confusables normalised) used only by the full-text
+  and exact legs (migration 008; old builds search as before).
+- B3: header/footer/number layout regions are metadata, never text or
+  headings; a list intro stays with its bullets; long lists split at items
+  and keep the intro.
+- B4: claim `value_type` "page" checked against the cited chunk's page
+  metadata; no quote needed.
+- B5: call 1 types asks as deliverable (needs verified claims) or constraint
+  (no claim; unit and sign constraints checked by Python, others noted as
+  not checked). B6: the prompt says to join quote and value fragments only
+  with "…"; a value's fragments must be in its quote in order.
+- Local model: `num_ctx` 16,384, `max_output_tokens` 8,192 (user decision);
+  measured synthetic run: valid JSON, 138 s, GPU peak 6,689 of 8,188 MiB.
+- Final real run, gemini-3.8-flash, `--no-fallback`: `20261212T130812Z-fa4693`
+  (3 calls), re-verified by replay after two check fixes as
+  `20261212T132823Z-1b8f63` (LATEST, 0 calls sent): 6 answered / 4 partly /
+  0 abstain over 10 questions, 30 claims, 0 not verified.
+- C1: 7-page synthetic text PDF end to end (semantic split ran, 0
+  conservation problems); extraction copy launched on the 3-page scan; the
+  Ollama fallback did not truncate the synthetic answer (370/2,048 tokens)
+  but would truncate the real one (proposal in the progress file, not applied).
+- Real ticket: index rebuilt (build `13f7a84d`, 3,249 chunks). Flash-Lite
+  got HTTP 503 twice (4 attempts each, waits 10/30/60 s, counted against the
+  cap, fallback refused on budget). gemini-3.8-flash with `--no-fallback`:
+  6 answered / 3 partly / 1 abstain over 10 extracted questions
+  (`20261212T104220Z-e40183`). Third Flash-Lite attempt (no 503,
+  `--no-fallback`, `20261212T105514Z-a7bd35`, same 9 questions as `7af6f9`):
+  3 answered / 6 partly / 0 abstain, 28 claims, 2 not verified (was 33 / 6);
+  Q8's page claim matches the metadata but has an empty quote.
+- Tests 515 passed, 0 skipped; mutation `--suite 5e`: 59/59 killed (baseline 134).
+
 ## How the gate works
 
 1. Scanner session: allowed host, deadline at most 1800 s, loaded settings
@@ -217,7 +259,7 @@ switch event triggers off; the app never connects as superuser.
   units, source quality and readback. It cannot tell whether the model
   picked the right row, column or year; `review.md` is for a human check.
 - **Semantic split** never ran on the real document (no paragraph over 512
-  tokens); tested only on the synthetic one with a limit of 8.
+  tokens); it ran on the 7-page synthetic canal report (5 paragraphs split).
 - **Frozen aux files** (`words.json`, `stage1.json`, `tables.json`, chart
   crops) are not in FROZEN.json; they are hashed at bind time and checked
   against the pinned run hashes, which is weaker than a direct pin.
@@ -235,10 +277,15 @@ switch event triggers off; the app never connects as superuser.
 - **Chart reading** has not been run with a real vision model; only Gemini
   models are marked vision-capable (the Ollama fallback is skipped for it).
 - **5e limits:** Python does not search for conflicts the model did not
-  report, nor check that call 1 found every ask. A page number is chunk
-  metadata, not chunk text, so a claim quoting it cannot verify. The Ollama
-  fallback's `max_output_tokens` (2,048, not changed) may be too small for the
-  longer answer schema; to be tested in C1.
+  report, nor check that call 1 found every ask (different models extract
+  different question sets: 9 vs 10 on the real email). The Ollama fallback
+  (2,048 output tokens, `num_ctx` 8,192) cannot hold the real ticket's
+  answer (~8.5–10k tokens): raised to `num_ctx` 16,384 and
+  `max_output_tokens` 8,192, but the real prompt still does not fit the
+  5,500-token prompt budget. A calculate/reconcile ask answered only by a
+  Python calculation (no claim) is not supported. Failed attempts on a 503
+  count against our own daily cap. A list is joined only within one page.
+  Figure grouping reads position only; pairings are approximate.
 
 ## Extraction (outside the repo)
 
@@ -264,7 +311,9 @@ RUN_SLOW=1 CLAMD_TESTS=1 .venv/Scripts/python -m pytest       # everything
 .venv/Scripts/python -I scripts/answer_ticket.py --eml <file> --provider gemini --profile testing --questions auto
 .venv/Scripts/python -I scripts/answer_ticket.py --eml <file> --provider gemini --profile testing --questions auto --read-charts
 .venv/Scripts/python -I scripts/mutation_check.py --suite 5d          # 5c rules + 5d rules
-.venv/Scripts/python -I scripts/mutation_check.py --suite 5e          # 5c + 5d + 5e rules
+.venv/Scripts/python -I scripts/mutation_check.py --suite 5e          # 5c + 5d + 5e rules (59)
+# one model only, report a failure instead of falling back:
+.venv/Scripts/python -I scripts/answer_ticket.py --eml <file> --provider gemini --profile live_alt --no-fallback --questions auto --reuse
 
 # Task 5b (worker venv work/.venv-embed, GPU)
 .venv/Scripts/python -I scripts/build_index.py --ticket <id> --user <user> --frozen-run work/extract_run

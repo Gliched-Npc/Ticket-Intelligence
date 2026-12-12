@@ -1,0 +1,538 @@
+"""Ticket intelligence dashboard (Task 6): a small local Streamlit app over the
+pipeline's run packs and database receipts, with .eml upload.
+
+Run (from the project root):
+    ui/.venv/Scripts/streamlit run ui/app.py --server.address 127.0.0.1
+
+Rules kept here: nothing renders before the token check; untrusted text (email,
+documents, model output) is shown only with st.text / st.dataframe, never as
+markdown or HTML; labels are fixed strings or validated ids; every value comes
+through the whitelists in core.py; no download of raw email bytes; no paths.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import os
+import re
+import sys
+import time
+
+import streamlit as st
+
+UI_DIR = os.path.dirname(os.path.abspath(__file__))
+if UI_DIR not in sys.path:
+    sys.path.insert(0, UI_DIR)
+
+import core as C  # noqa: E402
+
+PAGES = ("Upload", "Runs", "Run view", "Ask", "Security board")
+QID_RE = re.compile(r"^Q\d{1,4}$")
+CITE_RE = re.compile(r"^[CM]\d{1,5}$")
+LANE_BOX = {"GREEN": ("success", "GREEN"), "AMBER": ("warning", "AMBER"), "RED": ("error", "RED"),
+            "NEEDS_ATTENTION": ("error", "NEEDS_ATTENTION")}
+STATUS_BOX = {"answered": ("success", "answered"), "partly": ("warning", "partly"),
+              "abstain": ("info", "abstain")}
+
+
+# --- access ---------------------------------------------------------------------
+
+def _box(kind: str, text: str) -> None:
+    """Fixed-string message boxes only."""
+    {"success": st.success, "warning": st.warning, "error": st.error, "info": st.info}[kind](text)
+
+
+def require_access() -> None:
+    addr = st.get_option("server.address")
+    if addr != "127.0.0.1":
+        st.error("Refusing to run: the server must be bound to 127.0.0.1 (server.address).")
+        st.stop()
+    expected = C.configured_token()
+    if expected is None or len(expected) < C.MIN_TOKEN_LEN:
+        st.error(f"UI_TOKEN is not configured (set it in .env, at least {C.MIN_TOKEN_LEN} characters). "
+                 "Nothing is shown.")
+        st.stop()
+    marker = hashlib.sha256(("ui-session:" + expected).encode("utf-8")).hexdigest()
+    if "authed" in st.session_state and st.session_state["authed"] == marker:
+        return
+    st.title("Ticket intelligence")
+    tok = st.text_input("Access token", type="password", key="token_input")
+    if st.button("Open", key="token_open"):
+        if C.token_ok(tok, expected):
+            st.session_state["authed"] = marker
+            if "token_input" in st.session_state:
+                del st.session_state["token_input"]
+            st.rerun()
+        time.sleep(1.0)
+        st.error("Wrong token.")
+    st.stop()
+
+
+# --- small renderers -------------------------------------------------------------
+
+def lane_badge(lane) -> None:
+    kind, text = LANE_BOX[lane] if lane in LANE_BOX else ("error", "UNKNOWN lane")
+    _box(kind, f"Lane: {text}")
+
+
+def status_badge(status) -> None:
+    kind, text = STATUS_BOX[status] if status in STATUS_BOX else ("error", "unknown status")
+    _box(kind, f"Status: {text}")
+
+
+def text_lines(title: str, items: list, empty: str = "none") -> None:
+    st.caption(title)
+    if not items:
+        st.text(empty)
+    for i in items:
+        st.text(f"- {i}")
+
+
+def table(rows, empty: str = C.NO_RECEIPT) -> None:
+    if rows:
+        cells = [{k: ("" if x is None else str(x)) for k, x in r.items()} for r in rows]
+        st.dataframe(cells, hide_index=True, width="stretch")
+    else:
+        st.text(empty)
+
+
+@st.cache_data(ttl=300, show_spinner=False, max_entries=64)
+def fetch_texts(ticket: str, build: str, ids: tuple, user: str, db: str) -> dict:
+    if not ids:
+        return {"texts": {}}
+    return C.backend(["texts", "--ticket", ticket, "--build", build or "", "--ids", ",".join(ids)])
+
+
+def render_gate(gv) -> None:
+    if gv is None:
+        st.text("Gate: " + C.NO_RECEIPT + " in this run folder (the ticket was reused; "
+                "its receipts are in the database).")
+        return
+    lane_badge(gv["lane"])
+    st.text(f"Door scan verdict: {gv['door_verdict']}")
+    st.text("Door scan reason codes: " + (", ".join(gv["door_reason_codes"]) or "none"))
+    st.text("Ticket reason codes: " + (", ".join(gv["ticket_codes"]) or "none"))
+    if gv["restricted"]:
+        st.caption("This ticket is not GREEN: only the verdict and reason codes are shown; no content.")
+        return
+    s = gv["session"]
+    st.text(f"Scanner: {s['engine']} {s['engine_version']}, signatures {s['signature_db_version']} "
+            f"({s['signature_date']}); session trusted: {s['trusted']}; canary: {s['canary_verdict']}")
+    d = gv["door"]
+    st.text(f"Whole email: {d['size']} bytes, {d['duration_ms']} ms, attempt {d['attempt']}, sha256 {d['sha256']}")
+    st.text(f"Scans recorded: {gv['n_scans']}; parts recovered byte-identical: "
+            f"{gv['recovery']['n_identical']} of {gv['recovery']['n_parts']}")
+    table(gv["parts"], "no part receipts")
+
+
+# --- job panel (upload and ask) ---------------------------------------------------------
+
+def job_panel(job_key: str) -> None:
+    @st.fragment(run_every=2.0)
+    def _panel():
+        job = st.session_state[job_key]
+        log = C.job_log(job)
+        prog = C.parse_progress(log)
+        rc = C.job_returncode(job)
+        elapsed = time.time() - job["started"]
+        st.text(f"Elapsed: {elapsed:.0f} s" + ("" if rc is None else " (finished)"))
+        table(prog["events"], "waiting for the first stage")
+        if rc is None:
+            st.caption("Running; this panel refreshes every 2 s.")
+            return
+        st.session_state[job_key + "_done"] = True
+        if job["kind"] == "answer":
+            fin = C.final_result(log)
+            if fin is not None:
+                _box("success", "Finished: answers written.")
+                st.session_state["last_result"] = fin
+                d = C.resolve_run(fin["ticket"], fin["run"])
+                v = C.pack_view(d)
+                st.subheader("Gate outcome")
+                render_gate(v["gate"])
+                st.subheader("Stage timings (s, from the run record)")
+                table([{"stage": k, "seconds": x} for k, x in v["stage_seconds"].items()])
+                st.button("Open this run", key="open_finished", on_click=_open, args=(fin["ticket"], fin["run"]))
+                return
+            pend = C.pending_gate_for(job["sha"], job["started"])
+            if pend is not None:
+                g = C.load_json(os.path.join(C.out_root(), pend, "gate.json"))
+                gv = C.gate_view(g)
+                st.subheader("Gate outcome")
+                render_gate(gv)
+            if prog["failure"]:
+                _box("error", "Stopped.")
+                st.text(prog["failure"])
+            else:
+                _box("error", "The pipeline ended without answers.")
+                st.text(f"exit code {rc}" if rc != -999 else "the dashboard was restarted while the job ran")
+        else:
+            res = None
+            for ln in reversed(log.splitlines()):
+                if ln.startswith("UIJSON:"):
+                    try:
+                        import json
+                        res = json.loads(ln[len("UIJSON:"):])
+                    except ValueError:
+                        res = None
+                    break
+            st.session_state["ask_result"] = res
+    _panel()
+
+
+def _open(ticket: str, run: str, kind: str = "out") -> None:
+    st.session_state["sel"] = {"ticket": ticket, "run": run, "kind": kind}
+    st.session_state["page"] = "Run view"
+
+
+# --- pages ---------------------------------------------------------------------------------
+
+def page_upload() -> None:
+    st.header("Upload a ticket (.eml)")
+    if st.session_state["demo"]:
+        st.info("Demo mode is read-only. Leave demo mode to upload.")
+        return
+    limit = C.max_eml_bytes()
+    up = st.file_uploader(f"Email file (.eml, at most {limit // (1024 * 1024)} MB)", type=["eml"], key="eml")
+    provider = st.selectbox("Model provider", C.PROVIDERS, key="up_provider")
+    embedder = st.selectbox("Embedder", C.EMBEDDERS, key="up_embedder",
+                            help="worker: bge-m3 on the GPU; hash: deterministic test embedder, no GPU")
+    running = "job" in st.session_state and C.job_returncode(st.session_state["job"]) is None
+    if st.button("Start", key="up_start", disabled=up is None or running):
+        data = up.getvalue()
+        try:
+            sha = C.save_eml(data)
+        except ValueError as exc:
+            st.error(C.scrub(str(exc)))
+            return
+        st.session_state["job"] = C.start_answer_job(sha, provider, embedder)
+    if "job" in st.session_state:
+        st.subheader("Progress")
+        job_panel("job")
+
+
+def page_runs() -> None:
+    st.header("Runs")
+    runs = C.list_runs()
+    if not runs:
+        st.text("No runs yet.")
+        return
+    rows = [{"ticket": r["ticket"], "run": r["run"], "time": r["time"], "provider": r["provider"],
+             "status": r["status"],
+             "latest": ("newest overall; " if r["newest"] else "") + ("latest of ticket" if r["latest_of_ticket"] else "")}
+            for r in runs]
+    table(rows)
+    labels = [f"{r['time']}  {r['ticket']}  {r['run']}" for r in runs]
+    i = st.selectbox("Open a run", range(len(runs)), format_func=lambda k: labels[k], key="runs_pick")
+    st.button("Open", key="runs_open", on_click=_open, args=(runs[i]["ticket"], runs[i]["run"]))
+
+
+def _answers(v: dict, run_dir: str, ticket: str, only_message=None) -> None:
+    answers = v["answers"]
+    if only_message is not None:
+        answers = [a for a in answers if a["question_message"] == only_message]
+    cited = sorted({c["chunk_id"] for a in answers for c in a["citations"]
+                    if isinstance(c["chunk_id"] if "chunk_id" in c else None, str)
+                    and C.UUID_RE.match(c["chunk_id"])})
+    texts = fetch_texts(ticket, v["build_id"] or "", tuple(cited), C.ui_user(), C.ui_database() or "")
+    tmap = texts["texts"] if "texts" in texts else {}
+    for a in answers:
+        st.subheader(a["qid"] if isinstance(a["qid"], str) and QID_RE.match(a["qid"]) else "Question")
+        status_badge(a["status"])
+        st.caption("Question")
+        st.text(a["question"] or "")
+        st.caption("Answer")
+        st.text(a["answer"] or "(no answer text)")
+        if a["withheld"]:
+            st.warning("The model's output was withheld by the leak guard.")
+        st.caption(f"Model's own status: {a['model_status'] if a['model_status'] in C.STATUSES else 'unknown'}")
+        st.caption("Claims and verbatim quotes")
+        if a["claims"] is None:
+            st.text("no claim list in this pack (written before claims were recorded)")
+        else:
+            table(a["claims"], "no claims")
+        st.caption("Citations")
+        table([{k: c[k] for k in c if k != "image_id"} for c in a["citations"]], "no citations")
+        for n, c in enumerate(a["citations"]):
+            cid = c["citation"] if "citation" in c and isinstance(c["citation"], str) and CITE_RE.match(c["citation"]) \
+                else "citation"
+            with st.expander(f"{cid}: page image and chunk text", expanded=False):
+                left, right = st.columns(2)
+                with left:
+                    if c["image_id"]:
+                        try:
+                            st.image(C.page_image_bytes(run_dir, c["image_id"]), width="stretch")
+                        except C.UnsafePath:
+                            st.text("page image refused or missing")
+                    else:
+                        st.text("no page image in this pack")
+                with right:
+                    ch = c["chunk_id"] if "chunk_id" in c else None
+                    if isinstance(ch, str) and ch in tmap:
+                        st.text(tmap[ch]["text"])
+                    else:
+                        st.text("chunk text not available" + (": " + texts["error"] if "error" in texts else ""))
+        text_lines("Flags", a["flags"])
+        text_lines("Missing evidence", a["missing_evidence"])
+        st.caption("Calculations: Python result beside the model's")
+        table([{k: x[k] for k in x if k not in ("operands", "problems", "conversions")}
+               | {"problems": "; ".join(x["problems"]), "conversions": "; ".join(x["conversions"]),
+                  "operands": "; ".join(f"{o['role'] if 'role' in o else '?'}={o['value'] if 'value' in o else '?'}"
+                                        f" {o['unit'] if 'unit' in o else ''} ({o['chunk'] if 'chunk' in o else '?'})"
+                                        for o in x["operands"])}
+               for x in a["calculations"]], "no calculations")
+        st.caption("Conflicts")
+        if not a["has_asks"] and a["conflicts"] is None:
+            st.text("no conflict record in this pack")
+        elif not a["conflicts"]:
+            st.text("none")
+        else:
+            for x in C._strs(a["conflicts"]):
+                st.text(f"- {x}")
+        text_lines("Numbers not found in a cited chunk", a["numbers_unsupported"])
+        if a["low_confidence"]:
+            st.caption("Low-confidence source readings")
+            table(a["low_confidence"])
+        st.divider()
+
+
+def page_run_view() -> None:
+    st.header("Run view")
+    if "sel" not in st.session_state:
+        st.text("No run selected. Open one from Runs, or use Demo mode.")
+        return
+    sel = st.session_state["sel"]
+    try:
+        run_dir = C.resolve_ask(sel["ticket"], sel["run"]) if sel["kind"] == "ask" \
+            else C.resolve_run(sel["ticket"], sel["run"])
+    except C.UnsafePath:
+        st.error("Run refused or not found.")
+        return
+    v = C.pack_view(run_dir)
+    st.caption(f"Ticket {sel['ticket']} · run {sel['run']}" + (" · read-only demo" if st.session_state["demo"] else ""))
+    gv = v["gate"]
+    if gv is not None and gv["restricted"]:
+        st.subheader("Gate outcome")
+        render_gate(gv)
+        return
+    if not v["has_answers"]:
+        st.subheader("Gate outcome")
+        render_gate(gv)
+        if v["stopped"]:
+            _box("error", "Stopped before answers.")
+            st.text(f"stopped at: {v['stopped']['stopped_at']}")
+            st.text(v["stopped"]["reason"])
+        else:
+            st.text("No answers in this run folder.")
+        return
+    m = v["answer_model"]
+    st.text(f"Generated {v['generated_at']}; model {m['provider']} / {m['model']}"
+            f"{' (fallback)' if m['fallback'] else ''}{' (replayed)' if m['replayed'] else ''}; "
+            f"schema {v['schema_status']}; status counts {v['status_counts']}")
+    tabs = st.tabs(["Answers", "Email thread", "Documents and conservation", "Model calls and disclosure",
+                    "Stages and timings", "Gate"])
+    with tabs[0]:
+        _answers(v, run_dir, sel["ticket"])
+    with tabs[1]:
+        ids = tuple(sorted(m2["chunk_id"] for m2 in v["thread"]
+                           if "chunk_id" in m2 and isinstance(m2["chunk_id"], str) and C.UUID_RE.match(m2["chunk_id"])))
+        texts = fetch_texts(sel["ticket"], v["build_id"] or "", ids, C.ui_user(), C.ui_database() or "")
+        tmap = texts["texts"] if "texts" in texts else {}
+        for msg in v["thread"]:
+            st.caption(f"Message {msg['id'] if 'id' in msg and isinstance(msg['id'], str) and CITE_RE.match(msg['id']) else ''}"
+                       f" · position {msg['position'] if 'position' in msg and isinstance(msg['position'], int) else '?'}")
+            st.text(f"From: {msg['from'] if 'from' in msg else ''}")
+            st.text(f"Date (as written): {msg['date_as_written'] if 'date_as_written' in msg else ''}")
+            ch = msg["chunk_id"] if "chunk_id" in msg else None
+            if isinstance(ch, str) and ch in tmap:
+                st.text(tmap[ch]["text"])
+            else:
+                st.text("message text not available" + (": " + texts["error"] if "error" in texts else ""))
+            st.divider()
+    with tabs[2]:
+        cons = v["conservation"]
+        st.caption("Extraction routes")
+        table(v["routes"])
+        if cons is None:
+            st.text("Conservation: " + C.NO_RECEIPT)
+        else:
+            st.text(f"Build {v['build_id']}; sealed: {cons['sealed']}; chunks: {cons['n_chunks']}")
+            st.caption("Documents")
+            table(cons["documents"])
+            st.caption("Chunk kinds and quality")
+            table([{"kind": k, "chunks": n} for k, n in cons["kinds"].items()])
+            table([{"quality": k, "chunks": n} for k, n in cons["quality"].items()])
+            st.caption("Email conservation")
+            table([cons["email"]])
+            st.caption("Vectors, storage read-back and identities")
+            table([cons["vectors"]])
+            table([cons["readback"] | {"hash_mismatch": cons["hash_mismatch"],
+                                       "hnsw_recall_at_10": cons["hnsw_recall_at_10"]}])
+            table([{"stage": k, "chunks": n} for k, n in cons["stages"].items()])
+        st.text(f"Email: {v['email']['bytes']} bytes, sha256 {v['email']['sha256']}, "
+                f"unchanged after the run: {v['email']['unchanged_after_run']}")
+    with tabs[3]:
+        st.caption("Model calls")
+        table(v["calls"])
+        st.caption("Data sent (disclosure record)")
+        table([{"field": k, "value": str(x)} for k, x in v["disclosure"].items()])
+        st.caption("External-AI disclosure text from the pack")
+        st.text(v["disclosure_text"] or C.NO_RECEIPT)
+        st.caption("Read-back of cited chunks")
+        table([v["readback"]])
+        st.caption("Limitations")
+        for x in v["limitations"]:
+            st.text(f"- {x}")
+    with tabs[4]:
+        st.caption("Receipt per stage in this run folder")
+        table(C.stage_receipts(v))
+        st.caption("Stage timings (s)")
+        table([{"stage": k, "seconds": x} for k, x in v["stage_seconds"].items()])
+        st.caption("Models")
+        table([{"role": k} | x for k, x in v["models"].items()])
+    with tabs[5]:
+        render_gate(gv)
+
+
+def page_ask() -> None:
+    st.header("Ask a question on an existing ticket")
+    if st.session_state["demo"]:
+        st.info("Demo mode is read-only. Leave demo mode to ask.")
+        return
+    st.caption("The question goes through the same answer path as the email's questions: retrieval, "
+               "the answering call, Python verification, the leak guard and read-back.")
+    tickets = sorted({r["ticket"] for r in C.list_runs()
+                      if C.UUID_RE.match(r["ticket"]) and r["status"].startswith("complete")})
+    if not tickets:
+        st.text("No ticket with answers yet.")
+        return
+    ticket = st.selectbox("Ticket", tickets, key="ask_ticket")
+    q = st.text_area("Question", max_chars=500, key="ask_q")
+    provider = st.selectbox("Model provider", C.PROVIDERS, key="ask_provider")
+    embedder = st.selectbox("Embedder (must match the ticket's build)", C.EMBEDDERS, key="ask_embedder")
+    running = "ask_job" in st.session_state and C.job_returncode(st.session_state["ask_job"]) is None
+    if st.button("Ask", key="ask_go", disabled=running or not q.strip()):
+        try:
+            st.session_state["ask_job"] = C.start_ask_job(ticket, q, provider, embedder)
+            st.session_state["ask_result"] = None
+        except ValueError as exc:
+            st.error(C.scrub(str(exc)))
+    if "ask_job" in st.session_state:
+        job_panel("ask_job")
+    res = st.session_state["ask_result"] if "ask_result" in st.session_state else None
+    if isinstance(res, dict):
+        if "stopped" in res:
+            _box("warning", "The answer path stopped.")
+            st.text(C.scrub(res["stopped"]))
+        elif "error" in res:
+            _box("error", "The question could not be asked.")
+            st.text(C.scrub(res["error"]))
+        elif "run" in res and "ticket" in res:
+            try:
+                d = C.resolve_ask(res["ticket"], res["run"])
+            except C.UnsafePath:
+                st.error("Answer refused or not found.")
+                return
+            ask = C.load_json(os.path.join(d, "ask.json"))
+            mid = ask["message_id"] if isinstance(ask, dict) and "message_id" in ask else None
+            v = C.pack_view(d)
+            if not any(a["question_message"] == mid for a in v["answers"]) or mid is None:
+                st.info("Call 1 did not extract this text as a question, so nothing was answered.")
+                return
+            _answers(v, d, res["ticket"], only_message=mid)
+
+
+def page_board() -> None:
+    st.header("Security board")
+    b = C.backend(["board"])
+    if "error" in b:
+        st.error("Board not available.")
+        st.text(C.scrub(b["error"]))
+        return
+    tickets = b["tickets"]
+    cols = st.columns(4)
+    groups = {"GREEN": [t for t in tickets if t["lane"] == "GREEN"],
+              "AMBER": [t for t in tickets if t["lane"] == "GREEN" and t["parts"]
+                        and any(p["lane"] == "AMBER" for p in t["parts"])],
+              "RED": [t for t in tickets if t["lane"] == "RED"],
+              "NEEDS_ATTENTION": [t for t in tickets if t["lane"] not in ("GREEN", "RED")]}
+    for col, lane in zip(cols, ("GREEN", "AMBER", "RED", "NEEDS_ATTENTION")):
+        with col:
+            lane_badge(lane)
+            st.text(f"{len(groups[lane])} ticket(s)")
+            for t in groups[lane]:
+                st.text(f"{t['ticket'][:8]}  {t['created_at']}")
+                if lane in ("RED", "NEEDS_ATTENTION"):
+                    st.text(f"  door: {t['door_verdict']}; codes: {', '.join(t['door_reason_codes'] + t['ticket_codes']) or 'none'}")
+    st.subheader("AMBER parts awaiting a logged human decision")
+    any_amber = False
+    for t in groups["AMBER"]:
+        for p in t["parts"]:
+            if p["lane"] != "AMBER":
+                continue
+            any_amber = True
+            st.text(f"Ticket {t['ticket']} · part {p['part_id'][:8]} · {p['type']} · {p['size']} bytes")
+            st.text(f"File name: {p['filename'] or ''}")
+            st.text(f"Scan: {p['scan']}{' (transient)' if p['scan_transient'] else ''}; codes: {', '.join(p['scan_codes']) or 'none'}")
+            reviewable = p["scan"] == "CLEAN" and not p["scan_transient"] and not st.session_state["demo"]
+            if not reviewable:
+                st.caption("Review not available: the scan is incomplete or failed, or this is the read-only demo.")
+                continue
+            if not t["can_review"]:
+                st.caption("This user has no review right on this ticket; the database would refuse.")
+            note = st.text_input("Note", key=f"note_{p['part_id']}", max_chars=300)
+            c1, c2 = st.columns(2)
+            for c, decision in ((c1, "APPROVED"), (c2, "REJECTED")):
+                with c:
+                    if st.button("Approve" if decision == "APPROVED" else "Reject",
+                                 key=f"{decision}_{p['part_id']}"):
+                        r = C.backend(["review", "--ticket", t["ticket"], "--part", p["part_id"],
+                                       "--decision", decision, "--note", note])
+                        if "ok" in r:
+                            _box("success", "Decision logged.")
+                        else:
+                            _box("error", "Refused.")
+                            st.text(C.scrub(r["refused"] if "refused" in r else r["error"] if "error" in r else ""))
+    if not any_amber:
+        st.text("none")
+    st.subheader("Audit log (lane decisions)")
+    table(b["audit"], "no decisions")
+
+
+# --- main ------------------------------------------------------------------------------------
+
+def main() -> None:
+    st.set_page_config(page_title="Ticket intelligence", layout="wide")
+    require_access()
+    for k, default in (("demo", False), ("page", "Runs")):
+        if k not in st.session_state:
+            st.session_state[k] = default
+    with st.sidebar:
+        st.title("Ticket intelligence")
+        st.radio("Page", PAGES, key="page")
+        if st.session_state["demo"]:
+            st.info("Demo mode (read-only)")
+            if st.button("Leave demo mode", key="demo_off"):
+                st.session_state["demo"] = False
+                if "sel" in st.session_state:
+                    del st.session_state["sel"]
+                st.rerun()
+        else:
+            st.button("Demo mode: the real ticket run", key="demo_on", on_click=_demo)
+    {"Upload": page_upload, "Runs": page_runs, "Run view": page_run_view, "Ask": page_ask,
+     "Security board": page_board}[st.session_state["page"]]()
+
+
+def _demo() -> None:
+    t = C.demo_ticket()
+    runs = [r for r in C.list_runs() if r["ticket"] == t and r["latest_of_ticket"]]
+    st.session_state["demo"] = True
+    if runs:
+        _open(t, runs[0]["run"])
+    else:
+        st.session_state["page"] = "Run view"
+        if "sel" in st.session_state:
+            del st.session_state["sel"]
+
+
+main()

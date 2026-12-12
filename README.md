@@ -249,6 +249,8 @@ One command runs everything, from the raw email to a submission pack:
 #   --reuse   use this user's GREEN ticket with a sealed build for the same email bytes
 #   --force   send even when an identical call (same prompt + config) is recorded
 #   --read-charts  read the chart that is a question's top evidence with a vision model (off by default)
+#   --no-fallback  only the profile's first model; if it fails (e.g. HTTP 503 after the
+#                  bounded retries) the run stops and reports it instead of falling back
 ```
 
 Stages: gate (`verify_input.py --persist`; only a GREEN ticket goes on) →
@@ -304,7 +306,25 @@ dash/empty cells ("shown as – (no amount printed)", never 0), reported source
 conflicts (two verified quotes) and quoted-history attribution; "answered"
 needs every ask supported, and the final text lists the asks that are not.
 The leak guard redacts only the field that leaks and keeps the refusal
-sentence.
+sentence. A claim about where evidence sits (`value_type` "page") is checked
+against the cited chunk's page metadata (physical page or printed label),
+not its text.
+
+Task 5e Phase B (chunking and retrieval): a figure region's OCR lines are
+also grouped by position into a `figure_text` chunk (each value with the
+smaller lines under it, or each timeline box with the nearest month;
+approximate, flagged when cited; the chart chunk is unchanged). Each chunk
+carries `text_search`, its text with OCR confusables normalised ("3l March"
+= "31 March"), used only by the full-text and exact-match legs (migration
+008). Layout header/footer/page-number regions are kept as chunk metadata,
+never as text or headings; a list's intro line stays with its bullets, and a
+long list is split at its items with the intro repeated. Call 1 types each ask as a
+deliverable (needs verified claims) or a constraint (how to answer: needs no
+claim; a unit or sign constraint is checked by Python). Quote and value
+fragments are joined only with "…". Transient provider
+errors (429, 500, 502, 503, 504) are retried 3 times with waits of 10, 30
+and 60 s before the next model of the chain; each attempt counts against
+the daily cap.
 
 Chart reading (`--read-charts`, off by default): when a question's top
 evidence is a chart chunk, its crop (sha256 pinned on the chunk) is sent once
@@ -332,7 +352,8 @@ verification rules (`tests/test_answering.py`); `--suite 5d` adds status
 integrity, calculation roles and unit conversion, the sign check, masking,
 rounding, chart flags and cap, the leak guard and pack directories
 (`tests/test_answering.py`, `tests/test_charts.py`); `--suite 5e` adds the
-claim, cell, ask, dash, conflict, attribution and per-field leak rules. The working tree is never edited; it uses the
+claim, cell, ask, dash, conflict, attribution and per-field leak rules,
+page claims, figure grouping, the search copy and chunk hygiene (51 in all). The working tree is never edited; it uses the
 database `tickets_mutation_test`.
 
 ## Tests

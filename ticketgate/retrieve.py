@@ -25,6 +25,11 @@ rows of the best candidates, (3) the query with qualifiers dropped.
 Optional second stage: a cross-encoder reranker scores the top
 `rerank_in` fused candidates against the query and reorders them.
 
+The full-text and exact-match legs compare the query and each chunk in
+their search-normalised forms (docmodel.search_norm: OCR confusables such as
+"3l" = "31"); the dense leg and everything shown or quoted use the stored
+text, which is never altered.
+
 Retrieved text is data. Nothing here acts on what a chunk says.
 All reads go through the access-checked database functions.
 """
@@ -158,7 +163,8 @@ class Retriever:
     # document frequency over the build's chunks (read through the access-checked function)
     def _lower_texts(self) -> list[tuple[str, str]]:
         if self._lower is None:
-            self._lower = [(cid, c["text_norm"].lower()) for cid, c in sorted(self.chunks().items())]
+            # B2: the search-normalised copy (OCR confusables), never the stored text
+            self._lower = [(cid, c["text_search"].lower()) for cid, c in sorted(self.chunks().items())]
         return self._lower
 
     def df(self, term: str, *, word: bool = False) -> int:
@@ -203,7 +209,8 @@ class Retriever:
         cfg = self.config
         dense = R.search_dense(self.conn, self.user_id, self.ticket_id, qvec, cfg.dense_k,
                                build_id=self.build_id)
-        tt_all = text_terms(query)
+        sq = D.search_norm(query)            # B2: both sides of the text and exact legs
+        tt_all = text_terms(sq)
         tt = [w for w in tt_all if not self._common(self.df(w, word=True))]
         text_ignored = [w for w in tt_all if w not in tt]
         text = []
@@ -211,7 +218,7 @@ class Retriever:
             text = [(str(r[0]), float(r[1])) for r in self.conn.execute(
                 "SELECT chunk_id, rank FROM tg.search_text(%s,%s,%s,%s,%s)",
                 (self.user_id, R._u(self.ticket_id), tt, cfg.text_k, R._u(self.build_id))).fetchall()]
-        et = exact_terms(query, cfg.min_number_chars)
+        et = exact_terms(sq, cfg.min_number_chars)
         exact, idf, ignored = self.exact_idf(et) if et else ([], {}, [])
         return {"dense": dense, "text": text, "exact": exact, "text_terms": tt, "exact_terms": et,
                 "exact_idf": idf, "exact_ignored_common": ignored,

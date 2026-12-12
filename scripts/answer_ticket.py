@@ -284,6 +284,8 @@ def main() -> int:
     ap.add_argument("--force", action="store_true", help="send even if an identical call is recorded")
     ap.add_argument("--embedder", choices=["worker", "hash"], default="worker")
     ap.add_argument("--no-rerank", action="store_true")
+    ap.add_argument("--no-fallback", action="store_true",
+                    help="use only the profile's first model: if it fails, stop and report (no fallback model)")
     ap.add_argument("--read-charts", action="store_true",
                     help="send the chart that is a question's top evidence to a vision model (off by default; "
                          "capped per ticket in config/llm.json)")
@@ -380,7 +382,8 @@ def main() -> int:
             emb.release()
             if rer is not None:
                 rer.release()
-        client = L.LLMClient(app, user_id=args.user, ticket_id=ticket, profile=profile, force=args.force)
+        client = L.LLMClient(app, user_id=args.user, ticket_id=ticket, profile=profile, force=args.force,
+                             no_fallback=args.no_fallback)
         try:
             rt = RT.Retriever(conn, args.user, ticket, emb, RT.RetrievalConfig(rerank=rer is not None),
                               build_id=build_id, reranker=rer)
@@ -456,6 +459,7 @@ def main() -> int:
         cmd_line = (f".venv/Scripts/python -I scripts/answer_ticket.py --eml \"{args.eml}\" --provider "
                     f"{args.provider}" + (f" --profile {profile}" if args.provider == "gemini" else "")
                     + f" --questions auto --user {args.user}"
+                    + (" --no-fallback" if args.no_fallback else "")
                     + (" --read-charts" if args.read_charts else ""))
         meta = {
             "email": {"path": args.eml, "sha256": email_sha, "bytes": email_size,

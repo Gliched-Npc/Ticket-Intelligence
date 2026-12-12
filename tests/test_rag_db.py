@@ -239,3 +239,54 @@ def test_hostile_email_is_data(rag, worker_conn):
     total = rt_h.retrieve("Total operating costs 2031")
     top_doc = next(h for h in total["hits"] if h["kind"] != "email_message")
     assert "900" in top_doc["text"]
+
+
+# --- Task 5e B2: a search-normalised copy for the full-text and exact legs ---------------
+
+@pytest.fixture(scope="module")
+def canal(pg, tmp_path_factory):
+    app = db.connect(pg, database=TEST_DATABASE, role="app")
+    srv = FakeClamd("detect")
+    try:
+        sess = S.ScannerSession(host="127.0.0.1", port=srv.port, deadline_s=10,
+                                settings_provider=lambda: FAKE_SETTINGS,
+                                image_provider=lambda: FAKE_IMAGE, git_commit="test").start()
+        raw = F.canal_ticket_eml()
+        res = P.process_email(raw, session=sess, submitted_by="carol", pdfid_deadline_s=60, parse_deadline_s=60)
+        store.persist(app, raw, res, run_record={"test": True})
+    finally:
+        srv.close()
+    report = _build(res.ticket_id, "carol", tmp_path_factory.mktemp("canal_index"))
+    yield {"ticket": res.ticket_id, "user": "carol", "report": report}
+    app.close()
+
+
+def test_b2_query_finds_a_chunk_whose_date_has_an_ocr_confusable(canal, worker_conn, super_conn):
+    rt = RT.Retriever(worker_conn, canal["user"], canal["ticket"], HashEmbedder(),
+                      RT.RetrievalConfig(weak_dense_similarity=-1.0))
+    target = [c for c in rt.chunks().values() if "3l March 2025" in c["text"]]
+    assert len(target) == 1
+    t = target[0]
+    # the stored text and text_norm keep what the document says; only the search copy is normalised
+    assert "3l March 2025" in t["text_norm"] and "31 March 2025" not in t["text"]
+    assert "31 March 2025" in t["text_search"]
+    # before B2: the stored full-text vector and the plain substring miss it; after: both legs find it
+    build = canal["report"]["m6_store"]["build_id"]
+    old, new = super_conn.execute(
+        "SELECT count(*) FILTER (WHERE tsv @@ q), count(*) FILTER (WHERE tsv_search @@ q) "
+        "FROM tg.chunks, plainto_tsquery('english', '31 March 2025') q WHERE build_id = %s",
+        (uuid.UUID(build),)).fetchone()
+    assert (old, new) == (0, 1)
+    assert "31 march 2025" not in t["text_norm"].lower()
+    res = rt.retrieve("31 March 2025")
+    top = next(h for h in res["hits"] if h["kind"] != "email_message")
+    assert top["chunk_id"] == t["chunk_id"] and top["scores"]["text_rank"] == 1, res["hits"][:2]
+    res = rt.retrieve('Which year ended "31 March 2025"?')
+    hit = next(h for h in res["hits"] if h["chunk_id"] == t["chunk_id"])
+    assert hit["scores"]["exact_rank"] == 1 and "31 March 2025" in hit["scores"]["exact_terms"]
+    # the hit shows the stored text, not the search copy
+    assert "3l March 2025" in hit["text"]
+    # the query side is normalised too: a confusable in the question meets the same form
+    res = rt.retrieve("year ended 3l March 2025")
+    terms = res["rounds"][0]["text_terms"] + res["rounds"][0]["text_ignored_common"]
+    assert "31" in terms and "3l" not in terms, res["rounds"][0]

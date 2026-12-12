@@ -22,7 +22,7 @@ from dataclasses import dataclass
 from ticketgate import docmodel as D
 
 NATIVE_VERSION = "native-text/1"
-FROZEN_VERSION = "frozen-run/1"
+FROZEN_VERSION = "frozen-run/2"   # 2: figure OCR lines kept with boxes (B1); no header promotion (B3)
 
 
 class AdapterError(Exception):
@@ -387,7 +387,7 @@ def _number_and_label_pages(pages: list[D.Page]) -> None:
 # ---------------------------------------------------------------------------
 
 HEADING_LABELS = {"paragraph_title", "doc_title", "figure_title", "chart_title", "table_title"}
-OTHER_LABELS = {"header", "footer", "number"}
+OTHER_LABELS = set(D.FURNITURE_LABELS)    # page furniture: never chunk text or a heading (B3)
 VISUAL_LABELS = {"image", "chart", "header_image", "table"}
 
 _CLASS_MAP_PREFIX = [
@@ -525,7 +525,6 @@ class FrozenRunAdapter:
         if [p.physical for p in pages] != list(range(1, len(pages) + 1)):
             raise FrozenRunMismatch("page results are not a complete 1..N sequence")
         D.mark_running_headers(pages)
-        _promote_page_titles(pages)
         _link_continuations(pages)
         aux_manifest = D.canonical_json(dict(sorted(aux.items())))
         binding = {
@@ -675,7 +674,11 @@ class FrozenRunAdapter:
                                   provenance=D.PROV_OCR, words=_words(lines),
                                   chart={"status": D.CHART_NOT_READ, "source_status": c["status"],
                                          "region": c["region"], "crop": crop_rel,
-                                         "crop_sha256": crop_sha, "caption": None}))
+                                         "crop_sha256": crop_sha, "caption": None,
+                                         # B1: the OCR lines with their boxes, for geometry grouping
+                                         "ocr_lines": [{"text": l["text"], "box": [float(v) for v in l["box"]],
+                                                        "score": l["score"]} for l in
+                                                       sorted(lines, key=lambda l: (l["box"][1], l["box"][0]))]}))
         reading_order(blocks, size[0])
         _attach_captions(blocks, size)
         page.blocks = blocks
@@ -851,16 +854,6 @@ def _attach_captions(blocks: list[D.Block], size: list[float]) -> None:
         if best is not None:
             b.chart["caption"] = best.text
             b.chart["caption_block"] = best.block_id
-
-
-def _promote_page_titles(pages: list[D.Page]) -> None:
-    """A block the layout model calls a page 'header' that does NOT repeat
-    across pages is a page title, not furniture: make it a heading (flagged)."""
-    for p in pages:
-        for b in p.blocks:
-            if b.label == "header" and b.kind == D.KIND_OTHER and D.FLAG_RUNNING not in b.flags:
-                b.kind = D.KIND_HEADING
-                b.flags.append("kind_was:other")
 
 
 def _link_continuations(pages: list[D.Page]) -> None:

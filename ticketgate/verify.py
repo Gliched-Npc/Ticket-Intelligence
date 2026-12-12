@@ -41,7 +41,6 @@ Nothing here trusts the model: every check reads the pack and the database.
 from __future__ import annotations
 
 import re
-import unicodedata
 from decimal import Decimal, InvalidOperation, ROUND_HALF_EVEN, ROUND_HALF_UP, localcontext
 
 from ticketgate import answer as A
@@ -427,28 +426,13 @@ def leak_check(texts: list[str], data_texts: list[str]) -> list[str]:
 
 # --- quotes, claims, asks, cells, conflicts (Task 5e) -------------------------------
 
-_DASHES = "‐‑‒–—―−"
-_QUOTES = {"‘": "'", "’": "'", "‚": "'", "‛": "'", "“": '"', "”": '"',
-           "„": '"', "′": "'", "´": "'"}
-_L_DIGIT = re.compile(r"(?<=\d)[lI]|[lI](?=\d)")
-_O_DIGIT = re.compile(r"(?<=\d)[oO]|[oO](?=\d)")
-_Q_WORD = re.compile(r"(?<=[^\W\d_])q(?=[^\W\d_])")
-
-
 def norm_quote(s: str) -> str:
-    """The form quotes and cited text are compared in: Unicode NFKC,
-    typographic quotes and dashes made plain, whitespace collapsed, and the
-    OCR confusables l/I = 1 and o/O = 0 next to a digit, q = g inside a word.
-    Applied to both sides, so "3l March" in a chunk matches "31 March"."""
-    s = unicodedata.normalize("NFKC", s or "")
-    s = "".join(_QUOTES[ch] if ch in _QUOTES else ("-" if ch in _DASHES else ch) for ch in s)
-    s = re.sub(r"\s+", " ", s).strip()
-    for _ in range(8):
-        t = _O_DIGIT.sub("0", _L_DIGIT.sub("1", s))
-        if t == s:
-            break
-        s = t
-    return _Q_WORD.sub("g", s)
+    """The form quotes and cited text are compared in: docmodel.search_norm
+    (NFKC, plain quotes and dashes, whitespace collapsed, OCR confusables
+    l/I = 1 and o/O = 0 next to a digit, q = g inside a word). Applied to
+    both sides, so "3l March" in a chunk matches "31 March". The search legs
+    use the same function (B2)."""
+    return D.search_norm(s)
 
 
 def norm_label(s: str) -> str:
@@ -624,6 +608,42 @@ def _check_cell(cl: dict, ch: dict, ctx: _Ctx, value_raw: str, rec: dict) -> Non
         p.append(f"value {value_raw!r} is not the stored cell value {cell['raw']!r}")
 
 
+_PAGE_VALUE = re.compile(r"^(?:(printed|physical|pdf)\s+)?(?:page\s+|p\.\s*)?([0-9]+|[ivxlcdm]+)\.?$", re.I)
+
+
+def _check_page(cl: dict, c: str, ctx: _Ctx, rec: dict) -> None:
+    """B4: a claim about where evidence sits is checked against the cited
+    chunk's page metadata (physical page, printed label), never its text.
+    "printed" names the printed label only, "physical"/"pdf" the physical
+    page only; a bare page may be either."""
+    p = rec["problems"]
+    value = cl["value"].strip()
+    if not value:
+        p.append("a page claim must give the page as its value")
+        return
+    ch = ctx.chunk_of(c)
+    if ch is None or (ch["page_physical"] is None and not ch["page_printed"]):
+        p.append(f"{c} has no page: a page claim must cite a document chunk")
+        return
+    m = _PAGE_VALUE.match(norm_quote(value))
+    if not m:
+        p.append(f"page {value!r} is not a page number")
+        return
+    which, num = (m.group(1) or "").casefold(), m.group(2).casefold()
+    phys = str(ch["page_physical"]) if ch["page_physical"] is not None else None
+    prin = norm_quote(ch["page_printed"]).casefold() if ch["page_printed"] else None
+    matched = None
+    if which != "printed" and phys is not None and num.lstrip("0") == phys:
+        matched = "physical"
+    elif which not in ("physical", "pdf") and prin is not None and num == prin:
+        matched = "printed"
+    if matched is None:
+        p.append(f"page {value!r} is not the cited chunk's page (physical {ch['page_physical']}, "
+                 f"printed {ch['page_printed'] or 'none'})")
+        return
+    rec["page"] = {"page_physical": ch["page_physical"], "page_printed": ch["page_printed"], "matched": matched}
+
+
 def check_claim(cl: dict, ctx: _Ctx, computed: list) -> dict:
     """One claim: its citation, its verbatim quote (holding the claimed value
     or label), its numbers, its table cell and, for an email message, the
@@ -641,7 +661,9 @@ def check_claim(cl: dict, ctx: _Ctx, computed: list) -> dict:
     vt = cl["value_type"] if "value_type" in cl and cl["value_type"] in A.VALUE_TYPES else (
         "number" if value else "none")
     qp: list[str] = []                       # quote problems (forgiven by a verified cell)
-    if not norm_quote(q):
+    if not norm_quote(q) and vt == "page":
+        pass                                 # a page claim is checked on page metadata; no quote needed
+    elif not norm_quote(q):
         qp.append("quote missing")
     elif not quote_in(q, src):
         others = ctx.where_quote(q, c)
@@ -660,14 +682,21 @@ def check_claim(cl: dict, ctx: _Ctx, computed: list) -> dict:
     qkeys = {("num", n["value"]) for n in qn}
     qvals = [n["value"] for n in qn]
     nq = norm_quote(q).casefold()
-    if value and not is_dash(value):
+    if vt == "page":
+        _check_page(cl, c, ctx, rec)
+        if "page" in rec:                    # the checked page supports the claim's text
+            for n in numbers_in(value):
+                if n["value"] is not None:
+                    qkeys.add(("num", n["value"]))
+    elif value and not is_dash(value):
         if vt == "date":
             if not is_date(value):
                 p.append(f"value {value!r} is typed as a date but is not a date")
             elif norm_quote(value).casefold() not in nq:
                 qp.append(f"date {value!r} is not in the quote")
         elif vt == "text":
-            if norm_quote(value).casefold() not in nq:
+            # B6: a value spanning fragments joins them with "…", fragments in order in the quote
+            if norm_quote(value).casefold() not in nq and not quote_in(value.casefold(), q.casefold()):
                 qp.append(f"value {value!r} is not in the quote")
         else:
             vq = [n for n in numbers_in(norm_quote(value)) if n["value"] is not None]   # one explicit value
@@ -736,9 +765,60 @@ def check_claim(cl: dict, ctx: _Ctx, computed: list) -> dict:
     return rec
 
 
-def check_asks(a: dict, q: dict, ctx: _Ctx, computed: list) -> tuple[list[dict], list[str]]:
+_UNIT_ASK = re.compile(r"\bunits?\b", re.I)
+_SIGN_ASK = re.compile(r"\bsigns?\b", re.I)
+
+
+def _unit_text(u: str) -> str:
+    return re.sub(r"[\s'’]+", "", norm_quote(u).casefold())
+
+
+def unit_in_answer(unit: str, answer: str) -> bool:
+    """The unit as written ("£m", "£000"), or wrapped around a number: a
+    currency symbol before it and the scale after it ("£28,873m",
+    "£(181,784)m", "£ 900 m")."""
+    u, t = _unit_text(unit), _unit_text(answer)
+    if u in t:
+        return True
+    m = re.fullmatch(r"([£$€])(.+)", u)
+    if not m:
+        return False
+    cur, scale = re.escape(m.group(1)), re.escape(m.group(2))
+    spaced = norm_quote(answer).casefold()
+    return re.search(cur + r"\s?[-−(]*\d[\d,.]*\)?\s?" + scale + r"(?![a-z0-9])", spaced) is not None
+
+
+def check_constraint(k: dict, e: dict, a: dict, cited: dict, sign_flags: list[str]) -> tuple[str, list[str], list[str]]:
+    """B5: a constraint ask needs no claim. Python checks what it can:
+    a unit constraint (the unit of every cited table appears in the answer),
+    a sign constraint (no sign difference between the text and Python's
+    result). Returns (status, problems, notes)."""
+    words = f"{k['ask']} {k['quote']}"
+    problems, notes, checked = [], [], False
+    if _UNIT_ASK.search(words):
+        checked = True
+        ans = a["answer_model_text"] if "answer_model_text" in a else a["answer"]
+        for c, ch in cited.items():
+            if ch["kind"] in ("table", "table_row"):
+                u = _unit_of(ch)
+                if u and not unit_in_answer(u, ans):
+                    problems.append(f"constraint: the unit {u!r} of {c} is not in the answer")
+    if _SIGN_ASK.search(words):
+        checked = True
+        problems += [f"constraint: {f}" for f in sign_flags]
+    if not checked:
+        notes.append("constraint: not checked by Python (followed as the model states)")
+    status = e["status"]
+    if problems and status == "supported":
+        status = "partly"
+    return status, problems, notes
+
+
+def check_asks(a: dict, q: dict, ctx: _Ctx, computed: list, cited: dict | None = None,
+               sign_flags: list[str] | None = None) -> tuple[list[dict], list[str]]:
     """A2: one entry per ask of the question; each ask's status is what its
-    verified claims support, never more than the model said."""
+    verified claims support, never more than the model said. B5: a
+    constraint ask needs no claim (see check_constraint)."""
     flags = []
     given = {}
     for e in a["asks"] if "asks" in a and isinstance(a["asks"], list) else []:
@@ -752,10 +832,22 @@ def check_asks(a: dict, q: dict, ctx: _Ctx, computed: list) -> tuple[list[dict],
             flags.append(f"ask {k} is not an ask of this question: ignored")
     out = []
     for k in A.asks_of(q):
-        rec = {"ask_id": k["ask_id"], "ask": k["ask"], "quote": k["quote"], "model_status": None,
-               "status": "not_supported", "claims": [], "problems": []}
+        rec = {"ask_id": k["ask_id"], "ask": k["ask"], "quote": k["quote"], "kind": A.ask_kind(k),
+               "model_status": None, "status": "not_supported", "claims": [], "problems": [], "notes": []}
         if k["ask_id"] not in given:
             rec["problems"].append("no entry for this ask in the answer")
+        elif rec["kind"] == "constraint":
+            e = given[k["ask_id"]]
+            rec["model_status"] = e["status"]
+            rec["claims"] = [check_claim(cl, ctx, computed) for cl in e["claims"]]
+            st, cp, notes = check_constraint(k, e, a, cited or {}, sign_flags or [])
+            if any(not r["verified"] for r in rec["claims"]) and st == "supported":
+                st = "partly"
+                cp.append("a claim given for this constraint does not verify")
+            rec["status"], rec["notes"] = st, notes
+            rec["problems"] += cp
+            if rec["status"] != e["status"]:
+                rec["problems"].append(f"status {e['status']} downgraded to {rec['status']}")
         else:
             e = given[k["ask_id"]]
             rec["model_status"] = e["status"]
@@ -933,7 +1025,8 @@ def verify_answers(obj: dict, pack: A.Pack, prompt: str, *, reduced: set, fallba
         a["calculations"] = calcs
         a["calculated"] = [c["rendered"] for c in calcs if c["rendered"]]
         # 3b. asks and their quote-backed claims (A1, A1b, A2, A3, A5); conflicts (A4)
-        a["asks"], ask_flags = check_asks(a, q, ctx, computed_exact)
+        a["asks"], ask_flags = check_asks(a, q, ctx, computed_exact, cited_chunks,
+                                          [f for f in flags if "(sign differs)" in f])
         flags += ask_flags
         a["conflicts"], conf_flags, _ = check_conflicts(a, ctx)
         flags += conf_flags
@@ -1026,6 +1119,9 @@ def verify_answers(obj: dict, pack: A.Pack, prompt: str, *, reduced: set, fallba
             if ch["kind"] == "chart":
                 flags.append(f"{c} is a chart or image region that was not read; values come from OCR "
                              f"words in no guaranteed order")
+            if ch["kind"] == "figure_text":
+                flags.append(f"{c} is figure text grouped by position (OCR lines paired by geometry; no model "
+                             f"read the image): each value-label pairing is approximate")
         a["approximate_sources"] = [c for c, ch in cited_chunks.items() if ch["kind"] == KIND_CHART_READING]
         if a["approximate_sources"]:
             flags.append(f"{FLAG_APPROX}: {', '.join(a['approximate_sources'])}")

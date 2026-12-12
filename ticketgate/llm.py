@@ -345,12 +345,13 @@ class Disclosure:
 class LLMClient:
     def __init__(self, conn, *, user_id: str, ticket_id: str, profile: str,
                  config: dict | None = None, providers: dict | None = None,
-                 force: bool = False, sleep=time.sleep, now=None):
+                 force: bool = False, sleep=time.sleep, now=None, no_fallback: bool = False):
         self.conn, self.user_id, self.ticket_id = conn, user_id, ticket_id
         self.cfg = config or load_config()
         if profile not in self.cfg["profiles"]:
             raise LLMError(f"unknown profile {profile!r}; known: {sorted(self.cfg['profiles'])}")
         self.profile = profile
+        self.no_fallback = no_fallback      # only the profile's first model; a failure is reported, not replaced
         self.force = force
         self.sleep = sleep
         self.now = now or (lambda: dt.datetime.now(dt.timezone.utc))
@@ -362,7 +363,8 @@ class LLMClient:
     # --- configuration -----------------------------------------------------
     def chain(self) -> list[ModelSpec]:
         out = []
-        for key in self.cfg["profiles"][self.profile]["chain"]:
+        keys = self.cfg["profiles"][self.profile]["chain"]
+        for key in keys[:1] if self.no_fallback else keys:
             m = self.cfg["models"][key]
             out.append(ModelSpec(key=key, provider=m["provider"], model_id=m["model_id"], cfg=m))
         return out

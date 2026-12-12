@@ -49,6 +49,9 @@ QUALITY_CLASSES = (Q_AGREED, Q_STAGE1_ONLY, Q_STAGE1_SELECTED, Q_STAGE2_SELECTED
                    Q_UNRESOLVED, Q_FAILED)
 
 FLAG_RUNNING = "running_header_footer"
+# Layout labels for page furniture (B3): kept as metadata of the page's
+# chunks, never chunk text and never a heading.
+FURNITURE_LABELS = ("header", "footer", "number")
 CHART_NOT_READ = "not read"
 
 # Dash-like glyphs that cleaning maps to "-" (in text_norm only).
@@ -63,6 +66,33 @@ def clean_text(raw: str) -> str:
     t = t.replace(" ", " ").replace(" ", " ")
     t = _DASH_RE.sub("-", t)
     return _WS_RE.sub(" ", t).strip()
+
+
+# Search-normalised form (Task 5e A1, B2): the OCR confusables. Used to
+# compare quotes with cited text and, as chunks' text_search, by the
+# full-text and exact-match search legs only; never stored over the text.
+_SN_DASHES = "\u2010\u2011\u2012\u2013\u2014\u2015\u2212"
+_SN_QUOTES = {"\u2018": "'", "\u2019": "'", "\u201a": "'", "\u201b": "'", "\u201c": '"', "\u201d": '"',
+              "\u201e": '"', "\u2032": "'", "\u00b4": "'"}
+_SN_L_DIGIT = re.compile(r"(?<=\d)[lI]|[lI](?=\d)")
+_SN_O_DIGIT = re.compile(r"(?<=\d)[oO]|[oO](?=\d)")
+_SN_Q_WORD = re.compile(r"(?<=[^\W\d_])q(?=[^\W\d_])")
+
+
+def search_norm(s: str) -> str:
+    """Unicode NFKC, typographic quotes and dashes made plain, whitespace
+    collapsed, and the OCR confusables l/I = 1 and o/O = 0 next to a digit,
+    q = g inside a word. Applied to both sides of a comparison, so "3l March"
+    in a chunk matches "31 March" in a query or quote."""
+    s = unicodedata.normalize("NFKC", s or "")
+    s = "".join(_SN_QUOTES[ch] if ch in _SN_QUOTES else ("-" if ch in _SN_DASHES else ch) for ch in s)
+    s = re.sub(r"\s+", " ", s).strip()
+    for _ in range(8):
+        t = _SN_O_DIGIT.sub("0", _SN_L_DIGIT.sub("1", s))
+        if t == s:
+            break
+        s = t
+    return _SN_Q_WORD.sub("g", s)
 
 
 def sha256_text(text: str) -> str:

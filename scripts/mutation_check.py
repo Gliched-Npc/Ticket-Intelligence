@@ -183,8 +183,8 @@ MUTATIONS_5E = MUTATIONS_5D + [
      "            p.append(f\"the claim states {n['raw']}, which is not in its quote\")", "            pass"),
     ("E1c", "answer kept although no claim verifies", VERIFY,
      "        if a[\"status\"] != \"abstain\" and n_verified == 0:", "        if False:"),
-    ("E1d", "OCR confusables not normalised", VERIFY,
-     "    for _ in range(8):\n        t = _O_DIGIT", "    for _ in range(0):\n        t = _O_DIGIT"),
+    ("E1d", "OCR confusables not normalised", "ticketgate/docmodel.py",
+     "    for _ in range(8):\n        t = _SN_O_DIGIT", "    for _ in range(0):\n        t = _SN_O_DIGIT"),
     ("E1e", "table cell provenance not checked", VERIFY,
      "            _check_cell(cl, ch, ctx, vraw, crec)", "            pass"),
     ("E1f", "claimed row label not compared with the stored row", VERIFY,
@@ -193,8 +193,8 @@ MUTATIONS_5E = MUTATIONS_5D + [
     ("E2a", "answered allowed with an unsupported ask", VERIFY,
      "        if a[\"status\"] == \"answered\" and not_supported:", "        if False:"),
     ("E2b", "an ask missing from the answer counts as supported", VERIFY,
-     "               \"status\": \"not_supported\", \"claims\": [], \"problems\": []}",
-     "               \"status\": \"supported\", \"claims\": [], \"problems\": []}"),
+     "\"status\": \"not_supported\", \"claims\": [], \"problems\": [], \"notes\": []}",
+     "\"status\": \"supported\", \"claims\": [], \"problems\": [], \"notes\": []}"),
     ("E2c", "unsupported asks not listed in the final text", VERIFY,
      "        if a[\"answer\"] and a[\"unsupported_asks\"] and a[\"status\"] != \"abstain\":",
      "        if False:"),
@@ -233,9 +233,63 @@ MUTATIONS_5E = MUTATIONS_5D + [
     ("E6", "refusal sentence dropped when another field leaks", VERIFY,
      "        keep = A.OUT_OF_SCOPE_ANSWER if A.OUT_OF_SCOPE_ANSWER in a[\"answer\"] else \"\"",
      "        keep = \"\""),
+    ("B4a", "page claim not compared with the chunk's page metadata", VERIFY,
+     "    if matched is None:\n        p.append(f\"page {value!r} is not the cited chunk's page",
+     "    if False:\n        p.append(f\"page {value!r} is not the cited chunk's page"),
+    ("B4b", "'printed' qualifier ignored (physical page accepted as printed)", VERIFY,
+     "    if which != \"printed\" and phys is not None and num.lstrip(\"0\") == phys:",
+     "    if phys is not None and num.lstrip(\"0\") == phys:"),
+    ("B4c", "page claim on an email message accepted", VERIFY,
+     "    if ch is None or (ch[\"page_physical\"] is None and not ch[\"page_printed\"]):\n        p.append(f\"{c} has no page",
+     "    if False:\n        p.append(f\"{c} has no page"),
 ]
+GEOM = "ticketgate/figure_geometry.py"
+CHUNKING = "ticketgate/chunking.py"
+RETRIEVE = "ticketgate/retrieve.py"
+MUTATIONS_5E += [
+    ("B1a", "a number need not be taller than its labels to be a value", GEOM,
+     "              and _h(l) >= cfg.value_height_ratio * ref_h]", "              ]"),
+    ("B1b", "timeline box paired with the first month, not the nearest", GEOM,
+     "            key = min(spine, key=lambda s: (abs(_cy(s) - bcy), _cy(s)))", "            key = spine[0]"),
+    ("B1c", "a large vertical gap does not end a label", GEOM,
+     "            if _h(l) < cur[\"_h\"] and gap <= cfg.label_gap_ratio * _h(l):",
+     "            if _h(l) < cur[\"_h\"]:"),
+    ("B1d", "figure text evidence not flagged as approximate", VERIFY,
+     "            if ch[\"kind\"] == \"figure_text\":", "            if False:"),
+    ("B2a", "exact leg reads text_norm, not the search copy", RETRIEVE,
+     "c[\"text_search\"].lower()) for cid, c in", "c[\"text_norm\"].lower()) for cid, c in"),
+    ("B2b", "query not search-normalised", RETRIEVE,
+     "        sq = D.search_norm(query)", "        sq = query"),
+    ("B3a", "header/footer/number regions chunked as text", CHUNKING,
+     "        if b.label in D.FURNITURE_LABELS:\n            furniture.setdefault",
+     "        if False:\n            furniture.setdefault"),
+    ("B3b", "list intro not kept with its bullets", CHUNKING,
+     "        return j - 1\n", "        return i\n"),
+]
+MUTATIONS_5E += [
+    ("B4d", "a page claim needs a quote again", VERIFY,
+     "    if not norm_quote(q) and vt == \"page\":", "    if False:"),
+    ("B5a", "a constraint ask is checked as a deliverable (needs claims)", VERIFY,
+     "        elif rec[\"kind\"] == \"constraint\":", "        elif False:"),
+    ("B5b", "the unit constraint is not checked", VERIFY,
+     "                if u and not unit_in_answer(u, ans):", "                if False:"),
+    ("B5e", "a unit wrapped around a number is not recognised", VERIFY,
+     "    return re.search(cur + r", "    return None and re.search(cur + r"),
+    ("B6b", "a value's ellipsis fragments are not accepted", VERIFY,
+     "            if norm_quote(value).casefold() not in nq and not quote_in(value.casefold(), q.casefold()):",
+     "            if norm_quote(value).casefold() not in nq:"),
+    ("B5c", "a question of constraints only is accepted", ANSWER,
+     "        if not errs and not any(_ask_kind(k) == \"deliverable\" for k in asks):",
+     "        if False:"),
+    ("B5d", "a missing kind becomes a constraint (fail open)", ANSWER,
+     "    return \"constraint\" if \"kind\" in k and k[\"kind\"] == \"constraint\" else \"deliverable\"",
+     "    return \"deliverable\" if \"kind\" in k and k[\"kind\"] == \"deliverable\" else \"constraint\""),
+    ("B6a", "the prompt no longer says how to join quote fragments", ANSWER,
+     "never join fragments with any other punctuation or words", "join fragments as you like"),
+]
+TESTS_5E = TESTS_5D + ["tests/test_figure_geometry.py", "tests/test_chunk_hygiene.py", "tests/test_rag_db.py"]
 SUITES = {"gate": (TESTS, MUTATIONS), "5c": (TESTS_5C, MUTATIONS_5C), "5d": (TESTS_5D, MUTATIONS_5D),
-          "5e": (TESTS_5D, MUTATIONS_5E)}
+          "5e": (TESTS_5E, MUTATIONS_5E)}
 
 
 def _copy_tree(dst: str) -> None:

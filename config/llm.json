@@ -76,10 +76,10 @@
    "licence_sha256": "832dd9e00a68dd83b3c3fb9f5588dad7dcf337a0db50f7d9483f310cd292e92e",
    "details": "7.6B, Q4_K_M, gguf; 28 layers, 4 KV heads x 128: 56 KiB of f16 KV cache per token",
    "daily_cap": 100000,
-   "num_ctx": 8192,
+   "num_ctx": 16384,
    "prompt_token_budget": 5500,
-   "max_output_tokens": 2048,
-   "num_ctx_note": "4.7 GB weights + 8,192 x 56 KiB = 0.47 GB KV cache, inside the 6.7 GB VRAM budget",
+   "max_output_tokens": 8192,
+   "num_ctx_note": "4.7 GB weights + 16,384 x 56 KiB = 0.94 GB KV cache, inside the 6.7 GB VRAM budget; prompt budget 5,500 + output 8,192 = 13,692 <= 16,384 (raised 2026-12-12 from 8,192 / 2,048: the real ticket's answer needs ~8.5-10k output tokens; decided by the user)",
    "token_count": "estimate: ceil(chars / 3), conservative; Ollama has no tokenize endpoint",
    "keep_alive": 0,
    "keep_alive_note": "0 = unload right after each call, so the GPU workers used by retrieval never share the card with the model"

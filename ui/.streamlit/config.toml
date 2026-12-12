@@ -1,0 +1,27 @@
+# Dashboard server settings (read when streamlit runs with ui/ as the working
+# directory; the documented command also passes --server.address).
+[server]
+address = "127.0.0.1"
+port = 8501
+headless = true
+maxUploadSize = 60
+enableXsrfProtection = true
+enableCORS = true
+fileWatcherType = "none"
+runOnSave = false
+enableStaticServing = false
+
+[browser]
+gatherUsageStats = false
+serverAddress = "127.0.0.1"
+
+[client]
+showErrorDetails = "none"
+toolbarMode = "minimal"
+showErrorLinks = false
+
+[runner]
+magicEnabled = false
+
+[logger]
+level = "warning"

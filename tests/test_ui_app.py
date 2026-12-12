@@ -1,0 +1,334 @@
+"""The dashboard rendered through Streamlit's AppTest: token gate, inert
+untrusted text, RED tickets, and one end-to-end run (upload -> Fake answers ->
+run view -> ask box) against a separate test database.
+
+Run with ui/.venv (the end-to-end test also needs Postgres, clamd and the
+pipeline's .venv; it is marked clamd):
+
+    ui/.venv/Scripts/python -m pytest tests/test_ui_app.py
+    CLAMD_TESTS=1 ui/.venv/Scripts/python -m pytest tests/test_ui_app.py
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import struct
+import subprocess
+import sys
+import zlib
+
+import pytest
+
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+UI = os.path.join(ROOT, "ui")
+if UI not in sys.path:
+    sys.path.insert(0, UI)
+
+import core as C  # noqa: E402
+import streamlit as st  # noqa: E402
+from streamlit import config as st_config  # noqa: E402
+from streamlit.testing.v1 import AppTest  # noqa: E402
+
+APP = os.path.join(UI, "app.py")
+TOKEN = "test-token-" + "0123456789abcdef"
+TICKET = "11111111-2222-4333-8444-555555555555"
+RUN = "20261212T120000Z-abc123"
+CHUNK = "aaaaaaaa-2222-4333-8444-555555555555"
+MSG_CHUNK = "bbbbbbbb-2222-4333-8444-555555555555"
+PAYLOAD = "<script>alert('xss')</script><img src=x onerror=alert(1)> ![t](http://example.invalid/t.png)"
+TEST_DB = "tickets_ui_test"
+
+
+def png_bytes() -> bytes:
+    def chunk(tag, data):
+        return struct.pack(">I", len(data)) + tag + data + struct.pack(">I", zlib.crc32(tag + data) & 0xFFFFFFFF)
+    raw = b"".join(b"\x00" + b"\xff\xff\xff" * 4 for _ in range(4))
+    return (C.PNG_SIG + chunk(b"IHDR", struct.pack(">IIBBBBB", 4, 4, 8, 2, 0, 0, 0))
+            + chunk(b"IDAT", zlib.compress(raw)) + chunk(b"IEND", b""))
+
+
+@pytest.fixture
+def env(tmp_path, monkeypatch):
+    out, vault = tmp_path / "out", tmp_path / "vault"
+    out.mkdir()
+    vault.mkdir()
+    monkeypatch.setenv("UI_OUT_ROOT", str(out))
+    monkeypatch.setenv("UI_VAULT", str(vault))
+    monkeypatch.setenv("UI_TOKEN", TOKEN)
+    st_config.set_option("server.address", "127.0.0.1")
+    st.cache_data.clear()
+    return out, vault
+
+
+def element_types(at) -> list[str]:
+    """Type names of every element and block in the rendered tree."""
+    found = []
+
+    def walk(node):
+        found.append(str(node.type) if hasattr(node, "type") else type(node).__name__)
+        kids = node.children if hasattr(node, "children") else {}
+        for k in (kids.values() if isinstance(kids, dict) else kids):
+            walk(k)
+    walk(at._tree)
+    return found
+
+
+def rendered(at) -> dict[str, list[str]]:
+    """Every value the app rendered, by element kind."""
+    out: dict[str, list[str]] = {}
+
+    def add(kind, val):
+        out.setdefault(kind, []).append(str(val))
+    for kind in ("text", "markdown", "caption", "code", "title", "header", "subheader", "error", "warning",
+                 "info", "success", "exception", "json", "metric"):
+        for e in getattr(at, kind):
+            add(kind, e.value)
+    for e in at.dataframe:
+        add("dataframe", e.value.to_csv())
+    for e in at.expander:
+        add("expander", e.label)
+    for e in at.selectbox:
+        add("selectbox", "|".join(str(o) for o in e.options))
+    for t in element_types(at):
+        if t in ("html", "iframe", "unsafe_html"):
+            add("html", t)
+    return out
+
+
+def login(at, token=TOKEN):
+    at.run()
+    at.text_input(key="token_input").input(token)
+    at.button(key="token_open").click().run()
+    return at
+
+
+def write_pack(out, ticket=TICKET, run=RUN, question="What is the total?", answer="The total is 42.",
+               thread_from="Ops <ops@example.test>"):
+    d = out / ticket / run
+    (d / "pages").mkdir(parents=True)
+    (d / "pages" / "abcdef01_p001.png").write_bytes(png_bytes())
+    doc = {"ticket_id": ticket, "run_id": run, "generated_at": "2026-12-12T12:00:00+00:00",
+           "build_id": "99999999-2222-4333-8444-555555555555",
+           "email": {"path": "C:\\Users\\x\\mail.eml", "sha256": "a" * 64, "bytes": 10, "sha256_after_run": "a" * 64},
+           "answers": [{"qid": "Q1", "question": question, "question_message": "M1", "status": "answered",
+                        "model_status": "answered", "answer": answer,
+                        "citations": [{"citation": "C1", "chunk_id": CHUNK, "kind": "paragraph", "page_physical": 1,
+                                       "attachment": "report.pdf", "readback": "ok",
+                                       "page_image": "pages/abcdef01_p001.png"}],
+                        "calculations": [{"description": "sum", "operation": "sum", "model_result": "42",
+                                          "python_result": "42", "unit": "£000", "matches_model": True,
+                                          "operands": [{"role": "a", "value": "40", "chunk": "C1", "unit": "£000"}],
+                                          "problems": [], "conversions": []}],
+                        "flags": ["flag: " + question], "missing_evidence": [], "conflicts": [],
+                        "asks": [], "numbers_unsupported": [], "low_confidence_sources": []}],
+           "status_counts": {"answered": 1, "partly": 0, "abstain": 0},
+           "thread": [{"id": "M1", "from": thread_from, "date_as_written": "Mon, 07 Jul 2031 09:15:00 +0100",
+                       "position": 1, "source": "mime", "chunk_id": MSG_CHUNK}],
+           "calls": [{"purpose": "answer", "provider": "fake", "model": "fake", "tokens_in": 1, "tokens_out": 1}],
+           "disclosure": {"profile": "fake", "bytes_sent": 0, "cost": 0},
+           "answer_model": {"provider": "fake", "model": "fake", "fallback": False, "replayed": False},
+           "schema_status": "valid", "stage_seconds": {"gate": 1.0, "total": 2.0}, "readback": {"ok": True}}
+    (d / "answers.json").write_text(json.dumps(doc), encoding="utf-8")
+    (d / "answers.md").write_text("# x\n\n## Models, calls and data sent\n\n- Profile `fake`\n- Bytes sent 0\n\n"
+                                  "## Next\n", encoding="utf-8")
+    (out / ticket / "LATEST").write_text(run)
+    return d
+
+
+def open_run(at, ticket, run, kind="out"):
+    at.session_state["sel"] = {"ticket": ticket, "run": run, "kind": kind}
+    at.session_state["page"] = "Run view"
+    at.run()
+    return at
+
+
+# --- token gate ------------------------------------------------------------------------
+
+def test_missing_token_shows_nothing(env, monkeypatch):
+    out, _ = env
+    write_pack(out)
+    monkeypatch.setenv("UI_TOKEN", "")
+    at = AppTest.from_file(APP, default_timeout=60).run()
+    r = rendered(at)
+    assert any("UI_TOKEN is not configured" in e for e in r["error"])
+    assert set(r) == {"error"}
+    assert len(at.text_input) == 0 and len(at.radio) == 0
+
+
+def test_short_token_counts_as_missing(env, monkeypatch):
+    monkeypatch.setenv("UI_TOKEN", "short")
+    at = AppTest.from_file(APP, default_timeout=60).run()
+    assert set(rendered(at)) == {"error"}
+
+
+def test_wrong_token_shows_nothing(env):
+    out, _ = env
+    write_pack(out)
+    at = login(AppTest.from_file(APP, default_timeout=60), token=TOKEN + "x")
+    r = rendered(at)
+    assert "Wrong token." in r["error"]
+    assert len(at.radio) == 0 and len(at.dataframe) == 0
+    assert TICKET not in json.dumps(r)
+    at.session_state["sel"] = {"ticket": TICKET, "run": RUN, "kind": "out"}   # a forged selection
+    at.run()
+    assert TICKET not in json.dumps(rendered(at)) and len(at.dataframe) == 0
+
+
+def test_not_bound_to_loopback_refuses(env):
+    st_config.set_option("server.address", "0.0.0.0")
+    try:
+        at = AppTest.from_file(APP, default_timeout=60).run()
+        assert set(rendered(at)) == {"error"} and len(at.text_input) == 0
+    finally:
+        st_config.set_option("server.address", "127.0.0.1")
+
+
+def test_right_token_opens_and_the_token_is_never_rendered(env):
+    out, _ = env
+    write_pack(out)
+    at = login(AppTest.from_file(APP, default_timeout=60))
+    assert at.radio(key="page").value == "Runs"
+    assert TICKET in at.dataframe[0].value.to_csv()
+    assert TOKEN not in json.dumps(rendered(at))
+
+
+# --- untrusted text --------------------------------------------------------------------------
+
+def test_xss_payload_in_email_and_document_text_is_inert(env, monkeypatch):
+    out, _ = env
+    write_pack(out, question="Total " + PAYLOAD + "?", answer="Answer " + PAYLOAD,
+               thread_from="Evil " + PAYLOAD + " <evil@example.test>")
+
+    def fake_backend(args, timeout=120.0):
+        assert args[0] == "texts"
+        return {"texts": {CHUNK: {"text": "document " + PAYLOAD, "kind": "paragraph", "page_physical": 1},
+                          MSG_CHUNK: {"text": "email body " + PAYLOAD, "kind": "email_message",
+                                      "page_physical": None}}}
+    monkeypatch.setattr(C, "backend", fake_backend)
+    at = open_run(login(AppTest.from_file(APP, default_timeout=60)), TICKET, RUN)
+    r = rendered(at)
+    assert not at.exception
+    texts = "\n".join(r["text"])
+    for where in ("Total ", "Answer ", "document ", "email body ", "Evil "):
+        assert where + PAYLOAD in texts, where          # shown verbatim, as plain text
+    for kind, vals in r.items():
+        if kind in ("text", "dataframe"):
+            continue
+        for v in vals:
+            assert "<script" not in v and "onerror" not in v and "](http" not in v, kind
+    assert "html" not in r
+    assert any("image" in t.lower() for t in element_types(at)), sorted(set(element_types(at)))
+
+
+# --- RED ticket ---------------------------------------------------------------------------------
+
+def test_red_ticket_shows_verdict_only(env):
+    out, _ = env
+    pend = out / ("_pending_" + "e" * 12 + "_abc1")
+    pend.mkdir()
+    red = "77777777-2222-4333-8444-555555555555"
+    (pend / "gate.json").write_text(json.dumps({
+        "ticket_id": red, "ticket_lane": "RED", "ticket_codes": ["DOOR_INFECTED_UNEXPLAINED"],
+        "door_receipt": {"verdict": "INFECTED", "reason_codes": ["SIGNATURE_MATCH"], "signature": "SECRETSIG",
+                         "clamd_reply": "stream: SECRETSIG FOUND"},
+        "receipts": {"p1": {"verdict": "INFECTED", "filename": "SECRET_invoice.pdf"}},
+        "part_lanes": {"p1": ["RED", ["SECRET_CODE"]]},
+        "sessions": [{"trusted": True, "scanner": {"engine": "ClamAV"}}],
+        "messages": [{"from": "SECRET sender"}]}), encoding="utf-8")
+    at = login(AppTest.from_file(APP, default_timeout=60))
+    assert "gate RED" in at.dataframe[0].value.to_csv()
+    at = open_run(at, red, pend.name)
+    r = rendered(at)
+    blob = json.dumps(r)
+    assert "Lane: RED" in r["error"]
+    assert any("INFECTED" in t for t in r["text"]) and any("SIGNATURE_MATCH" in t for t in r["text"])
+    assert "SECRET" not in blob
+    assert "dataframe" not in r and "expander" not in r
+
+
+def test_traversal_in_a_forged_selection_is_refused(env):
+    out, _ = env
+    write_pack(out)
+    at = login(AppTest.from_file(APP, default_timeout=60))
+    for ticket, run in ((TICKET, "../../.."), ("..", RUN), (TICKET, "..\\..\\ui"), (TICKET, "C:\\Windows")):
+        open_run(at, ticket, run)
+        r = rendered(at)
+        assert "Run refused or not found." in r["error"], run
+        assert "dataframe" not in r
+
+
+# --- end to end: upload -> Fake answers -> run view -> ask --------------------------------------
+
+def _prepare_test_db() -> None:
+    code = ("import sys; sys.path.insert(0, sys.argv[1]); from ticketgate import db; s = db.settings(); "
+            f"db.drop_test_database(s, '{TEST_DB}'); db.ensure_database(s, '{TEST_DB}'); "
+            f"db.apply_migrations(s, '{TEST_DB}')")
+    p = subprocess.run([C.PIPELINE_PY, "-I", "-c", code, ROOT], capture_output=True, text=True, timeout=300,
+                       env=C.child_env())
+    if p.returncode != 0:
+        pytest.skip("test database unavailable")
+
+
+def _tiny_ticket_eml() -> bytes:
+    import make_fixtures as F
+    body = ("Hi team,\n\nPlease use the attached summary for the operating cost review.\n\n"
+            "What were the total operating costs in 2031?\n\n"
+            "Sender note: " + PAYLOAD + "\n\nRegards,\nOps Lead\n")
+    m = F._msg("Ops Lead <ops.lead@example.test>", "desk@example.test", "Operating costs",
+               "Mon, 07 Jul 2031 09:15:00 +0100", "<ui-e2e-1@example.test>", body)
+    m.add_attachment(F.synthetic_report_pdf(), maintype="application", subtype="pdf",
+                     filename="northwind_summary.pdf")
+    return F._as_bytes(m)
+
+
+@pytest.mark.clamd
+def test_upload_to_answer_end_to_end_with_the_fake_provider(env, monkeypatch):
+    out, vault = env
+    monkeypatch.setenv("UI_DATABASE", TEST_DB)
+    monkeypatch.setenv("UI_USER", "ui-e2e")
+    _prepare_test_db()
+    sha = C.save_eml(_tiny_ticket_eml())                       # what the upload page does
+    job = C.start_answer_job(sha, "fake", "hash")
+    rc = C.wait_job(job, 900)
+    log = C.job_log(job)
+    assert rc == 0, C.parse_progress(log)
+    fin = C.final_result(log)
+    assert fin is not None
+    labels = [e["event"] for e in C.parse_progress(log)["events"]]
+    assert labels[0] == "gate: scan, intake, lanes" and "gate: GREEN" in labels and "pack written" in labels
+
+    at = login(AppTest.from_file(APP, default_timeout=180))
+    at.session_state["job"] = job
+    at.session_state["page"] = "Upload"
+    at.run()
+    r = rendered(at)
+    assert not at.exception
+    assert "Finished: answers written." in r["success"] and "Lane: GREEN" in r["success"]
+    assert any("gate" in d and "total" in d for d in r["dataframe"])          # stage timings
+
+    open_run(at, fin["ticket"], fin["run"])
+    r = rendered(at)
+    assert not at.exception
+    assert "Q1" in r["subheader"]
+    badges = [s for k in ("success", "warning", "info") if k in r for s in r[k] if s.startswith("Status: ")]
+    assert badges and all(b in ("Status: answered", "Status: partly", "Status: abstain") for b in badges)
+    texts = "\n".join(r["text"])
+    assert "Please use the attached summary" in texts           # thread text read from the database
+    assert "Sender note: " + PAYLOAD in texts                    # the email body, verbatim and inert
+    for kind, vals in r.items():
+        if kind not in ("text", "dataframe"):
+            assert all("<script" not in v for v in vals), kind
+    blob = json.dumps(r)
+    assert str(out) not in blob and str(vault) not in blob and ":\\\\" not in blob
+
+    q = "What were the total operating costs in 2031?"
+    ask = C.start_ask_job(fin["ticket"], q, "fake", "hash")
+    assert C.wait_job(ask, 900) == 0, C.job_log(ask)[-2000:]
+    at.session_state["ask_job"] = ask
+    at.session_state["page"] = "Ask"
+    at.run()
+    r = rendered(at)
+    assert not at.exception
+    assert any(q == t for t in r["text"]), r["text"][:20]        # only the asked question is shown
+    assert PAYLOAD not in "\n".join(r["text"])

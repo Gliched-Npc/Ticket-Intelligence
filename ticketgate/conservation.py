@@ -62,17 +62,22 @@ def check_chunks(doc: D.Document, chunks: list, skipped_blocks: list[dict]) -> d
     reasons = {}
     uncovered: list[dict] = []
     n_words = 0
+    n_furniture = 0
     for p in doc.pages:
         cs = by_page[p.physical] if p.physical in by_page else []
         if not cs:
             if p.blank:
                 reasons[p.physical] = "blank: " + "; ".join(p.notes)
-            elif p.blocks and all(D.FLAG_RUNNING in b.flags for b in p.blocks):
-                reasons[p.physical] = "running headers/footers only"
+            elif p.blocks and all(D.FLAG_RUNNING in b.flags or b.label in D.FURNITURE_LABELS
+                                  for b in p.blocks):
+                reasons[p.physical] = "page furniture only (running headers/footers, header/footer/number regions)"
             else:
                 problems.append(f"page {p.physical}: no chunk and no reason")
         hay = "\n".join(c.text for c in cs).lower() + "\n" + "\n".join(c.text_norm for c in cs).lower()
         for b in p.blocks:
+            if b.label in D.FURNITURE_LABELS:        # metadata, not chunk text (B3)
+                n_furniture += len(b.words)
+                continue
             if b.kind not in TEXT_KINDS:
                 continue
             for w in b.words:
@@ -84,12 +89,13 @@ def check_chunks(doc: D.Document, chunks: list, skipped_blocks: list[dict]) -> d
         problems.append(f"{len(uncovered)} words of text/table blocks are in no chunk")
     charts_only = sorted(p.physical for p in doc.pages
                          if p.blocks and all(b.kind == D.KIND_CHART or D.FLAG_RUNNING in b.flags
-                                             for b in p.blocks))
+                                             or b.label in D.FURNITURE_LABELS for b in p.blocks))
     report = {"n_pages": len(doc.pages),
               "n_pages_with_chunks": sum(1 for p in doc.pages if p.physical in by_page),
               "n_pages_with_reason": len(reasons), "page_reasons": reasons,
               "chart_only_pages": charts_only,
               "n_text_table_words": n_words, "n_uncovered_words": len(uncovered),
+              "n_furniture_words": n_furniture,
               "uncovered_sample": uncovered[:30],
               "n_skipped_blocks": len(skipped_blocks),
               "n_problems": len(problems), "problems": problems[:50]}

@@ -221,10 +221,12 @@ def write(out_dir: str, result: dict, meta: dict, *, conn, user_id: str, ticket_
 
 def _ask_out(k: dict) -> dict:
     return {"ask_id": k["ask_id"], "ask": k["ask"], "quote": k["quote"], "status": k["status"],
+            "kind": k["kind"] if "kind" in k else "deliverable", "notes": k["notes"] if "notes" in k else [],
             "model_status": k["model_status"], "problems": k["problems"],
             "claims": [dict(r["claim"], verified=r["verified"], problems=r["problems"],
                             notes=r["notes"] if "notes" in r else [],
-                            cell=r["cell"] if "cell" in r else None) for r in k["claims"]]}
+                            cell=r["cell"] if "cell" in r else None,
+                            page=r["page"] if "page" in r else None) for r in k["claims"]]}
 
 
 def _cite_line(c: dict) -> str:

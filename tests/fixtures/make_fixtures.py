@@ -613,6 +613,123 @@ def ferry_ticket_eml() -> bytes:
     return _as_bytes(m1)
 
 
+# ---------------------------------------------------------------------------
+# Long synthetic report (Task 5e, C1 and B2): a 7-page text-layer PDF with
+# paragraphs of 800+ tokens, a long bullet list after an intro line, a table
+# with a unit and a total row, a running header, and one date written with an
+# OCR confusable ("3l March"). Every name and figure is invented; the prose
+# is generated from fixed word lists with a fixed seed.
+# ---------------------------------------------------------------------------
+
+CANAL_HEADER = "Larkfield Canal Trust | Annual review 2031-32 | page {n}"
+CANAL_CONFUSABLE_SENTENCE = "The previous review covered the year ended 3l March 2025 and was approved without changes."
+_CANAL_SUBJECTS = ["The towpath team", "Volunteer crews", "The lock keepers", "The heritage group",
+                   "Boat licensing staff", "The water quality unit", "Visitor centre staff", "The dredging crew"]
+_CANAL_VERBS = ["repaired", "inspected", "surveyed", "cleared", "reported on", "rebuilt", "monitored",
+                "recorded"]
+_CANAL_OBJECTS = ["the eastern towpath", "eleven lock gates", "the feeder reservoir", "two aqueducts",
+                  "the boat moorings", "the culvert at the northern basin", "the swing bridges",
+                  "the spillway weirs"]
+_CANAL_TAILS = ["after the winter floods", "ahead of the boating season", "with support from local groups",
+                "within the agreed budget", "following the safety review", "as part of the five-year plan",
+                "despite the wet spring", "in line with the maintenance schedule"]
+
+
+def _canal_prose(seed: int, n_sentences: int) -> list[str]:
+    import random
+    rnd = random.Random(seed)
+    out = []
+    for _ in range(n_sentences):
+        out.append(f"{rnd.choice(_CANAL_SUBJECTS)} {rnd.choice(_CANAL_VERBS)} {rnd.choice(_CANAL_OBJECTS)} "
+                   f"{rnd.choice(_CANAL_TAILS)}, and logged {rnd.randint(3, 97)} visits in the period.")
+    return out
+
+
+def _wrap(text: str, width: int = 98) -> list[str]:
+    lines, cur = [], ""
+    for w in text.split():
+        if cur and len(cur) + 1 + len(w) > width:
+            lines.append(cur)
+            cur = w
+        else:
+            cur = f"{cur} {w}" if cur else w
+    if cur:
+        lines.append(cur)
+    return lines
+
+
+def _canal_pages() -> list:
+    b, lead = 8.5, 10.5
+
+    def hdr(n):
+        return ("F1", 7, 72, 770, CANAL_HEADER.format(n=n))
+
+    def para(y0, text):
+        return [("F1", b, 60, y0 - lead * i, t) for i, t in enumerate(_wrap(text))]
+
+    long1 = " ".join(_canal_prose(1, 37)[:12] + [CANAL_CONFUSABLE_SENTENCE] + _canal_prose(1, 37)[12:])
+    long2 = " ".join(_canal_prose(2, 38))
+    long3 = " ".join(_canal_prose(3, 38))
+    long4 = " ".join(_canal_prose(4, 38))
+    bullets = [f"\u2022 {s}" for s in _canal_prose(5, 22)]
+    bullet_items = []
+    y = 690
+    for t in bullets:
+        for k, ln in enumerate(_wrap(t, 96)):
+            bullet_items.append(("F1", b, 60 if k == 0 else 70, y, ln))
+            y -= lead
+        y -= 9                                   # a gap between items: each item is its own block
+    rows = [("Licence fees", "1,240", "1,180"), ("Mooring income", "860", "815"),
+            ("Grants", "2,050", "1,990"), ("Donations", "315", "-"), ("Visitor centre", "402", "377"),
+            ("Events", "128", "141"), ("Investment income", "96", "88"), ("Total income", "5,091", "4,591")]
+
+    def row(yy, cells, xs=(60, 330, 450)):
+        return [("F1", b, x, yy, c) for x, c in zip(xs, cells)]
+
+    table = [("F1", b, 60, 640, "Table 2: Income (\u00a3000)"), *row(624, ("Source", "2031-32", "2030-31"))]
+    for i, r in enumerate(rows):
+        table.extend(row(608 - 16 * i, r))
+    return [
+        [hdr(1), ("F2", 16, 60, 730, "Larkfield Canal Trust Annual Review 2031-32"),
+         ("F2", 12, 60, 705, "Chair's review"), *para(685, long1)],
+        [hdr(2), ("F2", 12, 60, 730, "Operations"), *para(710, long2)],
+        [hdr(3), ("F2", 12, 60, 730, "Projects"),
+         ("F1", b, 60, 710, "The projects completed in the year were:"), *bullet_items],
+        [hdr(4), ("F2", 12, 60, 730, "Finances"),
+         *para(700, "Income rose in the year. The table below shows income by source; the donations line "
+                    "for 2030-31 is shown as a dash because no donations were received in that year."),
+         *table, *para(450, "Expenditure is reported in the separate accounts.")],
+        [hdr(5), ("F2", 12, 60, 730, "Outlook"), *para(710, long3)],
+        [hdr(6), ("F2", 12, 60, 730, "Governance"), *para(710, long4)],
+        [hdr(7), ("F2", 12, 60, 730, "Contact"),
+         *para(710, "Questions about this review can be sent to the Trust office.")],
+    ]
+
+
+def canal_report_pdf() -> bytes:
+    return _text_pdf_n(_canal_pages(), media=(612, 792))
+
+
+CANAL_BODY = """Hello desk,
+
+Please answer from the attached annual review.
+
+Q1. What was the total income in 2031-32?
+Q2. Which year did the previous review cover?
+
+Thanks,
+Canal Office
+"""
+
+
+def canal_ticket_eml() -> bytes:
+    m = _msg("Canal Office <office@canal.example.test>", "desk@example.test", "Annual review questions",
+             "Tue, 03 Feb 2032 10:00:00 +0000", "<canal-1@canal.example.test>", CANAL_BODY)
+    m.add_attachment(canal_report_pdf(), maintype="application", subtype="pdf",
+                     filename="larkfield_annual_review.pdf")
+    return _as_bytes(m)
+
+
 WRITABLE = {
     "synthetic_ticket.eml": synthetic_ticket_eml,
     "hostile_ticket.eml": hostile_ticket_eml,
@@ -620,6 +737,7 @@ WRITABLE = {
     "scanned_ticket.eml": scanned_ticket_eml,
     "jailbreak_ticket.eml": jailbreak_ticket_eml,
     "ferry_ticket.eml": ferry_ticket_eml,
+    "canal_ticket.eml": canal_ticket_eml,
     "three_messages.eml": three_messages_eml,
     "octet_stream_pdf.eml": octet_stream_pdf_eml,
     "unsupported_and_archive.eml": unsupported_and_archive_eml,

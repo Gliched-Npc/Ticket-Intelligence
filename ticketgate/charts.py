@@ -110,7 +110,8 @@ class ChartReader:
 
     def as_chunk(self, row: dict, src: dict) -> dict:
         return {"chunk_id": row["reading_id"], "build_id": self.build_id, "kind": KIND, "text": row["text"],
-                "text_norm": D.clean_text(row["text"]), "text_sha256": row["text_sha256"],
+                "text_norm": D.clean_text(row["text"]), "text_search": D.search_norm(row["text"]),
+                "text_sha256": row["text_sha256"],
                 "page_physical": src["page_physical"], "page_printed": src["page_printed"],
                 "part_id": src["part_id"], "message_ref": None, "quality_class": QUALITY,
                 "meta": {"source_chunk_id": row["source_chunk_id"], "label": row["label"],

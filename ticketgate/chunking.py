@@ -27,6 +27,7 @@ from dataclasses import asdict, dataclass, field
 import numpy as np
 
 from ticketgate import docmodel as D
+from ticketgate import figure_geometry as G
 from ticketgate import quoted as Q
 
 _NS = uuid.UUID("3c0b3c8e-1f7a-4a59-9d55-6a1c2b7e0f42")
@@ -39,8 +40,12 @@ K_TABLE_ROW = "table_row"
 K_CHART = "chart"
 K_EMAIL = "email_message"
 K_ATTACHMENT = "attachment_record"
+K_FIGURE_TEXT = "figure_text"          # B1: OCR lines of a figure grouped by geometry
 CHUNK_KINDS = (K_PARAGRAPH, K_HEADING, K_OTHER, K_TABLE, K_TABLE_ROW, K_CHART, K_EMAIL,
-               K_ATTACHMENT)
+               K_ATTACHMENT, K_FIGURE_TEXT)
+# B3: a paragraph that starts with a list marker (bullet, dash, "(a)", "1.")
+_LIST_MARK = re.compile(r"^\s*(?:[\u2022\u25cf\u25aa\u25e6\u2023\u2219\u00b7\u25a0\u27a2\u25ba]\s*|"
+                        r"[-\u2013\u2014*]\s+|\(?(?:\d{1,2}|[a-z]|[ivx]{1,4})[.)]\s+)")
 
 DEFAULT_PROSE_TOKEN_LIMIT = 512
 
@@ -69,6 +74,13 @@ class Chunk:
     quality_flags: list[str]
     provenance: str
     meta: dict = field(default_factory=dict)
+    # B2: search-normalised copy of text (docmodel.search_norm), used only by
+    # the full-text and exact-match search legs; text itself is never altered
+    text_search: str = ""
+
+    def __post_init__(self):
+        if not self.text_search:
+            self.text_search = D.search_norm(self.text)
 
     def to_dict(self) -> dict:
         return asdict(self)
@@ -274,10 +286,37 @@ def chart_chunk(ticket_id, part_id, part_sha, doc, page, block, heading_chain=No
     return _mk(ticket_id, part_id, part_sha, f"{block.block_id}:chart", kind=K_CHART,
                text="\n".join(lines), provenance=block.provenance, document_key=doc.document_key,
                page=page, bbox=block.bbox, quality_class=None, flags=["chart_not_read"],
-               meta={"block_id": block.block_id, "chart": ch, "heading_chain": hc})
+               meta={"block_id": block.block_id, "chart": {k: v for k, v in ch.items() if k != "ocr_lines"},
+                     "heading_chain": hc})
 
 
-_SENT_RE = re.compile(r"(?<=[.!?;:])\s+(?=[\"'(\[]?[A-Z0-9£$€])")
+def figure_text_chunk(ticket_id, part_id, part_sha, doc, page, block, chart: Chunk,
+                      heading_chain=None) -> Chunk | None:
+    """B1: an ADDITIONAL chunk for a figure region whose OCR lines (with
+    boxes) are known: the lines grouped by geometry (figure_geometry). The
+    chart chunk is not changed. None when nothing pairs."""
+    ch = block.chart or {}
+    if "ocr_lines" not in ch or not ch["ocr_lines"]:
+        return None
+    res = G.group_lines(ch["ocr_lines"], block.bbox)
+    text = G.render(res, _page_ref(page), ch["region"] if "region" in ch else "?")
+    if text is None:
+        return None
+    hc = list(heading_chain or [])
+    if hc:
+        text = "Section: " + " > ".join(hc) + "\n" + text
+    return _mk(ticket_id, part_id, part_sha, f"{block.block_id}:figure_text", kind=K_FIGURE_TEXT,
+               text=text, provenance=block.provenance, document_key=doc.document_key, page=page,
+               bbox=block.bbox, quality_class=None, flags=["geometry_grouped", "approximate"],
+               meta={"block_id": block.block_id, "label": G.LABEL, "note": G.NOTE, "mode": res["mode"],
+                     "source_chunk_id": chart.chunk_id, "heading_chain": hc,
+                     "groups": [{"key": g["key"], "label": g["label"]} for g in res["groups"]],
+                     "unpaired": res["unpaired"]})
+
+
+_SENT_RE = re.compile(r"(?<=[.!?;:])\s+(?=[\"'(\[]?[A-Z0-9£$€])"
+                      # a list item starts a new unit too (B3/C1: long lists can be split)
+                      r"|\s+(?=[\u2022\u25cf\u25aa\u25e6\u2023\u2219\u25a0\u27a2\u25ba]\s?\S)")
 
 
 def split_sentences(text: str) -> list[str]:
@@ -324,7 +363,36 @@ def document_chunks(ticket_id: str, part_id: str, part_sha: str, doc: D.Document
                                     "heading_chain": chain()}))
             pending_heading = None
 
+    # B3: page furniture (layout header / footer / page number regions) is
+    # not chunk text and not a heading; it is kept as metadata of the page's
+    # chunks. Running headers/footers stay skipped as before.
+    items: list[tuple[D.Page, D.Block]] = []
+    furniture: dict[int, list[dict]] = {}
     for page, b in doc.blocks():
+        if b.label in D.FURNITURE_LABELS:
+            furniture.setdefault(page.physical, []).append(
+                {"block_id": b.block_id, "label": b.label, "text": b.text})
+            skipped.append({"block_id": b.block_id, "page": page.physical,
+                            "reason": f"page furniture (layout label {b.label})", "text": b.text[:80]})
+            continue
+        items.append((page, b))
+
+    def list_tail(i: int, page: D.Page, b: D.Block) -> int:
+        """B3: a paragraph that introduces a list (ends with ':') or is itself
+        a list item keeps the list items that follow it on the same page."""
+        last = b.text.strip().splitlines()[-1] if b.text.strip() else ""
+        if not (last.rstrip().endswith(":") or _LIST_MARK.match(last)):
+            return i
+        j = i + 1
+        while j < len(items) and items[j][0].physical == page.physical \
+                and items[j][1].kind == D.KIND_PARAGRAPH and _LIST_MARK.match(items[j][1].text):
+            j += 1
+        return j - 1
+
+    i = 0
+    while i < len(items):
+        page, b = items[i]
+        i += 1
         if b.kind == D.KIND_HEADING:
             one_line = " ".join(b.text.split())
             if b.label in CAPTION_LABELS:
@@ -347,18 +415,34 @@ def document_chunks(ticket_id: str, part_id: str, part_sha: str, doc: D.Document
             pending_heading = None
             hc = chain()
             prefix = ("Section: " + " > ".join(hc) + "\n") if hc else ""
-            text = prefix + b.text
-            chunks.append(_mk(ticket_id, part_id, part_sha, f"{b.block_id}:para", kind=K_PARAGRAPH,
-                              text=text, provenance=b.provenance, document_key=doc.document_key,
-                              page=page, bbox=b.bbox, flags=b.flags,
-                              meta={"block_id": b.block_id, "label": b.label, "heading_chain": hc,
-                                    "raw_text": b.text, "split": None}))
+            end = list_tail(i - 1, page, b)
+            group = [b] + [items[k][1] for k in range(i, end + 1)]
+            i = end + 1
+            raw = "\n".join(x.text for x in group)
+            meta = {"block_id": b.block_id, "label": b.label, "heading_chain": hc,
+                    "raw_text": raw, "split": None}
+            flags = list(b.flags)
+            bbox = b.bbox
+            if len(group) > 1:
+                meta["list_blocks"] = [x.block_id for x in group]
+                flags = sorted({f for x in group for f in x.flags} | {"list_joined"})
+                boxes = [x.bbox for x in group if x.bbox]
+                bbox = [min(x[0] for x in boxes), min(x[1] for x in boxes),
+                        max(x[2] for x in boxes), max(x[3] for x in boxes)] if boxes else None
+            chunks.append(_mk(ticket_id, part_id, part_sha,
+                              f"{b.block_id}:" + ("list" if len(group) > 1 else "para"), kind=K_PARAGRAPH,
+                              text=prefix + raw, provenance=b.provenance, document_key=doc.document_key,
+                              page=page, bbox=bbox, flags=flags, meta=meta))
             continue
         if b.kind == D.KIND_TABLE:
             chunks.extend(table_chunks(ticket_id, part_id, part_sha, doc, page, b, chain()))
             continue
         if b.kind == D.KIND_CHART:
-            chunks.append(chart_chunk(ticket_id, part_id, part_sha, doc, page, b, chain()))
+            cc = chart_chunk(ticket_id, part_id, part_sha, doc, page, b, chain())
+            chunks.append(cc)
+            fc = figure_text_chunk(ticket_id, part_id, part_sha, doc, page, b, cc, chain())
+            if fc is not None:
+                chunks.append(fc)
             continue
         # other
         if D.FLAG_RUNNING in b.flags:
@@ -370,6 +454,9 @@ def document_chunks(ticket_id: str, part_id: str, part_sha: str, doc: D.Document
                           page=page, bbox=b.bbox, flags=b.flags,
                           meta={"block_id": b.block_id, "label": b.label}))
     flush_heading()
+    for c in chunks:
+        if c.page_physical in furniture:
+            c.meta["page_furniture"] = furniture[c.page_physical]
 
     # token counts, and semantic splits of over-long paragraphs
     counts = embedder.count_tokens([c.text_norm for c in chunks])
@@ -391,10 +478,14 @@ def document_chunks(ticket_id: str, part_id: str, part_sha: str, doc: D.Document
         groups = semantic_split(sents, sc, vecs, token_limit)
         hc = c.meta["heading_chain"]
         prefix = ("Section: " + " > ".join(hc) + "\n") if hc else ""
+        # a split list keeps its intro line with every piece (B3)
+        first_line = raw.strip().split("\n")[0].strip()
+        intro = first_line if "list_blocks" in c.meta and first_line.endswith(":") else None
         for gi, g in enumerate(groups):
             piece = " ".join(sents[i] for i in g)
+            lead = f"List: {intro}\n" if intro is not None and g[0] > 0 else ""
             pc = _mk(ticket_id, part_id, part_sha, f"{c.meta['local_key']}:s{gi}", kind=K_PARAGRAPH,
-                     text=prefix + piece, provenance=c.provenance, document_key=c.document_key,
+                     text=prefix + lead + piece, provenance=c.provenance, document_key=c.document_key,
                      page=None, bbox=c.bbox, flags=c.quality_flags + ["semantic_split"],
                      meta=dict(c.meta, raw_text=piece,
                                split={"of": c.chunk_id, "piece": gi, "pieces": len(groups),

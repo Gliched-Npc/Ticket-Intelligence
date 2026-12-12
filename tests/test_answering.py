@@ -404,6 +404,50 @@ def test_429_backoff_bounded_then_fallback(app_conn, tickets):
     assert d["calls_sent"] == 1 and d["calls_failed_attempts"] == 4
 
 
+@pytest.mark.parametrize("code", [500, 502, 503, 504])
+def test_server_errors_are_transient_like_429(code):
+    from google.genai import errors
+    exc = L._gemini_error(errors.APIError(code, {"error": {"code": code, "message": "high demand"}}))
+    assert isinstance(exc, L.TransientError) and str(exc).startswith(f"HTTP {code}")
+    assert isinstance(L._gemini_error(errors.APIError(429, {"error": {"code": 429, "message": "x"}})), L.RateLimited)
+    assert isinstance(L._gemini_error(errors.APIError(400, {"error": {"code": 400, "message": "x"}})), L.ProviderError)
+
+
+def test_injected_503_is_retried_with_backoff_then_the_next_model_is_tried(app_conn, tickets):
+    fake = L.FakeProvider(script=[L.TransientError("HTTP 503: high demand") for _ in range(4)] + ['{"ok": "b"}'])
+    slept = []
+    a_id = "fake-503a-" + uuid.uuid4().hex[:6]
+    cfg = _cfg(fk_a=_fake_model(a_id), fk_b=_fake_model("fake-503b-" + uuid.uuid4().hex[:6]))
+    c = _client(app_conn, tickets, cfg, fake, sleep=slept.append, force=True)
+    r = c.call("probe", "sys", {"type": "object"}, _simple())
+    assert r.fallback and r.model.startswith("fake-503b") and r.text == '{"ok": "b"}'
+    assert slept == [min(w, cfg["retry"]["max_wait_seconds"]) for w in cfg["retry"]["backoff_seconds"]]
+    assert any("fk_a: error after 4 attempts (HTTP 503" in x for x in r.fallback_reasons), r.fallback_reasons
+    d = c.disclosure_record()
+    assert d["calls_sent"] == 1 and d["calls_failed_attempts"] == 4
+    # each failed attempt reached the provider, so it is recorded as sent and counts against the cap
+    assert c.sent_today(c.chain()[0]) == 4
+
+
+def test_no_fallback_stops_on_the_first_model_and_reports_it(app_conn, tickets):
+    fake = L.FakeProvider(script=[L.TransientError("HTTP 503: high demand") for _ in range(4)] + ['{"ok": "b"}'])
+    cfg = _cfg(fk_a=_fake_model("fake-nf-a-" + uuid.uuid4().hex[:6]), fk_b=_fake_model("fake-nf-b-" + uuid.uuid4().hex[:6]))
+    c = _client(app_conn, tickets, cfg, fake, sleep=lambda s: None, force=True, no_fallback=True)
+    with pytest.raises(L.AllModelsFailed) as e:
+        c.call("probe", "sys", {"type": "object"}, _simple())
+    assert "fk_a: error after 4 attempts (HTTP 503" in str(e.value) and "fk_b" not in str(e.value)
+    assert len(fake.sent) == 4
+
+
+def test_a_503_then_success_stays_on_the_same_model(app_conn, tickets):
+    fake = L.FakeProvider(script=[L.TransientError("HTTP 503: high demand"), '{"ok": "a"}'])
+    slept = []
+    cfg = _cfg(fk_a=_fake_model("fake-503c-" + uuid.uuid4().hex[:6]), fk_b=_fake_model("fake-503d-" + uuid.uuid4().hex[:6]))
+    r = _client(app_conn, tickets, cfg, fake, sleep=slept.append, force=True).call(
+        "probe", "sys", {"type": "object"}, _simple())
+    assert not r.fallback and r.model.startswith("fake-503c") and slept == [cfg["retry"]["backoff_seconds"][0]]
+
+
 def test_key_is_never_sent_or_stored(app_conn, tickets, monkeypatch):
     monkeypatch.setenv("GEMINI_API_KEY", SECRET)
     fake = L.FakeProvider(script=[json.dumps({"leak": SECRET})], secret=SECRET)
@@ -1176,3 +1220,218 @@ def test_fix5_an_ellipsis_joins_fragments_found_in_order():
     assert a["status"] == "answered" and a["flags"] == [], a["flags"]
     (a,) = _verify(pack, prompt, _ans(answer="x", citations=["C1"], asks=_asks(dict(cl, quote="CPI 2.4% … 1.3%"))))
     assert a["status"] == "abstain"
+
+
+# ---------------------------------------------------------------------------
+# Task 5e phase B4: a page claim is checked against page metadata, not text
+# ---------------------------------------------------------------------------
+
+def test_b4_a_page_claim_is_checked_against_the_cited_chunks_page_metadata():
+    q = [{"qid": "Q1", "message": "M1", "position": 1, "quote": "Q1. Which page states the opinion?"}]
+    ch = _chunk("c1", "In our opinion the statements are fair.", page=9)
+    ch["page_printed"] = "7"
+    pack, prompt = _pack([ch], questions=q)
+    base = _claim("C1", "In our opinion the statements are fair.", text="The opinion is on printed page 7.",
+                  value="7", value_type="page")
+    ok = _ans(answer="The opinion is on printed page 7.", citations=["C1"], asks=_asks(base))
+    (a,) = _verify(pack, prompt, ok)
+    assert a["status"] == "answered" and a["flags"] == [], a["flags"]
+    rec = a["asks"][0]["claims"][0]
+    assert rec["verified"] and rec["page"] == {"page_physical": 9, "page_printed": "7", "matched": "printed"}
+    # the physical page, written as the model may write it
+    (a,) = _verify(pack, prompt, _ans(answer="It is on physical page 9.", citations=["C1"],
+                                      asks=_asks(dict(base, value="physical page 9",
+                                                      text="It is on physical page 9."))))
+    assert a["status"] == "answered", a["flags"]
+    # a page the chunk is not on fails, even though the number is nowhere in the text either way
+    (a,) = _verify(pack, prompt, _ans(answer="It is on page 8.", citations=["C1"],
+                                      asks=_asks(dict(base, value="8", text="It is on page 8."))))
+    assert a["status"] == "abstain"
+    assert any("page '8' is not the cited chunk's page (physical 9, printed 7)" in f for f in a["flags"]), a["flags"]
+    # "printed" names the printed label only: physical 9 is not printed page 9
+    (a,) = _verify(pack, prompt, _ans(answer="x", citations=["C1"],
+                                      asks=_asks(dict(base, value="printed page 9"))))
+    assert a["status"] == "abstain"
+    # a number in the text that happens to be on the page is not a page claim's proof
+    ch2 = _chunk("c1", "Revenue on page 8 was 12.", page=9)
+    pack2, prompt2 = _pack([ch2], questions=q)
+    (a,) = _verify(pack2, prompt2, _ans(answer="x", citations=["C1"],
+                                        asks=_asks(dict(base, quote="Revenue on page 8 was 12.", value="8"))))
+    assert a["status"] == "abstain"
+    # an email message has no page
+    pack3, prompt3 = _pack([ch], questions=q)
+    (a,) = _verify(pack3, prompt3, _ans(answer="x", citations=["M1"],
+                                        asks=_asks(dict(base, citation="M1", quote="What is the total?",
+                                                        sender="a@example.test",
+                                                        date_as_written="Mon, 1 Jan 2031"))))
+    assert any("M1 has no page" in f for f in a["flags"]), a["flags"]
+    # a page claim must give the page
+    (a,) = _verify(pack, prompt, _ans(answer="x", citations=["C1"], asks=_asks(dict(base, value=""))))
+    assert any("a page claim must give the page as its value" in f for f in a["flags"]), a["flags"]
+
+
+def test_b1_figure_text_evidence_is_flagged_as_approximate():
+    ch = _chunk("c1", "Figure text, geometry-grouped, page 3 (printed 3), region r1 (approximate).\n40%: fuel saved",
+                kind="figure_text")
+    pack, prompt = _pack([ch])
+    cl = _claim("C1", "40%: fuel saved", text="Fuel saved was 40%.", value="40%")
+    (a,) = _verify(pack, prompt, _ans(answer="Fuel saved was 40%.", citations=["C1"], asks=_asks(cl)))
+    assert any("C1 is figure text grouped by position" in f and "approximate" in f for f in a["flags"]), a["flags"]
+
+
+def test_b4_synthetic_ticket_page_claim_end_to_end(worker_conn, app_conn, tickets):
+    """The answer states the page of the evidence it cites, read from DATA's
+    page fields: it passes when it is that chunk's page and fails when not."""
+    def make(shift):
+        def mk(data, q):
+            ev = next(e for e in data["evidence"] if e["page_physical"] is not None and e["text"].strip())
+            page = str(ev["page_physical"] + shift)
+            quote = ev["text"].strip().splitlines()[0]
+            cl = _claim(ev["id"], quote, text=f"It is on page {page}.", value=page, value_type="page")
+            return _answer(q, answer=f"It is on page {page}.", citations=[ev["id"]],
+                           asks=[{"ask_id": k["ask_id"], "status": "supported", "claims": [cl]} for k in q["asks"]])
+        return mk
+    res, _ = _run(worker_conn, app_conn, tickets, "synthetic", L.FakeProvider(responder=_synthetic_responder(make(0))))
+    (a,) = res["answers"]
+    assert a["status"] == "answered", a["flags"]
+    res, _ = _run(worker_conn, app_conn, tickets, "synthetic", L.FakeProvider(responder=_synthetic_responder(make(1))))
+    (a,) = res["answers"]
+    assert a["status"] == "abstain" and any("is not the cited chunk's page" in f for f in a["flags"]), a["flags"]
+
+
+def test_b4_a_page_claim_needs_no_quote_only_the_page_metadata():
+    q = [{"qid": "Q1", "message": "M1", "position": 1, "quote": "Q1. Which page states the opinion?"}]
+    ch = _chunk("c1", "In our opinion the statements are fair.", page=9)
+    ch["page_printed"] = "7"
+    pack, prompt = _pack([ch], questions=q)
+    base = _claim("C1", "", text="The opinion is on physical page 9.", value="physical page 9", value_type="page")
+    (a,) = _verify(pack, prompt, _ans(answer="The opinion is on physical page 9.", citations=["C1"], asks=_asks(base)))
+    assert a["status"] == "answered" and a["flags"] == [], a["flags"]
+    (a,) = _verify(pack, prompt, _ans(answer="x", citations=["C1"], asks=_asks(dict(base, value="physical page 8"))))
+    assert a["status"] == "abstain" and any("is not the cited chunk's page" in f for f in a["flags"]), a["flags"]
+    # a quote, when given, must still be in the cited chunk
+    (a,) = _verify(pack, prompt, _ans(answer="x", citations=["C1"],
+                                      asks=_asks(dict(base, quote="In our view the statements are fair."))))
+    assert a["status"] == "abstain" and any("quote is not in C1" in f for f in a["flags"]), a["flags"]
+
+
+def test_b6_the_answer_prompt_says_how_to_join_quote_fragments():
+    r = A.RULES_ANSWER
+    assert 'write "…" between them' in r and "never join fragments with any other punctuation or words" in r
+    assert "never drop words inside a fragment" in r and 'joins them with "…" exactly as the quote does' in r
+    pack, prompt = _pack([_chunk("c1", "x")])
+    assert "never join fragments with any other punctuation or words" in prompt     # sent with every call 2
+
+
+def test_b6_fragments_joined_by_added_punctuation_fail_and_joined_by_ellipsis_pass():
+    src = "The loans were:\n• Harbour Dredging Fund (to the port authority); and\n• Ferry Renewal Trust – Loan Investments."
+    pack, prompt = _pack([_chunk("c1", src)])
+    good = "Harbour Dredging Fund (to the port authority) … Ferry Renewal Trust – Loan Investments"
+    cl = _claim("C1", good, text="The loans were to the two funds.", value=good, value_type="text")
+    (a,) = _verify(pack, prompt, _ans(answer="The loans were to the two funds.", citations=["C1"], asks=_asks(cl)))
+    assert a["status"] == "answered", a["flags"]
+    bad = "Harbour Dredging Fund (to the port authority); Ferry Renewal Trust – Loan Investments"
+    (a,) = _verify(pack, prompt, _ans(answer="x", citations=["C1"], asks=_asks(dict(cl, quote=bad, value=bad))))
+    assert a["status"] == "abstain"
+
+
+# ---------------------------------------------------------------------------
+# Task 5e phase B5: deliverable and constraint asks
+# ---------------------------------------------------------------------------
+
+B5_Q = "Q1. Report total costs for 2031. Preserve the unit and keep signs correct. Do not treat the chart as exact."
+
+
+def _b5_pack(asks):
+    q = [{"qid": "Q1", "message": "M1", "position": 1, "quote": B5_Q, "asks": asks}]
+    para = _chunk("c1", "Total costs were 900 in 2031 and 920 in 2030.")
+    tbl = _chunk("c2", "Table: Costs\nUnit: £000\nTotal: 900 | 920", kind="table",
+                 meta=dict(TABLE_META, title="Costs", unit_raw="£000"))
+    return _pack([para, tbl], questions=q)
+
+
+B5_ASKS = [{"ask_id": "A1", "quote": "Report total costs for 2031", "ask": "report total costs 2031", "kind": "deliverable"},
+           {"ask_id": "A2", "quote": "Preserve the unit", "ask": "preserve the unit", "kind": "constraint"},
+           {"ask_id": "A3", "quote": "keep signs correct", "ask": "keep signs correct", "kind": "constraint"},
+           {"ask_id": "A4", "quote": "Do not treat the chart as exact", "ask": "chart not exact", "kind": "constraint"}]
+
+
+def _b5_answer(text, a1_claims, calcs=()):
+    asks = [{"ask_id": "A1", "status": "supported", "claims": a1_claims}] + [
+        {"ask_id": k, "status": "supported", "claims": []} for k in ("A2", "A3", "A4")]
+    return _ans(answer=text, citations=["C1", "C2"], asks=asks, calculations=list(calcs))
+
+
+def test_b5_call1_asks_carry_a_kind_and_fail_closed_to_deliverable():
+    asks, errs = A.validate_asks(B5_ASKS, B5_Q)
+    assert not errs and [k["kind"] for k in asks] == ["deliverable", "constraint", "constraint", "constraint"]
+    no_kind = [{k: v for k, v in x.items() if k != "kind"} for x in B5_ASKS]
+    asks, errs = A.validate_asks(no_kind, B5_Q)
+    assert not errs and {k["kind"] for k in asks} == {"deliverable"}
+    asks, errs = A.validate_asks([dict(x, kind="constraint") for x in B5_ASKS], B5_Q)
+    assert errs == ["asks: no deliverable ask (only constraints)"]
+    assert asks == A.whole_question_ask(B5_Q) and asks[0]["kind"] == "deliverable"
+    pack, prompt = _b5_pack(B5_ASKS[:2])
+    assert '"kind": "constraint"' in prompt and 'An ask of kind "constraint"' in prompt
+
+
+def test_b5_constraint_asks_need_no_claim_and_python_checks_the_unit():
+    pack, prompt = _b5_pack(B5_ASKS)
+    claim = _claim("C1", "Total costs were 900 in 2031", text="Total costs were 900 (£000).", value="900")
+    (a,) = _verify(pack, prompt, _b5_answer("Total costs for 2031 were 900 (£000).", [claim]))
+    assert a["status"] == "answered", a["flags"]
+    by = {k["ask_id"]: k for k in a["asks"]}
+    assert by["A2"]["status"] == "supported" and by["A2"]["claims"] == [] and by["A2"]["kind"] == "constraint"
+    assert by["A4"]["notes"] == ["constraint: not checked by Python (followed as the model states)"]
+    # the unit constraint is checked: the answer drops the unit
+    (a,) = _verify(pack, prompt, _b5_answer("Total costs for 2031 were 900.", [claim]))
+    assert a["status"] == "partly"
+    assert any("constraint: the unit '£000' of C2 is not in the answer" in f for f in a["flags"]), a["flags"]
+    # a deliverable ask still needs a quote-backed claim
+    (a,) = _verify(pack, prompt, _b5_answer("Total costs for 2031 were 900 (£000).", []))
+    assert a["status"] == "abstain" and any("ask A1: status supported with no claim" in f for f in a["flags"])
+
+
+def test_b5_the_sign_constraint_fails_when_the_text_sign_differs_from_python():
+    pack, prompt = _b5_pack(B5_ASKS)
+    claim = _claim("C1", "Total costs were 900 in 2031", text="Costs were 900 (£000) in 2031.", value="900")
+    calc = _calc("difference", _op("a", "900"), _op("b", "920"), result="20")
+    (a,) = _verify(pack, prompt, _b5_answer("Costs fell from 920 to 900 (£000), a change of 20.", [claim], [calc]))
+    by = {k["ask_id"]: k for k in a["asks"]}
+    assert by["A3"]["status"] == "partly" and any("sign differs" in p for p in by["A3"]["problems"]), a["flags"]
+    assert a["status"] == "partly"
+
+
+def test_b5_a_unit_written_around_the_number_satisfies_the_unit_constraint():
+    """Found on the real 3.8-flash run: '£28,873m' carries the unit '£m'."""
+    q = [{"qid": "Q1", "message": "M1", "position": 1, "quote": B5_Q, "asks": B5_ASKS}]
+    para = _chunk("c1", "Total costs were 900 in 2031 and 920 in 2030.")
+    tbl = _chunk("c2", "Table: Costs\nUnit: £m\nTotal: 900 | 920", kind="table",
+                 meta=dict(TABLE_META, title="Costs", unit_raw="£m"))
+    pack, prompt = _pack([para, tbl], questions=q)
+    claim = _claim("C1", "Total costs were 900 in 2031", text="Total costs were 900.", value="900")
+    for text in ("Total costs were £900m in 2031.", "Total costs were £(900)m.", "Costs: £ 900 m.",
+                 "Total costs were 900 (£m)."):
+        (a,) = _verify(pack, prompt, _b5_answer(text, [claim]))
+        assert a["status"] == "answered", (text, a["flags"])
+    for text in ("Total costs were 900 in 2031.", "Total costs were £900 in 2031.", "Total costs were 900m."):
+        (a,) = _verify(pack, prompt, _b5_answer(text, [claim]))
+        assert any("constraint: the unit '£m' of C2 is not in the answer" in f for f in a["flags"]), text
+
+
+def test_b6_a_text_value_may_join_fragments_of_its_quote_with_an_ellipsis():
+    """Found on the real 3.8-flash run: the prompt asks for '…' in a value
+    that spans fragments; the value check must accept fragments in order."""
+    src = "Use the group figures, not the core figures. Use the restated comparatives where shown."
+    pack, prompt = _pack([_chunk("c1", src)])
+    cl = _claim("C1", src, text="Use the group figures and the restated comparatives.",
+                value="group figures…restated comparatives", value_type="text")
+    (a,) = _verify(pack, prompt, _ans(answer="Use the group figures and the restated comparatives.",
+                                      citations=["C1"], asks=_asks(cl)))
+    assert a["status"] == "answered", a["flags"]
+    (a,) = _verify(pack, prompt, _ans(answer="x", citations=["C1"],
+                                      asks=_asks(dict(cl, value="restated comparatives…group figures"))))
+    assert a["status"] == "abstain"                       # out of order
+    (a,) = _verify(pack, prompt, _ans(answer="x", citations=["C1"],
+                                      asks=_asks(dict(cl, value="group figures; restated comparatives"))))
+    assert a["status"] == "abstain"                       # punctuation added between fragments

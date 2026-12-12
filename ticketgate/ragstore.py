@@ -143,13 +143,13 @@ def insert_build(conn: psycopg.Connection, *, user_id: str, ticket_id: str,
             cur.executemany(
                 "INSERT INTO tg.chunks (build_id, chunk_id, ticket_id, document_id, message_ref, "
                 "part_id, part_sha256, page_physical, page_printed, bbox, kind, text, text_norm, "
-                "text_sha256, token_count, quality_class, quality_flags, provenance, meta) "
-                "VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s::text[],%s,%s)",
+                "text_sha256, token_count, quality_class, quality_flags, provenance, meta, text_search) "
+                "VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s::text[],%s,%s,%s)",
                 [(_u(build_id), _u(c.chunk_id), _u(ticket_id),
                   _u(doc_ids[c.document_key]) if c.document_key else None, _u(c.message_ref),
                   _u(c.part_id), c.part_sha256, c.page_physical, c.page_printed, c.bbox, c.kind,
                   c.text, c.text_norm, c.text_sha256, c.token_count, c.quality_class,
-                  c.quality_flags, c.provenance, Jsonb(c.meta)) for c in chunks])
+                  c.quality_flags, c.provenance, Jsonb(c.meta), c.text_search) for c in chunks])
             cur.executemany(
                 "INSERT INTO tg.chunk_embeddings (build_id, chunk_id, ticket_id, model, "
                 "model_revision, embedding, vector_sha256) VALUES (%s,%s,%s,%s,%s,%s::vector,%s)",
@@ -172,7 +172,8 @@ def seal(conn: psycopg.Connection, *, user_id: str, ticket_id: str, build_id: st
 
 CHUNK_COLS = ["build_id", "chunk_id", "document_id", "message_ref", "part_id", "part_sha256",
               "page_physical", "page_printed", "bbox", "kind", "text", "text_norm", "text_sha256",
-              "token_count", "quality_class", "quality_flags", "provenance", "meta", "has_tsv"]
+              "token_count", "quality_class", "quality_flags", "provenance", "meta", "has_tsv",
+              "text_search"]
 
 
 def read_chunks(conn, user_id: str, ticket_id: str, *, build_id: str | None = None,
@@ -210,7 +211,7 @@ def readback_check(conn, user_id: str, ticket_id: str, build_id: str,
             continue
         s = stored[c.chunk_id]
         if s["text_sha256"] != c.text_sha256 or D.sha256_text(s["text"]) != c.text_sha256 \
-                or s["text_norm"] != c.text_norm:
+                or s["text_norm"] != c.text_norm or s["text_search"] != c.text_search:
             text_bad.append(c.chunk_id)
         v, vsha = embs[c.chunk_id]
         if vector_sha256(v) != vsha or vsha != vector_sha256(vectors[i]):

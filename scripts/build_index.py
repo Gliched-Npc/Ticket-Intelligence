@@ -300,7 +300,7 @@ def main() -> int:
             hashes={"built": {c.chunk_id: c.text_sha256 for c in chunks},
                     "stored": rb["stored_hashes"]})
         idx_status = R.index_status(conn)
-        if not all(v["valid"] and v["ready"] for v in idx_status.values()) or len(idx_status) != 2:
+        if not all(v["valid"] and v["ready"] for v in idx_status.values()) or len(idx_status) != 3:
             raise K.ConservationError("index_status", {"n_problems": 1, "status": idx_status})
         nq = min(args.recall_queries, len(chunks))
         qidx = np.sort(np.random.default_rng(1).choice(len(chunks), size=nq, replace=False))

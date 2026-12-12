@@ -31,6 +31,7 @@ BUILDERS = {
     "scanned_ticket_eml": F.scanned_ticket_eml,
     "jailbreak_ticket_eml": F.jailbreak_ticket_eml,
     "ferry_ticket_eml": F.ferry_ticket_eml,
+    "canal_ticket_eml": F.canal_ticket_eml,
     "chart_png_bytes": F.chart_png_bytes,
 }
 
