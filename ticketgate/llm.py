@@ -134,7 +134,8 @@ class GeminiProvider:
             raise _gemini_error(exc) from None
         return int(r.total_tokens)
 
-    def generate(self, spec: ModelSpec, system: str, prompt: str, schema: dict, params: dict) -> dict:
+    def generate(self, spec: ModelSpec, system: str, prompt: str, schema: dict, params: dict,
+                 images: list | None = None) -> dict:
         from google.genai import types
         conf = types.GenerateContentConfig(
             system_instruction=system, temperature=params["temperature"],
@@ -143,7 +144,10 @@ class GeminiProvider:
             response_mime_type="application/json", response_json_schema=schema, tools=None,
             automatic_function_calling=types.AutomaticFunctionCallingConfig(disable=True))
         try:
-            resp = self._client.models.generate_content(model=spec.model_id, contents=prompt, config=conf)
+            contents = prompt
+            if images:
+                contents = [types.Part.from_bytes(data=data, mime_type=mime) for mime, data in images] + [prompt]
+            resp = self._client.models.generate_content(model=spec.model_id, contents=contents, config=conf)
         except Exception as exc:  # noqa: BLE001
             raise _gemini_error(exc) from None
         u = resp.usage_metadata
@@ -238,7 +242,10 @@ class OllamaProvider:
     def count_tokens(self, spec: ModelSpec, system: str, prompt: str) -> int:
         return math.ceil(len(system + "\n\n" + prompt) / 3)
 
-    def generate(self, spec: ModelSpec, system: str, prompt: str, schema: dict, params: dict) -> dict:
+    def generate(self, spec: ModelSpec, system: str, prompt: str, schema: dict, params: dict,
+                 images: list | None = None) -> dict:
+        if images:
+            raise ProviderError("image input is not supported for this provider")
         self.check_digest(spec)
         body = {"model": spec.model_id, "stream": False, "format": schema,
                 "keep_alive": spec.opt("keep_alive", "5m"),
@@ -271,8 +278,10 @@ class FakeProvider:
     def count_tokens(self, spec: ModelSpec, system: str, prompt: str) -> int:
         return len((system + " " + prompt).split()) + 2
 
-    def generate(self, spec: ModelSpec, system: str, prompt: str, schema: dict, params: dict) -> dict:
-        self.sent.append({"system": system, "prompt": prompt, "schema": schema, "params": params})
+    def generate(self, spec: ModelSpec, system: str, prompt: str, schema: dict, params: dict,
+                 images: list | None = None) -> dict:
+        self.sent.append({"system": system, "prompt": prompt, "schema": schema, "params": params,
+                          "images": [(m, hashlib.sha256(d).hexdigest()) for m, d in (images or [])]})
         if self.script is not None:
             if not self.script:
                 raise ProviderError("fake script exhausted")
@@ -324,6 +333,7 @@ class Disclosure:
     calls_failed: int = 0
     count_token_requests: int = 0
     bytes_sent: int = 0
+    images_sent: int = 0
     tokens_in: int = 0
     tokens_out: int = 0
     tokens_thinking: int = 0
@@ -394,17 +404,19 @@ class LLMClient:
         return int(self.conn.execute("SELECT tg.llm_calls_sent_since(%s, %s)",
                                      (spec.model_id, self.quota_day_start())).fetchone()[0])
 
-    def request_sha256(self, spec: ModelSpec, system: str, prompt: str, schema: dict) -> str:
+    def request_sha256(self, spec: ModelSpec, system: str, prompt: str, schema: dict,
+                       params: dict | None = None) -> str:
         return sha256_text(canonical({"provider": spec.provider, "model": spec.model_id,
-                                      "params": self.params, "system": system, "prompt": prompt,
-                                      "schema": schema}))
+                                      "params": params if params is not None else self.params,
+                                      "system": system, "prompt": prompt, "schema": schema}))
 
     # --- records -----------------------------------------------------------
     def _record(self, *, spec: ModelSpec, purpose: str, system: str, prompt: str, schema: dict,
                 req: str, outcome: str, sent: bool, attempt: int = 1, response: str | None = None,
                 tokens: dict | None = None, counted: int | None = None, latency_ms: int | None = None,
                 fallback: bool = False, fallback_reason: str | None = None,
-                replay_of: str | None = None, error: str | None = None) -> str:
+                replay_of: str | None = None, error: str | None = None,
+                params: dict | None = None) -> str:
         cid = str(uuid.uuid4())
         tokens = tokens or {}
         response = self.scrub(response)
@@ -416,7 +428,7 @@ class LLMClient:
                 "attempt, sent, outcome, fallback, fallback_reason, replay_of, error) VALUES "
                 "(%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)",
                 (uuid.UUID(cid), uuid.UUID(self.ticket_id), self.user_id, purpose, spec.provider,
-                 spec.model_id, Jsonb(self.params), req, sha256_text(system + "\n\n" + prompt),
+                 spec.model_id, Jsonb(params if params is not None else self.params), req, sha256_text(system + "\n\n" + prompt),
                  self.scrub(system), self.scrub(prompt), Jsonb(schema), response,
                  sha256_text(response) if response is not None else None, counted,
                  tokens["tokens_in"] if "tokens_in" in tokens else None,
@@ -439,11 +451,22 @@ class LLMClient:
         return self._count_cache[key]
 
     # --- the call ------------------------------------------------------------
-    def call(self, purpose: str, system: str, schema: dict, make_prompt) -> LLMResult:
+    def call(self, purpose: str, system: str, schema: dict, make_prompt, *,
+             images: list | None = None, require: str | None = None) -> LLMResult:
         """make_prompt(budget_tokens, count_fn, spec) -> (prompt, meta) or (None, meta)
         when the prompt cannot be fitted to the budget. meta['chunk_ids'] lists
-        the chunk ids the prompt carries (for the disclosure)."""
-        chain = self.chain()
+        the chunk ids the prompt carries (for the disclosure).
+        images: [(mime, bytes)] sent with the prompt; their sha256 and size go
+        into the request hash and the record (the bytes are not stored).
+        require: a model capability from the config (for example "vision");
+        models of the profile without it are skipped."""
+        chain = [s for s in self.chain() if require is None or s.opt(require) is True]
+        if not chain:
+            raise AllModelsFailed([f"no model in profile {self.profile!r} has the capability {require!r}"])
+        params = dict(self.params)
+        if images:
+            params["images"] = [{"mime": m, "sha256": hashlib.sha256(d).hexdigest(), "bytes": len(d)}
+                                for m, d in images]
         built: list[tuple[ModelSpec, str | None, dict, str | None]] = []
         reasons: list[str] = []
         for spec in chain:
@@ -454,7 +477,7 @@ class LLMClient:
                 reasons.append(f"{spec.key}: could not count tokens ({self.scrub(str(exc))})")
                 built.append((spec, None, {}, None))
                 continue
-            req = self.request_sha256(spec, system, prompt, schema) if prompt is not None else None
+            req = self.request_sha256(spec, system, prompt, schema, params) if prompt is not None else None
             built.append((spec, prompt, meta, req))
         # 1. replay
         if not self.force:
@@ -466,7 +489,7 @@ class LLMClient:
                     "FROM tg.find_llm_replay(%s, %s, %s)",
                     (self.user_id, uuid.UUID(self.ticket_id), req)).fetchone()
                 if row is not None:
-                    cid = self._record(spec=spec, purpose=purpose, system=system, prompt=prompt,
+                    cid = self._record(params=params, spec=spec, purpose=purpose, system=system, prompt=prompt,
                                        schema=schema, req=req, outcome="replayed", sent=False,
                                        replay_of=str(row[0]), fallback=i > 0,
                                        fallback_reason="; ".join(reasons) if i > 0 else None,
@@ -495,7 +518,7 @@ class LLMClient:
                     msg = (f"daily cap reached for {spec.model_id}: {used} calls sent since "
                            f"{self.quota_day_start().isoformat()} (cap {cap}, free-tier limit "
                            f"{spec.opt('free_tier_daily_limit')}); not sent")
-                    self._record(spec=spec, purpose=purpose, system=system, prompt=prompt, schema=schema,
+                    self._record(params=params, spec=spec, purpose=purpose, system=system, prompt=prompt, schema=schema,
                                  req=req, outcome="refused_cap", sent=False, attempt=attempt,
                                  counted=counted, fallback=fb, fallback_reason=fb_reason, error=msg)
                     reasons.append(f"{spec.key}: {msg}")
@@ -504,11 +527,11 @@ class LLMClient:
                 prov = self.provider(spec)
                 t0 = time.perf_counter()
                 try:
-                    out = prov.generate(spec, system, prompt, schema, self.params)
+                    out = prov.generate(spec, system, prompt, schema, self.params, images=images)
                 except (RateLimited, TransientError) as exc:
                     ms = int((time.perf_counter() - t0) * 1000)
                     kind = "rate_limited" if isinstance(exc, RateLimited) else "error"
-                    self._record(spec=spec, purpose=purpose, system=system, prompt=prompt, schema=schema,
+                    self._record(params=params, spec=spec, purpose=purpose, system=system, prompt=prompt, schema=schema,
                                  req=req, outcome=kind, sent=True, attempt=attempt, counted=counted,
                                  latency_ms=ms, fallback=fb, fallback_reason=fb_reason,
                                  error=self.scrub(str(exc)))
@@ -525,7 +548,7 @@ class LLMClient:
                     break
                 except ProviderError as exc:
                     ms = int((time.perf_counter() - t0) * 1000)
-                    self._record(spec=spec, purpose=purpose, system=system, prompt=prompt, schema=schema,
+                    self._record(params=params, spec=spec, purpose=purpose, system=system, prompt=prompt, schema=schema,
                                  req=req, outcome="error", sent=True, attempt=attempt, counted=counted,
                                  latency_ms=ms, fallback=fb, fallback_reason=fb_reason,
                                  error=self.scrub(str(exc)))
@@ -533,7 +556,7 @@ class LLMClient:
                     reasons.append(f"{spec.key}: {self.scrub(str(exc))[:200]}")
                     break
                 ms = int((time.perf_counter() - t0) * 1000)
-                cid = self._record(spec=spec, purpose=purpose, system=system, prompt=prompt, schema=schema,
+                cid = self._record(params=params, spec=spec, purpose=purpose, system=system, prompt=prompt, schema=schema,
                                    req=req, outcome="ok", sent=True, attempt=attempt, response=out["text"],
                                    tokens=out, counted=counted, latency_ms=ms, fallback=fb,
                                    fallback_reason=fb_reason)
@@ -549,6 +572,9 @@ class LLMClient:
     def _account_sent(self, spec: ModelSpec, system: str, prompt: str, meta: dict) -> None:
         d = self.disclosure
         d.bytes_sent += len((system + prompt).encode("utf-8"))
+        if "image_bytes" in meta:
+            d.bytes_sent += int(meta["image_bytes"])
+            d.images_sent += 1
         key = f"{spec.provider}:{spec.model_id}"
         d.models[key] = d.models[key] + 1 if key in d.models else 1
         if "chunk_ids" in meta:
@@ -571,6 +597,7 @@ class LLMClient:
                 "calls_sent": d.calls_sent, "calls_replayed": d.calls_replayed,
                 "calls_refused": d.calls_refused, "calls_failed_attempts": d.calls_failed,
                 "count_token_requests": d.count_token_requests, "bytes_sent": d.bytes_sent,
+                "images_sent": d.images_sent,
                 "tokens_in": d.tokens_in, "tokens_out": d.tokens_out, "tokens_thinking": d.tokens_thinking,
                 "models_used": d.models, "chunk_ids_sent": sorted(d.chunk_ids_sent),
                 "n_chunk_ids_sent": len(d.chunk_ids_sent),

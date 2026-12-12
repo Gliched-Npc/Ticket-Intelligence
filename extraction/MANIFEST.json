@@ -1,0 +1,86 @@
+[
+ {
+  "file": "analyse.py",
+  "work_extract_sha256": "9613ee9789e43f360589128637ec665af9c1aaeca2831f4cf095659191901d00",
+  "crlf_converted": true,
+  "copy_sha256": "af60d4aa274de5cae5bda8a86a81a2ef5f9247996cc79c78a2572c270c6b7a8f"
+ },
+ {
+  "file": "audit.py",
+  "work_extract_sha256": "e24a0953075a39c3a07f25f6bc8fe33d49c6c8e5ebaf43deae75b4df336d4a29",
+  "crlf_converted": false,
+  "copy_sha256": "e24a0953075a39c3a07f25f6bc8fe33d49c6c8e5ebaf43deae75b4df336d4a29"
+ },
+ {
+  "file": "common.py",
+  "work_extract_sha256": "ee672a4bc0e7c85b9ec201976dd151832f3d1acfe4b7175eaeae85896f9f5a93",
+  "crlf_converted": false,
+  "copy_sha256": "ee672a4bc0e7c85b9ec201976dd151832f3d1acfe4b7175eaeae85896f9f5a93"
+ },
+ {
+  "file": "controller.py",
+  "work_extract_sha256": "10c85a1da341a887f6aa83043f4fcb8ba177081a338eb2c92fa5b3a8f70b90d0",
+  "crlf_converted": false,
+  "copy_sha256": "10c85a1da341a887f6aa83043f4fcb8ba177081a338eb2c92fa5b3a8f70b90d0"
+ },
+ {
+  "file": "freeze.py",
+  "work_extract_sha256": "b1d3052177ef43832bc5eb803c994fdf70980b90f29287287c5f432794f807a4",
+  "crlf_converted": false,
+  "copy_sha256": "b1d3052177ef43832bc5eb803c994fdf70980b90f29287287c5f432794f807a4"
+ },
+ {
+  "file": "pixfeat.py",
+  "work_extract_sha256": "8e80d6bea35fb9ac314aec463dfcaccca7bf15f858067e570ed4d3d1233213b4",
+  "crlf_converted": false,
+  "copy_sha256": "8e80d6bea35fb9ac314aec463dfcaccca7bf15f858067e570ed4d3d1233213b4"
+ },
+ {
+  "file": "rebuild_offline.py",
+  "work_extract_sha256": "6cc97be938662d2d06f2f9bc798ba2c9816b1c6e1f61cb4974068e3e9dc9634e",
+  "crlf_converted": true,
+  "copy_sha256": "72953ae18c31385df7f8fde8e8c01345a8fd57492bb9a01481e950b77512197c"
+ },
+ {
+  "file": "rowcheck_sample.py",
+  "work_extract_sha256": "24bd6b50fb4242c24a8a5c92d44cb7999aeb9084711a9dbb4c6a4a8964cb5fca",
+  "crlf_converted": false,
+  "copy_sha256": "24bd6b50fb4242c24a8a5c92d44cb7999aeb9084711a9dbb4c6a4a8964cb5fca"
+ },
+ {
+  "file": "stage1_worker.py",
+  "work_extract_sha256": "9d72505626850c2483a55f58a5e0005cb2afa464f4c3ae245274aad120186968",
+  "crlf_converted": true,
+  "copy_sha256": "4f385e8df8cdbf827e1094ba20c5469ed8f9c508633320b6353d8fb73b995de1"
+ },
+ {
+  "file": "stage2_worker.py",
+  "work_extract_sha256": "f81460a27e4e33cf56f2ad15e017eaf8c61b1e6d902a5a46aed654ba82f7a59e",
+  "crlf_converted": true,
+  "copy_sha256": "27f3902791b368daed497206b9aebb2de9eb205114d91e5aee3ab35a7317375a"
+ },
+ {
+  "file": "tables_rebuild.py",
+  "work_extract_sha256": "d6e85803d18d204e0554eda5db98e24eabd0ba5eba13837a1e03d090ee5b7640",
+  "crlf_converted": true,
+  "copy_sha256": "3bcf5fdf691644d1e27b93f6eae2f605aa9dbe340748a7aebce066e2f0d9c124"
+ },
+ {
+  "file": "test_report.py",
+  "work_extract_sha256": "a64321cb9e821822ae5ba3f7a3ef93ec8fb6c9df8062bac638a908512689179d",
+  "crlf_converted": true,
+  "copy_sha256": "67f74922235adb2d83b8473dba1a0dc77b08782ec5b7ff228687a33b70ed3122"
+ },
+ {
+  "file": "test_router.py",
+  "work_extract_sha256": "6c20a40f0348e43b01d9c61611b90c313ce290e57418401f9f6420ad4118a3e6",
+  "crlf_converted": false,
+  "copy_sha256": "6c20a40f0348e43b01d9c61611b90c313ce290e57418401f9f6420ad4118a3e6"
+ },
+ {
+  "file": "vram.py",
+  "work_extract_sha256": "e29eb267d450a4a1138b23339e0e415299650af4bf6e47700436a556faa1d3c7",
+  "crlf_converted": true,
+  "copy_sha256": "e2ad3bceedf655634a4c5c8a2ab972df53ed6b3918d3f1ff4f75a2d881891cc0"
+ }
+]

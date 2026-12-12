@@ -1,5 +1,7 @@
-"""Submission pack for one ticket: out/<ticket>/answers.json, answers.md,
-review.md and page images of every cited page.
+"""Submission pack for one ticket run: out/<ticket>/<run-id>/answers.json,
+answers.md, review.md and page images of every cited page. A run never
+overwrites an earlier one: each run gets a new directory, and
+out/<ticket>/LATEST (plus latest.json) points at the newest.
 
 Page images are rendered from the PDF bytes read through the release gate
 (ticketgate.store.fetch_released_part), so the reviewer sees exactly the
@@ -11,6 +13,7 @@ from __future__ import annotations
 import datetime as dt
 import json
 import os
+import secrets
 import struct
 import zlib
 
@@ -18,8 +21,9 @@ from ticketgate import answer as A
 from ticketgate import store
 
 STATIC_LIMITATIONS = [
-    "Charts and images are not read as charts: their values reach the model only as OCR words found "
-    "inside the region, in no guaranteed order. An answer that rests on such a region is weak evidence.",
+    "Charts and images are not read as charts by default: their values reach the model only as OCR words "
+    "found inside the region, in no guaranteed order. With chart reading switched on, a model's reading of "
+    "the chart image is added as a separate, approximate chunk; values from it are approximate.",
     "Tables whose two machine readings disagree or both fail their checks (quality 'unresolved' or "
     "'failed') are shown with both readings; numbers from them are marked low-confidence.",
     "Retrieval returns the top-ranked chunks per question; evidence outside them is not seen by the model.",
@@ -67,6 +71,44 @@ def render_pages(conn, user_id: str, ticket_id: str, part_id: str, pages: list[i
     return out
 
 
+def new_run_dir(ticket_root: str, now: dt.datetime | None = None) -> tuple[str, str]:
+    """A new, empty run directory under out/<ticket>/; never an existing one."""
+    now = now or dt.datetime.now(dt.timezone.utc)
+    os.makedirs(ticket_root, exist_ok=True)
+    for _ in range(5):
+        run_id = now.strftime("%Y%m%dT%H%M%SZ") + "-" + secrets.token_hex(3)
+        path = os.path.join(ticket_root, run_id)
+        try:
+            os.makedirs(path)          # fails if it exists: an earlier pack is never overwritten
+            return run_id, path
+        except FileExistsError:
+            continue
+    raise RuntimeError("could not create a new run directory")
+
+
+def frozen_image_key(part_id: str, page: int) -> str:
+    """Frozen-run page images are keyed by part AND page: two PDFs in one
+    ticket both have a page 2."""
+    return f"{part_id}:{page}"
+
+
+def frozen_image_for(frozen_pages: dict, part_id: str | None, page: int | None) -> str | None:
+    if part_id is None or page is None:
+        return None
+    k = frozen_image_key(part_id, page)
+    return frozen_pages[k] if k in frozen_pages else None
+
+
+def set_latest(ticket_root: str, run_id: str, info: dict) -> None:
+    """Point out/<ticket>/LATEST and latest.json at run_id (atomic replace)."""
+    for name, body in (("LATEST", run_id + "\n"),
+                       ("latest.json", json.dumps(dict(info, run_id=run_id), indent=1) + "\n")):
+        tmp = os.path.join(ticket_root, f".{name}.{secrets.token_hex(4)}.tmp")
+        with open(tmp, "w", encoding="utf-8", newline="\n") as fh:
+            fh.write(body)
+        os.replace(tmp, os.path.join(ticket_root, name))
+
+
 def write(out_dir: str, result: dict, meta: dict, *, conn, user_id: str, ticket_id: str) -> dict:
     """result: ticketgate.answering.run(); meta: everything else for the pack
     (ticket, email, parts, messages, disclosure, build report, run record,
@@ -102,14 +144,21 @@ def write(out_dir: str, result: dict, meta: dict, *, conn, user_id: str, ticket_
                               date_as_written=m["header_date"] if m else None,
                               thread_position=(m["thread_position"] + 1) if m else None,
                               page_image=images[key] if key in images else None,
-                              frozen_page_image=frozen_pages[str(c["page_physical"])]
-                              if c["page_physical"] is not None and str(c["page_physical"]) in frozen_pages else None))
+                              frozen_page_image=frozen_image_for(frozen_pages, c["part_id"], c["page_physical"])))
         answers_out.append({"qid": a["qid"], "question": a["question"]["quote"],
                             "question_message": a["question"]["message"], "status": a["status"],
-                            "answer": a["answer"], "citations": cites, "calculations": a["calculations"],
+                            "model_status": a["model_status"],
+                            "answer": a["answer"], "answer_model_text": a["answer_model_text"],
+                            "calculated_by_python": a["calculated"],
+                            "citations": cites, "calculations": a["calculations"],
                             "units": a["units"], "instructions_applied": a["instructions_applied"],
                             "low_confidence_sources": a["low_confidence_sources"],
-                            "quality_notes_from_model": a["quality_notes"], "missing": a["missing"],
+                            "approximate_sources": a["approximate_sources"],
+                            "quality_notes_from_model": a["quality_notes"],
+                            "missing_evidence": a["missing_evidence"],
+                            "numbers_unsupported": a["numbers_unsupported"],
+                            "numbers_rounded": a["numbers_rounded"],
+                            "numbers_not_checked": a["numbers_not_checked"],
                             "flags": a["flags"],
                             "model_answer_withheld": a["model_answer_withheld"] if "model_answer_withheld" in a else None})
     # regions not read that matter to the answers: charts in the evidence sent or on cited pages
@@ -185,16 +234,33 @@ def _markdown(doc: dict) -> str:
          f"Status: {doc['status_counts']}. Output schema: {doc['schema_status']}. Readback ok: {doc['readback']['ok']}.",
          ""]
     for a in doc["answers"]:
-        L += [f"## {a['qid']} ({a['status']})", "", f"> {a['question']}", "",
-              a["answer"] if a["answer"] else "_No answer (abstain)._", ""]
-        if a["missing"]:
-            L += [f"Missing / not supported: {a['missing']}", ""]
+        st = a["status"] + (f", model said {a['model_status']}" if a["model_status"] and
+                            a["model_status"] != a["status"] else "")
+        L += [f"## {a['qid']} ({st})", "", f"> {a['question']}", ""]
+        if a["answer"]:
+            L += [("Model's text" if a["calculated_by_python"] else "Answer")
+                  + (" (contains approximate values read from a chart)" if a["approximate_sources"] else "")
+                  + f": {a['answer']}", ""]
+        else:
+            L += ["_No answer (abstain)._", ""]
+        if a["calculated_by_python"]:
+            L.append("Calculated by Python (shown beside the model's text; Python's figures are the ones to use):")
+            L += [f"- **{t}**" for t in a["calculated_by_python"]]
+            L.append("")
+        if a["missing_evidence"]:
+            L.append("Missing evidence:")
+            L += [f"- {m}" for m in a["missing_evidence"]]
+            L.append("")
         if a["calculations"]:
-            L.append("Calculations (recomputed in Python):")
+            L.append("Calculation detail:")
             for c in a["calculations"]:
-                ops = ", ".join(f"{o['value']} [{o['chunk']}]" for o in c["operands"])
-                L.append(f"- {c['description']}: {c['operation']}({ops}) = **{c['python_result']}**"
-                         + ("" if c["matches_model"] else f" (model said {c['model_result']})"))
+                ops = ", ".join(f"{o['role']}={o['value']} {o['unit'] or ''} [{o['chunk']}]".replace("  ", " ")
+                                for o in c["operands"])
+                L.append(f"- {c['operation']}({ops}) = {c['python_result']} (model: {c['model_result']})")
+            L.append("")
+        if a["numbers_rounded"]:
+            L.append("Rounded from the source: " + "; ".join(f"{r['number']} (from {r['source']})"
+                                                             for r in a["numbers_rounded"]))
             L.append("")
         if a["units"]:
             L.append("Units: " + "; ".join(f"{u['citation']} {u['unit']}" for u in a["units"]))
@@ -246,13 +312,20 @@ def _review(doc: dict, pack: A.Pack) -> str:
          "folder; `frozen image` is the upright page image of the frozen extraction run.", ""]
     for a in doc["answers"]:
         L += [f"## {a['qid']} ({a['status']})", "", f"Question: {a['question']}", "",
-              f"System answer: {a['answer'] or '(abstain)'}", ""]
+              f"Model's text: {a['answer'] or '(abstain)'}", ""]
+        L += [f"Calculated by Python: {t}" for t in a["calculated_by_python"]]
+        if a["approximate_sources"]:
+            L.append(f"APPROXIMATE (chart read by a model): {', '.join(a['approximate_sources'])}; "
+                     "check the value against the chart on the page image")
         for c in a["citations"]:
             L.append(f"- {_cite_line(c)}")
             if c["page_image"]:
                 L.append(f"  - page image: [{c['page_image']}]({c['page_image']})")
             if c["frozen_page_image"]:
                 L.append(f"  - frozen image: {c['frozen_page_image']}")
+            if "chart_image" in c and c["chart_image"]:
+                L.append(f"  - chart crop read by the model (APPROXIMATE): page {c['chart_image']['page_physical']}, "
+                         f"sha256 {c['chart_image']['image_sha256'][:16]}…")
         for s in a["low_confidence_sources"]:
             L.append(f"- LOW CONFIDENCE {s['citation']} ({s['quality_class']}), table {s['table']}"
                      + (f", row '{A.clean(s['row'])[:60]}'" if "row" in s and s["row"] else ""))

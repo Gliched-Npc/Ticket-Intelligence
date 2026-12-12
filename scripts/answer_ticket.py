@@ -20,7 +20,9 @@ Stages:
   3. build       scripts/build_index.py (model, chunks, embeddings, storage, checks)
   4. answer      ticketgate.answering.run (call 1 extract, retrieval, pack, call 2,
                  verification, readback)
-  5. pack        out/<ticket>/answers.json, answers.md, review.md, pages/*.png
+  5. pack        out/<ticket>/<run-id>/answers.json, answers.md, review.md, pages/*.png;
+                 a new run directory every time (never overwritten); out/<ticket>/LATEST
+                 and latest.json point at the newest run
 
 --provider fake never touches the network. --provider gemini uses the profile's
 chain from config/llm.json (testing = Flash-Lite; live = Flash). The key is read
@@ -37,6 +39,7 @@ import json
 import os
 import subprocess
 import sys
+import tempfile
 import time
 
 PROJECT_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -281,6 +284,9 @@ def main() -> int:
     ap.add_argument("--force", action="store_true", help="send even if an identical call is recorded")
     ap.add_argument("--embedder", choices=["worker", "hash"], default="worker")
     ap.add_argument("--no-rerank", action="store_true")
+    ap.add_argument("--read-charts", action="store_true",
+                    help="send the chart that is a question's top evidence to a vision model (off by default; "
+                         "capped per ticket in config/llm.json)")
     ap.add_argument("--evidence-k", type=int, default=8)
     ap.add_argument("--extract-budget-seconds", type=float, default=3 * 3600)
     ap.add_argument("--out-root", default=os.path.join(PROJECT_ROOT, "out"))
@@ -297,8 +303,8 @@ def main() -> int:
     eml = os.path.abspath(args.eml)
     email_sha = sha256_file(eml)
     email_size = os.path.getsize(eml)
-    tmp_out = os.path.join(args.out_root, f"_pending_{email_sha[:12]}")
-    os.makedirs(tmp_out, exist_ok=True)
+    os.makedirs(args.out_root, exist_ok=True)
+    tmp_out = tempfile.mkdtemp(prefix=f"_pending_{email_sha[:12]}_", dir=args.out_root)
     conn = db.connect(s, database=database, role="worker")
     app = db.connect(s, database=database, role="app")
     frozen_bound: list[str] = []
@@ -314,8 +320,9 @@ def main() -> int:
             ticket = run_gate(eml, args.user, database, tmp_out)
             log(f"gate: ticket {ticket} GREEN")
         stage_s["gate"] = round(time.perf_counter() - t0, 3)
-        out_dir = os.path.join(args.out_root, ticket)
-        os.makedirs(out_dir, exist_ok=True)
+        ticket_root = os.path.join(args.out_root, ticket)
+        run_id, out_dir = P.new_run_dir(ticket_root)       # never an earlier run's directory
+        log(f"pack directory: {os.path.relpath(out_dir, PROJECT_ROOT)}")
         for f in os.listdir(tmp_out):
             os.replace(os.path.join(tmp_out, f), os.path.join(out_dir, f))
         os.rmdir(tmp_out)
@@ -377,16 +384,37 @@ def main() -> int:
         try:
             rt = RT.Retriever(conn, args.user, ticket, emb, RT.RetrievalConfig(rerank=rer is not None),
                               build_id=build_id, reranker=rer)
+            reader = None
+            if args.read_charts:
+                from ticketgate import charts as CH
+                run_for_part = {pid: os.path.join(PROJECT_ROOT, r["run"]) for pid, r in routes.items() if "run" in r}
+
+                def image_for_chunk(chunk):
+                    """The chart's crop from its frozen run, only if it hashes to the pinned value."""
+                    m = chunk["meta"]["chart"] if "chart" in chunk["meta"] else {}
+                    if chunk["part_id"] not in run_for_part or "crop" not in m or not m["crop"] \
+                            or "crop_sha256" not in m or not m["crop_sha256"]:
+                        return None
+                    path = os.path.join(run_for_part[chunk["part_id"]], *m["crop"].split("/"))
+                    if not os.path.isfile(path) or sha256_file(path) != m["crop_sha256"]:
+                        return None
+                    with open(path, "rb") as fh:
+                        return "image/png", fh.read()
+                reader = CH.ChartReader(app_conn=app, read_conn=conn, user_id=args.user, ticket_id=ticket,
+                                        build_id=build_id, client=client, image_for_chunk=image_for_chunk,
+                                        max_calls=int(client.cfg["chart_reading"]["max_calls_per_ticket"]),
+                                        log=log)
             try:
                 result = answering.run(conn=conn, user_id=args.user, ticket_id=ticket, retriever=rt,
                                        client=client, evidence_k=args.evidence_k, log=log,
-                                       after_retrieval=release_workers)
+                                       after_retrieval=release_workers, chart_reader=reader)
             except (answering.AnsweringError, L.AllModelsFailed) as exc:
                 stop = {"ticket": ticket, "build_id": build_id, "stopped_at": "answering",
                         "reason": client.scrub(str(exc)), "disclosure": client.disclosure_record(),
                         "stage_seconds": stage_s, "extraction_routes": routes}
                 with open(os.path.join(out_dir, "stopped.json"), "w", encoding="utf-8", newline="\n") as fh:
                     json.dump(stop, fh, ensure_ascii=False, indent=1, default=str)
+                P.set_latest(ticket_root, run_id, {"status": "stopped", "reason": stop["reason"]})
                 log(f"STOPPED (no answers written): {stop['reason']}")
                 log(f"record: {os.path.relpath(os.path.join(out_dir, 'stopped.json'), PROJECT_ROOT)}")
                 return 3
@@ -405,14 +433,17 @@ def main() -> int:
         t0 = time.perf_counter()
         frozen_info = {}
         frozen_images = {}
+        run_part = {os.path.normcase(os.path.abspath(os.path.join(PROJECT_ROOT, r["run"]))): pid
+                    for pid, r in routes.items() if "run" in r}
         for d in frozen_bound:
             fz = os.path.join(d, "FROZEN.json")
             from ticketgate.adapters import FrozenRunAdapter
             frozen_info[os.path.relpath(d, PROJECT_ROOT)] = {"FROZEN.json_sha256": sha256_file(fz),
                                                             "verify": FrozenRunAdapter(d).verify()}
+            pid = run_part[os.path.normcase(os.path.abspath(d))]
             for img in glob.glob(os.path.join(d, "pages", "p*", "page150_upright.png")):
                 pg = int(os.path.basename(os.path.dirname(img))[1:])
-                frozen_images[str(pg)] = os.path.relpath(img, PROJECT_ROOT).replace(os.sep, "/")
+                frozen_images[P.frozen_image_key(pid, pg)] = os.path.relpath(img, PROJECT_ROOT).replace(os.sep, "/")
         rec = runrecord.collect()
         rec["git"] = git_commit()
         try:
@@ -424,7 +455,8 @@ def main() -> int:
         stage_s["total"] = round(time.perf_counter() - t_start, 3)
         cmd_line = (f".venv/Scripts/python -I scripts/answer_ticket.py --eml \"{args.eml}\" --provider "
                     f"{args.provider}" + (f" --profile {profile}" if args.provider == "gemini" else "")
-                    + f" --questions auto --user {args.user}")
+                    + f" --questions auto --user {args.user}"
+                    + (" --read-charts" if args.read_charts else ""))
         meta = {
             "email": {"path": args.eml, "sha256": email_sha, "bytes": email_size,
                       "sha256_after_run": sha256_file(eml)},
@@ -440,15 +472,20 @@ def main() -> int:
                 cmd_line + " --reuse            # answers again from the stored build; identical calls replay",
                 cmd_line + " --reuse --force    # sends again even if an identical call is recorded"]}
         doc = P.write(out_dir, result, meta, conn=conn, user_id=args.user, ticket_id=ticket)
+        doc["run_id"] = run_id
+        doc["chart_reading"] = result["chart_reading"]
         doc["extraction_routes"] = routes
         stage_s["pack"] = round(time.perf_counter() - t0, 3)
         with open(os.path.join(out_dir, "answers.json"), "w", encoding="utf-8", newline="\n") as fh:
             json.dump(dict(doc, stage_seconds=stage_s), fh, ensure_ascii=False, indent=1, default=str)
-        log(f"pack: {os.path.relpath(out_dir, PROJECT_ROOT)} (answers.json, answers.md, review.md)")
+        P.set_latest(ticket_root, run_id, {"status": "complete", "generated_at": doc["generated_at"],
+                                           "status_counts": doc["status_counts"]})
+        log(f"pack: {os.path.relpath(out_dir, PROJECT_ROOT)} (answers.json, answers.md, review.md); "
+            f"latest -> {run_id}")
         print(json.dumps({"ticket": ticket, "build_id": build_id, "status_counts": doc["status_counts"],
                           "answer_model": doc["answer_model"], "calls_sent": disclosure["calls_sent"],
                           "calls_replayed": disclosure["calls_replayed"], "readback_ok": doc["readback"]["ok"],
-                          "out": os.path.relpath(out_dir, PROJECT_ROOT)}, indent=1))
+                          "run_id": run_id, "out": os.path.relpath(out_dir, PROJECT_ROOT)}, indent=1))
         return 0
     finally:
         conn.close()

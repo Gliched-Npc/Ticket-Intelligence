@@ -41,7 +41,8 @@
    "daily_cap": 400,
    "input_token_limit": 1048576,
    "prompt_token_budget": 200000,
-   "max_output_tokens": 32768
+   "max_output_tokens": 32768,
+   "vision": true
   },
   "gemini-3.6-flash": {
    "provider": "gemini",
@@ -51,7 +52,8 @@
    "daily_cap": 15,
    "input_token_limit": 1048576,
    "prompt_token_budget": 200000,
-   "max_output_tokens": 32768
+   "max_output_tokens": 32768,
+   "vision": true
   },
   "gemini-3.8-flash": {
    "provider": "gemini",
@@ -61,7 +63,8 @@
    "daily_cap": 15,
    "input_token_limit": 1048576,
    "prompt_token_budget": 200000,
-   "max_output_tokens": 32768
+   "max_output_tokens": 32768,
+   "vision": true
   },
   "ollama-qwen2.5-7b": {
    "provider": "ollama",
@@ -86,7 +89,8 @@
    "model_id": "fake-deterministic-1",
    "daily_cap": 100000,
    "prompt_token_budget": 200000,
-   "max_output_tokens": 32768
+   "max_output_tokens": 32768,
+   "vision": true
   }
  },
  "params": {
@@ -117,5 +121,10 @@
    "decision": "considered and rejected on licence grounds: not an open-source licence (Acceptable Use Policy, 700M monthly-user clause, attribution duties), conflicts with the project rule 'open source only'",
    "decided": "2026-12-12"
   }
- ]
+ ],
+ "chart_reading": {
+  "max_calls_per_ticket": 5,
+  "require": "vision",
+  "note": "off by default (answer_ticket.py --read-charts); one call per chart chunk that is the top retrieved evidence of a question; readings are new, approximate chunks"
+ }
 }

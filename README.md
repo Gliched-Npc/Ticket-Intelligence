@@ -248,6 +248,7 @@ One command runs everything, from the raw email to a submission pack:
 .venv/Scripts/python -I scripts/answer_ticket.py --eml <file> --provider ollama --questions auto
 #   --reuse   use this user's GREEN ticket with a sealed build for the same email bytes
 #   --force   send even when an identical call (same prompt + config) is recorded
+#   --read-charts  read the chart that is a question's top evidence with a vision model (off by default)
 ```
 
 Stages: gate (`verify_input.py --persist`; only a GREEN ticket goes on) →
@@ -258,8 +259,11 @@ started detached with a time budget, then `audit --select` and `freeze`) →
 (questions and instructions from the thread, quotes checked verbatim) →
 retrieval per question (hybrid + reranker `BAAI/bge-reranker-v2-m3`) → call 2
 (one call over all questions and evidence, JSON schema) → Python verification
-and readback → `out/<ticket>/answers.json`, `answers.md`, `review.md`,
-`pages/*.png`. A thread with no question stops with `stopped.json` (exit 3).
+and readback → `out/<ticket>/<run-id>/answers.json`, `answers.md`, `review.md`,
+`pages/*.png`. Every run writes a new `<run-id>` directory (UTC time + random
+suffix, created with no overwrite); `out/<ticket>/LATEST` and `latest.json`
+point at the newest run. A thread with no question stops with `stopped.json`
+(exit 3).
 
 LLM settings are in `config/llm.json` (model ids, digest and licence pins, profiles, daily caps,
 retries, token budgets), not in code. Profiles: `testing` = Gemini Flash-Lite
@@ -274,13 +278,37 @@ products; the pack's disclosure lists every byte and chunk id sent.
 
 Verification (`ticketgate/verify.py`), per answer: cited ids must exist and
 have been in the prompt; an answer with no valid citation becomes "abstain";
-every number in the answer and in each operand must appear in a cited chunk;
-arithmetic is recomputed with Decimal and Python's result replaces the
-model's; units come from the cited tables (mixed units flagged); a cited
-table of quality unresolved/failed gets "low-confidence source reading" and
-both readings; instruction message ids must exist; every cited chunk is read
-back by id and its hash compared. LLM dependencies: `requirements-llm.txt`
+"answered" also needs an empty `missing_evidence` list, otherwise it becomes
+"partly". Calculations use a canonical spec (sum; difference a − b;
+ratio numerator/denominator; percentage change old → new; each operand with
+its role, value, chunk and unit); Python computes with Decimal, converts
+£000/£m/£bn exactly, refuses mixed dimensions, and renders the result
+("Calculated by Python") beside the model's own text, with a flag when they
+differ or the text has the opposite sign. Numbers in the answer must appear
+in a cited chunk, except page/table/figure references, citation ids, years,
+dates, times and list numbers (not checked), and numbers that only round a
+cited value ("rounded"). Units come from the cited tables; a cited table of
+quality unresolved/failed gets "low-confidence source reading" and both
+readings; instruction message ids must exist; an answer that contains
+prompt text, database or file names, key material or data-format field
+names that are not in the evidence is withheld (abstain); every cited chunk
+is read back by id and its hash compared.
+
+Chart reading (`--read-charts`, off by default): when a question's top
+evidence is a chart chunk, its crop (sha256 pinned on the chunk) is sent once
+to a model marked `"vision": true` in `config/llm.json`; the reading is a new
+append-only row in `tg.chart_readings` ("chart reading, approximate,
+model-read"; migration 007) and a separate evidence item. Answers that use it
+are flagged APPROXIMATE and cite the chart chunk and the crop's page image.
+At most 5 chart calls per ticket. LLM dependencies: `requirements-llm.txt`
 (hash-pinned).
+
+## Extraction code
+
+`extraction/` is a copy of the scanned-PDF extraction code (`work/extract/`)
+for review and reproducibility, with how it is launched and what was changed
+from the original; see `extraction/README.md`. The pipeline runs it from
+`work/extract/`.
 
 ## Mutation check
 
@@ -288,7 +316,10 @@ back by id and its hash compared. LLM dependencies: `requirements-llm.txt`
 a read before CLEAN, PENDING passable, a stale duplicate verdict, an AMBER
 approval not logged, a dict get) in a temporary copy of the code and shows
 that a test fails for each. `--suite 5c` does the same for the answer
-verification rules (`tests/test_answering.py`). The working tree is never edited; it uses the
+verification rules (`tests/test_answering.py`); `--suite 5d` adds status
+integrity, calculation roles and unit conversion, the sign check, masking,
+rounding, chart flags and cap, the leak guard and pack directories
+(`tests/test_answering.py`, `tests/test_charts.py`). The working tree is never edited; it uses the
 database `tickets_mutation_test`.
 
 ## Tests
@@ -332,5 +363,9 @@ built in memory only.
   and fallback, key never sent or stored, every verification rule, evidence
   trimming, call-1 validators, end to end with the Fake provider, and two
   injection tickets (hostile email body; hostile paragraph inside the PDF).
+- `tests/test_charts.py`: chart reading on a synthetic chart image (Fake
+  vision model): new record only, call recorded with the image hash, reuse,
+  cap, pinned crop hash, no vision model, bad output, append-only guard,
+  APPROXIMATE answer citing chart and page image.
 - `tests/test_real_pdf.py`: PDFs attached to every `.eml` in `test_email/`
   (or `TEST_EML_DIR`), read-only. No document-specific expected values.

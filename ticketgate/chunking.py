@@ -254,9 +254,14 @@ def table_chunks(ticket_id, part_id, part_sha, doc: D.Document, page: D.Page,
     return out
 
 
-def chart_chunk(ticket_id, part_id, part_sha, doc, page, block) -> Chunk:
+def chart_chunk(ticket_id, part_id, part_sha, doc, page, block, heading_chain=None) -> Chunk:
+    """A chart region: its page, the section it sits in (heading chain), its
+    nearby caption and the OCR words inside it, so a question about a figure
+    can find it by caption, section or page."""
     ch = block.chart or {}
-    lines = [f"Chart or image on {_page_ref(page)}, region {ch['region'] if 'region' in ch else '?'}: "
+    hc = list(heading_chain or [])
+    lines = ([("Section: " + " > ".join(hc))] if hc else []) + \
+        [f"Chart or image on {_page_ref(page)}, region {ch['region'] if 'region' in ch else '?'}: "
              f"{D.CHART_NOT_READ}.",
              f"Layout class: {block.label}."]
     if "caption" in ch and ch["caption"]:
@@ -269,7 +274,7 @@ def chart_chunk(ticket_id, part_id, part_sha, doc, page, block) -> Chunk:
     return _mk(ticket_id, part_id, part_sha, f"{block.block_id}:chart", kind=K_CHART,
                text="\n".join(lines), provenance=block.provenance, document_key=doc.document_key,
                page=page, bbox=block.bbox, quality_class=None, flags=["chart_not_read"],
-               meta={"block_id": block.block_id, "chart": ch})
+               meta={"block_id": block.block_id, "chart": ch, "heading_chain": hc})
 
 
 _SENT_RE = re.compile(r"(?<=[.!?;:])\s+(?=[\"'(\[]?[A-Z0-9£$€])")
@@ -353,7 +358,7 @@ def document_chunks(ticket_id: str, part_id: str, part_sha: str, doc: D.Document
             chunks.extend(table_chunks(ticket_id, part_id, part_sha, doc, page, b, chain()))
             continue
         if b.kind == D.KIND_CHART:
-            chunks.append(chart_chunk(ticket_id, part_id, part_sha, doc, page, b))
+            chunks.append(chart_chunk(ticket_id, part_id, part_sha, doc, page, b, chain()))
             continue
         # other
         if D.FLAG_RUNNING in b.flags:

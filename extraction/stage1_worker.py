@@ -1,0 +1,215 @@
+"""Stage 1 worker (.venv-paddle). For each SCANNED / MIXED page not yet done:
+render at 150 DPI (pypdfium2) -> shared orientation classifier (PP-LCNet_x1_0_doc_ori,
+pinned; label N -> rotate N deg counter-clockwise, as in the benchmark) cross-checked
+with the pixel detector -> PP-OCRv5 server det+rec with word boxes -> PP-DocLayout-L
+layout + table recognition v2 (fed the same OCR result, so the page is read once)
+-> table regions (layout box, table-model HTML, title texts above) -> chart crops.
+The table analysis (x-rebuild, checks, unit, escalation) runs afterwards in analyse.py,
+so changing a rule never re-runs OCR.
+Usage: python -I stage1_worker.py RUN_DIR PAGES_JSON
+"""
+import json, os, pathlib, sys, time, traceback
+
+sys.path.insert(0, str(pathlib.Path(__file__).parent))
+import common as C
+import tables_rebuild as T
+
+os.environ.setdefault("PADDLE_PDX_DISABLE_MODEL_SOURCE_CHECK", "True")
+M = C.MODELS / "paddle_classic"
+CHART_LABELS = {"chart", "image", "header_image", "footer_image", "seal", "figure"}
+TITLE_LABELS = {"table_title", "paragraph_title", "doc_title", "figure_title", "chart_title", "text"}
+
+
+def build_models():
+    from paddleocr import TableRecognitionPipelineV2, DocImgOrientationClassification
+    from paddlex.inference import load_pipeline_config
+    d = lambda n: str(M / n)
+    cfg = load_pipeline_config("table_recognition_v2")
+    cfg["SubModules"]["TableOrientationClassify"]["model_dir"] = d("PP-LCNet_x1_0_doc_ori")
+    pipe = TableRecognitionPipelineV2(
+        layout_detection_model_name="PP-DocLayout-L", layout_detection_model_dir=d("PP-DocLayout-L"),
+        table_classification_model_name="PP-LCNet_x1_0_table_cls", table_classification_model_dir=d("PP-LCNet_x1_0_table_cls"),
+        wired_table_structure_recognition_model_name="SLANeXt_wired", wired_table_structure_recognition_model_dir=d("SLANeXt_wired"),
+        wireless_table_structure_recognition_model_name="SLANeXt_wireless", wireless_table_structure_recognition_model_dir=d("SLANeXt_wireless"),
+        wired_table_cells_detection_model_name="RT-DETR-L_wired_table_cell_det", wired_table_cells_detection_model_dir=d("RT-DETR-L_wired_table_cell_det"),
+        wireless_table_cells_detection_model_name="RT-DETR-L_wireless_table_cell_det", wireless_table_cells_detection_model_dir=d("RT-DETR-L_wireless_table_cell_det"),
+        doc_orientation_classify_model_name="PP-LCNet_x1_0_doc_ori", doc_orientation_classify_model_dir=d("PP-LCNet_x1_0_doc_ori"),
+        doc_unwarping_model_name="UVDoc", doc_unwarping_model_dir=d("UVDoc"),
+        text_detection_model_name="PP-OCRv5_server_det", text_detection_model_dir=d("PP-OCRv5_server_det"),
+        text_recognition_model_name="PP-OCRv5_server_rec", text_recognition_model_dir=d("PP-OCRv5_server_rec"),
+        paddlex_config=cfg)
+    clf = DocImgOrientationClassification(model_name="PP-LCNet_x1_0_doc_ori", model_dir=d("PP-LCNet_x1_0_doc_ori"))
+    return pipe, clf
+
+
+def pixel_vertical_share(page):
+    import numpy as np, pixfeat
+    gray = np.asarray(page.render(scale=pixfeat.FEAT_DPI / 72, grayscale=True, no_smoothpath=True,
+                                  no_smoothtext=True, no_smoothimage=True).to_pil())
+    bw = pixfeat.binarize(gray)
+    gmask = pixfeat.glyph_mask_and_boxes(bw)[0]
+    return round(pixfeat.orientation_score(gmask)[2], 4)
+
+
+def lines_from_ocr(ocr):
+    lines = []
+    words = ocr.get("text_word") or []
+    wboxes = ocr.get("text_word_boxes") or []
+    for i, (t, s, b) in enumerate(zip(ocr["rec_texts"], ocr["rec_scores"], ocr["rec_boxes"])):
+        ws = []
+        if i < len(words) and i < len(wboxes):
+            ws = [{"text": w, "box": [float(x) for x in bb]} for w, bb in zip(words[i], wboxes[i])]
+        lines.append({"id": i, "text": t, "score": round(float(s), 4), "box": [float(x) for x in b], "words": ws})
+    return lines
+
+
+def text_in(lines, box):
+    return " ".join(l["text"] for l in sorted((l for l in lines if T.inside(l["box"], box)), key=lambda l: (l["box"][1], l["box"][0])))
+
+
+def page_label(lines, layout, H):
+    nums = [b for b in layout if b["label"] == "number"]
+    for b in nums:
+        t = text_in(lines, b["coordinate"]).strip()
+        if t.isdigit():
+            return t, "ocr_layout_number_region"
+    for l in lines:  # numeric line in the top/bottom 8% margin
+        cy = (l["box"][1] + l["box"][3]) / 2
+        if l["text"].strip().isdigit() and (cy < 0.08 * H or cy > 0.92 * H):
+            return l["text"].strip(), "ocr_margin_numeric_line"
+    return None, "not_found"
+
+
+def process(page_no, run, pdf, pipe, clf, vs, base):
+    from PIL import Image
+    t_all = time.perf_counter(); tm = {}; calls = 0
+    pdir = C.page_dir(run, page_no); pdir.mkdir(parents=True, exist_ok=True)
+    rec = C.load_record(run, page_no)
+    page = pdf[page_no - 1]
+    t = time.perf_counter()
+    img = page.render(scale=C.STAGE1_DPI / 72).to_pil().convert("RGB")
+    raw_png = pdir / "page150_raw.png"; img.save(raw_png)
+    tm["render_s"] = round(time.perf_counter() - t, 3)
+    t0 = vs.now()
+    # orientation (shared method)
+    t = time.perf_counter()
+    j = list(clf.predict(str(raw_png)))[0].json["res"]; calls += 1
+    label, score = int(j["label_names"][0]), float(j["scores"][0])
+    vshare = pixel_vertical_share(page)
+    agree = (label in (90, 270)) == (vshare >= C.VERTICAL_SHARE_ROTATED)
+    # guard: a low-confidence rotation that the pixel detector contradicts is not applied
+    guard = label != 0 and score < C.ORIENT_MIN_SCORE and not agree
+    applied = 0 if guard else label
+    fix = {0: None, 90: Image.Transpose.ROTATE_90, 180: Image.Transpose.ROTATE_180, 270: Image.Transpose.ROTATE_270}[applied]
+    up = img.transpose(fix) if fix is not None else img
+    up_png = pdir / "page150_upright.png"; up.save(up_png); raw_png.unlink()
+    orient = {"classifier_label": label, "score": round(score, 4), "applied_transpose": fix.name if fix is not None else "none",
+              "pixel_vertical_share": vshare, "agree_with_pixel_detector": agree, "low_score": score < C.ORIENT_MIN_SCORE,
+              "guard": (f"not rotated: classifier {label} deg at score {score:.2f} < {C.ORIENT_MIN_SCORE} and the pixel "
+                        f"detector disagrees (vertical share {vshare})") if guard else None}
+    tm["orientation_s"] = round(time.perf_counter() - t, 3)
+    W, H = up.size
+    regions = None
+    if rec["route"] == "MIXED":  # OCR only the embedded image regions (router boxes are in PDF points, unrotated)
+        regions = [[r[0] * C.STAGE1_DPI / 72, r[1] * C.STAGE1_DPI / 72, r[2] * C.STAGE1_DPI / 72, r[3] * C.STAGE1_DPI / 72]
+                   for r in rec["route_detail"]["image_boxes_px72"]]
+    # OCR with word boxes
+    t = time.perf_counter()
+    ocr = list(pipe.paddlex_pipeline.general_ocr_pipeline.predict(
+        str(up_png), return_word_box=True, use_doc_orientation_classify=False, use_doc_unwarping=False,
+        use_textline_orientation=False))[0]; calls += 1
+    lines = lines_from_ocr(ocr)
+    if regions is not None and fix is None:
+        lines = [l for l in lines if any(T.inside(l["box"], r) for r in regions)]
+    tm["ocr_s"] = round(time.perf_counter() - t, 3)
+    # layout + table structure, fed the same OCR
+    t = time.perf_counter()
+    tab = list(pipe.predict(str(up_png), use_ocr_model=False, overall_ocr_res=ocr, use_doc_orientation_classify=False,
+                            use_doc_unwarping=False, use_table_orientation_classify=False))[0]; calls += 1
+    tj = tab.json["res"]
+    tm["layout_table_s"] = round(time.perf_counter() - t, 3)
+    layout = [{"label": b["label"], "score": round(float(b["score"]), 4), "coordinate": [float(x) for x in b["coordinate"]]}
+              for b in tj["layout_det_res"]["boxes"]]
+    tres = tj.get("table_res_list") or []
+    # tables
+    t = time.perf_counter()
+    tables = []
+    tboxes = sorted([b for b in layout if b["label"] == "table"], key=lambda b: (b["coordinate"][1], b["coordinate"][0]))
+    for k, b in enumerate(tboxes):
+        box = b["coordinate"]
+        pred = None
+        for tr in tres:  # the table model result whose cells overlap this layout box most
+            cb = tr.get("cell_box_list") or []
+            n = sum(1 for c in cb if T.inside(c, box, slack=8))
+            if cb and n >= 0.5 * len(cb):
+                pred = tr.get("pred_html"); break
+        # title-like regions just above the table (for the unit), nearest first
+        above = sorted([x for x in layout if x["label"] in TITLE_LABELS and x["coordinate"][3] <= box[1] + 4
+                        and box[1] - x["coordinate"][3] < 0.2 * H], key=lambda x: box[1] - x["coordinate"][3])
+        texts = [(f"layout:{x['label']}", text_in(lines, x["coordinate"])) for x in above[:3]]
+        word_ext = None
+        tl = [l for l in lines if T.inside(l["box"], box)]
+        if tl:
+            word_ext = [min(l["box"][0] for l in tl), min(l["box"][1] for l in tl), max(l["box"][2] for l in tl), max(l["box"][3] for l in tl)]
+        tables.append({"table_id": k, "box_upright_150": box, "layout_score": b["score"], "word_extent_150": word_ext,
+                       "title_texts": texts, "stage1_table_model_html": pred})
+    tm["table_regions_s"] = round(time.perf_counter() - t, 3)
+    # charts / images: crop + status, values not read
+    charts = []
+    for k, b in enumerate(x for x in layout if x["label"] in CHART_LABELS):
+        c = [int(v) for v in b["coordinate"]]
+        f = pdir / "charts" / f"region{k}_{b['label']}.png"; f.parent.mkdir(exist_ok=True)
+        up.crop(c).save(f)
+        charts.append({"region": k, "label": b["label"], "box_upright_150": c, "crop": str(f.relative_to(run)),
+                       "status": "chart: not yet read"})
+    plabel, lsrc = page_label(lines, layout, H)
+    t1 = vs.now(); pk = vs.peak(t0, t1)
+    C.atomic_write(pdir / "words.json", {"page": page_no, "source": "ocr", "image": "page150_upright.png",
+                                         "size": [W, H], "lines": lines})
+    s1 = {"page": page_no, "stage1_hash": C.stage1_hash(), "finished": C.now_iso(), "source": "ocr",
+          "route": rec["route"], "orientation": orient, "size_upright_150": [W, H],
+          "layout_regions": layout, "tables": tables, "charts": charts,
+          "printed_label": plabel, "printed_label_source": lsrc, "n_ocr_lines": len(lines),
+          "model_calls": calls, "vram_peak_over_baseline_mb": (pk["peak_mb"] - base) if pk["peak_mb"] else None,
+          "timings": dict(tm, total_s=round(time.perf_counter() - t_all, 3))}
+    C.atomic_write(pdir / "stage1.json", s1)
+    rec.update({"printed_label_ocr": plabel, "printed_label_ocr_source": lsrc, "status": "stage1_done",
+                "stage1_tables": len(tables)})
+    C.save_record(run, rec)
+    return s1
+
+
+def main():
+    run = pathlib.Path(sys.argv[1]); pages = json.loads(pathlib.Path(sys.argv[2]).read_text())
+    import pypdfium2 as pdfium
+    from vram import VramSampler
+    man = C.read_json(run / "manifest.json")
+    if man.get("stage1_hash") != C.stage1_hash():  # code edited on disk since the controller started: do not mix versions
+        C.log_event(run, f"stage1_worker.py refused to start: stage1_hash {C.stage1_hash()} != manifest {man.get('stage1_hash')} (code changed mid-run)")
+        sys.exit(5)
+    pdf = pdfium.PdfDocument(man["pdf"])
+    vs = VramSampler(); time.sleep(1.0); base = vs.measure_baseline(2.0)["baseline_mb"]
+    pipe, clf = build_models()
+    C.log_event(run, f"stage1 worker pid {os.getpid()} loaded models; {len(pages)} pages queued")
+    for p in pages:
+        s1 = C.read_json(C.page_dir(run, p) / "stage1.json")
+        if C.stage1_valid(run, p):
+            continue
+        rec = C.load_record(run, p)
+        rec["stage1_attempts"] = rec.get("stage1_attempts", 0) + 1
+        rec["status"] = "stage1_running"; C.save_record(run, rec)
+        try:
+            s1 = process(p, run, pdf, pipe, clf, vs, base)
+            C.log_event(run, f"p{p} stage1 done {s1['timings']['total_s']} s, {len(s1['tables'])} tables")
+        except Exception as e:
+            rec = C.load_record(run, p)
+            rec["status"] = f"error: stage1 {type(e).__name__}: {e}"[:400]
+            rec["stage1_traceback"] = traceback.format_exc()[-2000:]
+            C.save_record(run, rec)
+            C.log_event(run, f"p{p} stage1 ERROR {type(e).__name__}: {e}")
+        C.update_progress(run)
+    vs.close()
+
+
+if __name__ == "__main__":
+    main()

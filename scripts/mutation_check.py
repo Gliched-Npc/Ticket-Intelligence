@@ -125,9 +125,9 @@ MUTATIONS_5C = [
      "            elif c not in in_prompt:", "            elif False:"),
     ("V2", "number not in a cited chunk accepted", VERIFY,
      "            unsupported.append(n[\"raw\"])", "            pass"),
-    ("V3", "Python arithmetic bypassed", VERIFY,
-     "                    r = compute(calc[\"operation\"], vals)",
-     "                    r = parse_operand(calc[\"result\"])"),
+    ("V3", "Python arithmetic ignores the named roles (b - a)", VERIFY,
+     "                r = vv[\"a\"][0] - vv[\"b\"][0]",
+     "                r = vv[\"b\"][0] - vv[\"a\"][0]"),
     ("V4", "uncited answer allowed", VERIFY,
      "        if a[\"status\"] != \"abstain\" and not cites:", "        if False:"),
     ("V5", "unresolved reading shown without warning (verification)", VERIFY,
@@ -136,7 +136,44 @@ MUTATIONS_5C = [
      "    if c[\"quality_class\"] in LOW_CONFIDENCE:\n        e[\"warning\"]",
      "    if False:\n        e[\"warning\"]"),
 ]
-SUITES = {"gate": (TESTS, MUTATIONS), "5c": (TESTS_5C, MUTATIONS_5C)}
+
+# Task 5d: status integrity, canonical calculations, false flags, charts,
+# leak guard, packs (tests/test_answering.py, tests/test_charts.py).
+TESTS_5D = ["tests/test_answering.py", "tests/test_charts.py"]
+PACK = "ticketgate/pack.py"
+MUTATIONS_5D = MUTATIONS_5C + [
+    ("D1", "answered kept although missing evidence is listed", VERIFY,
+     "        if a[\"status\"] == \"answered\" and [m for m in a[\"missing_evidence\"] if m.strip()]:",
+     "        if False:"),
+    ("D2a", "scale units (£000 / £m) not converted", VERIFY,
+     "            f = sc[1] / target[1]", "            f = Decimal(1)"),
+    ("D2b", "sign error in the answer text not flagged", VERIFY,
+     "                            and r != 0 and n[\"neg\"] != (r < 0):",
+     "                            and False:"),
+    ("D3a", "page refs, citations, years, list numbers and dates not masked", VERIFY,
+     "        masked, ignored = mask_non_quantities(a[\"answer\"])",
+     "        masked, ignored = a[\"answer\"], []"),
+    ("D3b", "rounded numbers not recognised", VERIFY,
+     "            src = next((raw for v, raw in cited_nums if _rounds_to(n, v)), None)",
+     "            src = None"),
+    ("D4a", "chart reading not flagged approximate", VERIFY,
+     "        if a[\"approximate_sources\"]:", "        if False:"),
+    ("D4b", "chart reading cited without its source chart chunk", VERIFY,
+     "                    cites.append(lab_of[src])", "                    pass"),
+    ("D4c", "chart call cap ignored", "ticketgate/charts.py",
+     "        if self.calls_sent() >= self.max_calls:", "        if False:"),
+    ("D6", "leak guard off", VERIFY, "        if leaks:", "        if False:"),
+    ("D10", "an earlier pack directory can be reused", PACK,
+     "        run_id = now.strftime(\"%Y%m%dT%H%M%SZ\") + \"-\" + secrets.token_hex(3)\n"
+     "        path = os.path.join(ticket_root, run_id)\n"
+     "        try:\n"
+     "            os.makedirs(path)          # fails if it exists: an earlier pack is never overwritten",
+     "        run_id = now.strftime(\"%Y%m%dT%H%M%SZ\")\n"
+     "        path = os.path.join(ticket_root, run_id)\n"
+     "        try:\n"
+     "            os.makedirs(path, exist_ok=True)"),
+]
+SUITES = {"gate": (TESTS, MUTATIONS), "5c": (TESTS_5C, MUTATIONS_5C), "5d": (TESTS_5D, MUTATIONS_5D)}
 
 
 def _copy_tree(dst: str) -> None:

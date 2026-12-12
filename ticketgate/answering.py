@@ -59,9 +59,11 @@ def _restore(pack: A.Pack, meta: dict) -> str:
 
 
 def run(*, conn, user_id: str, ticket_id: str, retriever, client: L.LLMClient,
-        evidence_k: int = 8, log=print, after_retrieval=None) -> dict:
+        evidence_k: int = 8, log=print, after_retrieval=None, chart_reader=None) -> dict:
     """after_retrieval(): called once retrieval is done and before call 2,
-    e.g. to release GPU workers so a local model has the memory."""
+    e.g. to release GPU workers so a local model has the memory.
+    chart_reader: a ticketgate.charts.ChartReader to read the chart that is a
+    question's top evidence (off when None)."""
     t_all = time.perf_counter()
     times: dict[str, float] = {}
     calls: list[dict] = []
@@ -70,7 +72,7 @@ def run(*, conn, user_id: str, ticket_id: str, retriever, client: L.LLMClient,
         times[name] = round(time.perf_counter() - t0, 3)
 
     t0 = time.perf_counter()
-    chunks = retriever.chunks()
+    chunks = dict(retriever.chunks())      # a copy: chart readings are added to it, never to the build
     emails = [c for c in chunks.values() if c["kind"] == "email_message"]
     if not emails:
         raise AnsweringError("the build has no email message chunks")
@@ -115,6 +117,24 @@ def run(*, conn, user_id: str, ticket_id: str, retriever, client: L.LLMClient,
     if after_retrieval is not None:
         after_retrieval()
 
+    # --- optional chart reading (top evidence is a chart) --------------------
+    chart_events = []
+    if chart_reader is not None:
+        t0 = time.perf_counter()
+        for q in ext.questions:
+            ids = ranked[q["qid"]]
+            if not ids or chunks[ids[0]]["kind"] != "chart":
+                continue
+            reading = chart_reader.read(chunks[ids[0]])
+            if reading is not None:
+                chunks[reading["chunk_id"]] = reading
+                ranked[q["qid"]] = [ids[0], reading["chunk_id"]] + ids[1:]
+                retrieval[q["qid"]]["chart_reading"] = reading["chunk_id"]
+        chart_events = list(chart_reader.events)
+        tick("chart_reading", t0)
+        log(f"charts: {len(chart_events)} chart(s) at the top of a question's evidence: "
+            + "; ".join(e["event"] for e in chart_events) if chart_events else "charts: none at the top")
+
     # --- call 2: one consolidated answering call -----------------------------
     t0 = time.perf_counter()
     pack = A.Pack(thread=thread, questions=ext.questions, instructions=ext.instructions,
@@ -151,7 +171,11 @@ def run(*, conn, user_id: str, ticket_id: str, retriever, client: L.LLMClient,
     if final_res.fallback and not fallback_ollama:
         for a in answers:
             a["flags"].append(f"fallback model {final_res.model} (primary failed or was refused)")
-    rb = V.readback(conn, user_id, ticket_id, retriever.build_id, pack, answers)
+    read_derived = None
+    if chart_reader is not None:
+        def read_derived(ids):
+            return chart_reader.read_back(ids, chunks)
+    rb = V.readback(conn, user_id, ticket_id, retriever.build_id, pack, answers, read_derived=read_derived)
     tick("verify_readback", t0)
     times["answering_total"] = round(time.perf_counter() - t_all, 3)
     return {"thread": thread, "extraction": {"questions": ext.questions, "instructions": ext.instructions,
@@ -161,6 +185,7 @@ def run(*, conn, user_id: str, ticket_id: str, retriever, client: L.LLMClient,
             "answer_model": {"provider": final_res.provider, "model": final_res.model,
                              "fallback": final_res.fallback, "fallback_reasons": final_res.fallback_reasons,
                              "replayed": final_res.replayed},
+            "chart_reading": {"enabled": chart_reader is not None, "events": chart_events},
             "times": times}
 
 

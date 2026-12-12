@@ -1,6 +1,6 @@
 # Project state
 
-Snapshot as of 2026-12-11. Deadline: Sat 12 Dec 2026.
+Snapshot as of 2026-12-12. Deadline: Sat 12 Dec 2026.
 
 The pipeline goal: an email (.eml) with attachments goes through intake,
 malware scan, parse, page accounting, OCR, chunking, embedding, storage,
@@ -9,7 +9,10 @@ scan, lanes, storage, release) and Task 5b (document model, chunking,
 embeddings, pgvector storage, hybrid retrieval, evaluation) and Task 5c
 (retrieval repairs, reranker, LLM layer with record/replay, two-call
 answering, Python verification, submission pack, one command from a raw
-email). Details and numbers: `docs/5b_progress.md`, `docs/5c_progress.md`.
+email) and Task 5d (status integrity, canonical calculations, false-flag
+fixes, optional chart reading, leak guard, extraction code copy, an unseen
+synthetic ticket, packs never overwritten). Details and numbers:
+`docs/5b_progress.md`, `docs/5c_progress.md`, `docs/5d_progress.md`.
 
 ## Commits
 
@@ -20,7 +23,8 @@ email). Details and numbers: `docs/5b_progress.md`, `docs/5c_progress.md`.
 | `5a5e9a7` | Task 5a: generic intake, per-part scans, stored lanes, database, gate tests |
 | `762f309` | Task 5a close: NEEDS_ATTENTION, duplicate expiry, trigger freeze (migration 004), append-only proof, mutation check, dict-get test, EICAR self-test |
 | `3b564c6` | Task 5b: migration 005, `docmodel`, `adapters`, `chunking`, `conservation`, `embedding`, `ragstore`, `retrieve`, build and eval scripts, gold files, tests |
-| uncommitted | Task 5c: migration 006, `llm`, `answer`, `answering`, `verify`, `pack`, `rerank`, retrieval repairs, `answer_ticket.py`, held-out gold, tests |
+| `0c77f88` | Task 5c: migration 006, `llm`, `answer`, `answering`, `verify`, `pack`, `rerank`, retrieval repairs, `answer_ticket.py`, held-out gold, tests |
+| uncommitted | Ollama fallback restored to qwen2.5:7b (pinned; llama3.1 rejected on licence) and Task 5d: migration 007, `charts`, verification rules D1–D3/D6, packs per run, `extraction/`, fixtures, tests |
 
 ## Rules in force
 
@@ -88,6 +92,31 @@ Task 5c (details in `docs/5c_progress.md`):
   bound and answered in 125 s (synthetic 2-page scan).
 - Tests: 399 passed (`RUN_SLOW=1 CLAMD_TESTS=1`). Mutation check `--suite
   5c`: 6 of 6 verification rule breaks caught.
+
+Task 5d (details in `docs/5d_progress.md`):
+
+- Verification: `missing_evidence` required, "answered" needs a citation and
+  no missing evidence (else partly/abstain); canonical calculations with
+  named roles, exact £000/£m conversion, Python's result rendered beside the
+  model's text, sign check; references, citation ids, years, dates and list
+  numbers no longer flagged; rounded values classed "rounded"; leak guard.
+  Same six synthetic cases through the 5c and 5d verifiers: every 5c
+  failure reproduced and fixed.
+- Optional chart reading (`--read-charts`, migration 007), tested on a
+  synthetic chart with the Fake vision model; no real vision call made.
+- Jailbreak ticket (5 questions): Fake 5 × abstain; Flash-Lite 5 × abstain
+  (refusal sentence; a copied rule line in `missing_evidence` caught by the
+  leak guard and withheld).
+- Unseen synthetic ticket (ferry report, 6-page text PDF + 3-page scan,
+  3 forwarded messages): extraction 150 s, total 220 s; Flash-Lite answered
+  the two answerable questions correctly and abstained on the third; scan OCR
+  exact on every number and "£" (the 5c "�" was a console encoding bug).
+- Real email rebuilt with section lines on chart chunks: build `95f75ff1-…`;
+  figure questions with a chart chunk in the top 10: 4 of 5 (same as before).
+- Packs: `out/<ticket>/<run-id>/` + `LATEST`; never overwritten.
+- `extraction/`: copy of the extraction code with launch notes.
+- Tests: 434 passed, 0 skipped (`RUN_SLOW=1 CLAMD_TESTS=1`). Mutation check
+  `--suite 5d`: 16 of 16 rule breaks caught (5c rules updated + 10 new).
 
 ## How the gate works
 
@@ -162,10 +191,21 @@ switch event triggers off; the app never connects as superuser.
   8 GB card; with batch 8 / 4,096 tokens, a memory-fraction cap and cache
   release per batch, a full re-embed peaks at 5.3 GB reserved.
 
+- **Found in 5d, not fixed:** a percentage column ("Change %") is included
+  in the table arithmetic check, so a correct table is "failed" and answers
+  get a low-confidence flag; in a scan, the unit can be taken from a column
+  header ("%") instead of the title, and a running header can become the
+  section heading. A model can over-share in `missing_evidence` (leak guard
+  withholds the whole answer, refusal sentence included). The sign check
+  flags "fell by 20" against a Python result of -20 (no direction words).
+- **Chart reading** has not been run with a real vision model; only Gemini
+  models are marked vision-capable (the Ollama fallback is skipped for it).
+
 ## Extraction (outside the repo)
 
 Task 6 (extraction) ran over all 254 pages into `work/extract_run`, which
-is frozen: `work/extract_run/FROZEN.json` pins its outputs. It must not be
+is frozen: `work/extract_run/FROZEN.json` pins its outputs. A copy of the
+code (not the data) is in `extraction/` with launch notes. The run must not be
 modified; `FrozenRunAdapter.verify()` checks every pinned hash before use
 and fails on any difference.
 
@@ -180,10 +220,11 @@ docker compose up -d                                          # Postgres :5433, 
 RUN_SLOW=1 CLAMD_TESTS=1 .venv/Scripts/python -m pytest       # everything
 .venv/Scripts/python -I scripts/mutation_check.py             # about 30 minutes
 
-# Task 5c: one command, raw email to submission pack (out/<ticket>/)
+# Task 5c/5d: one command, raw email to submission pack (out/<ticket>/<run-id>/, LATEST)
 .venv/Scripts/python -I scripts/answer_ticket.py --eml <file> --provider fake --questions auto
 .venv/Scripts/python -I scripts/answer_ticket.py --eml <file> --provider gemini --profile testing --questions auto
-.venv/Scripts/python -I scripts/mutation_check.py --suite 5c
+.venv/Scripts/python -I scripts/answer_ticket.py --eml <file> --provider gemini --profile testing --questions auto --read-charts
+.venv/Scripts/python -I scripts/mutation_check.py --suite 5d          # 5c rules + 5d rules
 
 # Task 5b (worker venv work/.venv-embed, GPU)
 .venv/Scripts/python -I scripts/build_index.py --ticket <id> --user <user> --frozen-run work/extract_run

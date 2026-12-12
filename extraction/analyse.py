@@ -1,0 +1,154 @@
+"""Table analysis, printed-label pass and page results (runs in the controller, .venv).
+
+analyse_page: from the cached stage-1 outputs (words.json, stage1.json, upright PNG) ->
+  per table: x-position rebuild + row / column checks + dash rule + unit + arithmetic
+  (annotate only) + escalation decision with every rule -> tables.json. Pure CPU, ~0.1 s.
+label_pass:  printed page labels from OCR, checked against neighbouring pages' offsets;
+  a missing or implausible label is inferred as physical - offset and marked "inferred".
+finalise_page: result.json, every piece marked with its source (text_layer / ocr),
+  stage-1 and stage-2 readings both kept, with the escalation reason.
+"""
+import pathlib, sys
+sys.path.insert(0, str(pathlib.Path(__file__).parent))
+import common as C
+import tables_rebuild as T
+
+
+def analyse_page(run, p):
+    import numpy as np
+    from PIL import Image
+    s1 = C.stage1_valid(run, p)
+    w = C.read_json(C.page_dir(run, p) / "words.json")
+    gray = np.asarray(Image.open(C.page_dir(run, p) / "page150_upright.png").convert("L"))
+    tables = []
+    for t in s1["tables"]:
+        tb = T.rebuild(t["box_upright_150"], w["lines"], t["stage1_table_model_html"], gray)
+        # unit: table/section titles first, then the table's own header fragments (label header,
+        # column and spanning headers), then other text just above the table
+        title_like = [tuple(x) for x in t["title_texts"] if x[0] != "layout:text"]
+        other = [tuple(x) for x in t["title_texts"] if x[0] == "layout:text"]
+        hdr = " | ".join(x for x in [tb.get("label_header", "")] + tb.get("header_spanning_labels", [])
+                         + tb.get("column_header_labels", []) if x)
+        texts = title_like + [("table_header", hdr)] + other
+        unit = T.find_unit(texts)
+        dec = T.escalation(tb, C.LOW_CONF)
+        tables.append({"table_id": t["table_id"], "box_upright_150": t["box_upright_150"],
+                       "word_extent_150": t["word_extent_150"], "layout_score": t["layout_score"],
+                       "title": title_like[0][1] if title_like else None,
+                       "unit": unit, "source": "ocr", "rebuild": tb, "decision": dec})
+        C.log_event(run, f"p{p} table {t['table_id']}: {dec['decision']}")
+    out = {"page": p, "analysis_hash": C.analysis_hash(), "stage1_hash": s1["stage1_hash"], "finished": C.now_iso(),
+           "tables": tables}
+    C.atomic_write(C.page_dir(run, p) / "tables.json", out)
+    return out
+
+
+def label_pass(run, pages, n_pages):
+    """Accept an OCR label when its offset (physical - printed) matches a neighbouring labelled
+    page's offset (or, with no labelled neighbour, the most common offset); otherwise infer."""
+    cand = {}
+    for p in pages:
+        rec = C.load_record(run, p)
+        lab = (rec or {}).get("printed_label_ocr")
+        if lab and str(lab).isdigit() and 0 < int(lab) <= n_pages:
+            cand[p] = p - int(lab)
+    offs = list(cand.values())
+    mode = max(set(offs), key=offs.count) if offs else None
+    accepted = {}
+    for p, off in cand.items():
+        nb = [q for q in sorted(cand) if q != p]
+        before = [q for q in nb if q < p][-1:]; after = [q for q in nb if q > p][:1]
+        near = [cand[q] for q in before + after]
+        if (near and off in near) or (not near and off == mode):
+            accepted[p] = off
+    for p in pages:
+        rec = C.load_record(run, p)
+        if rec is None or rec.get("route") not in ("SCANNED", "MIXED") or "printed_label_ocr_source" not in rec:
+            continue
+        ocr_lab = rec.get("printed_label_ocr")
+        if p in accepted:
+            rec["printed_label"] = int(ocr_lab)
+            rec["printed_label_source"] = f"ocr ({rec['printed_label_ocr_source']}); offset {accepted[p]} agrees with neighbours"
+        else:
+            before = [q for q in sorted(accepted) if q < p][-1:]; after = [q for q in sorted(accepted) if q > p][:1]
+            nb = before + after
+            why = f"OCR read {ocr_lab!r}, implausible" if ocr_lab is not None else "no printed number found by OCR"
+            if nb:
+                offs_nb = {accepted[q] for q in nb}
+                q = min(nb, key=lambda q: abs(q - p))
+                off = accepted[q]
+                rec["printed_label"] = p - off
+                if rec["printed_label"] <= 0:  # before page 1: an unnumbered page (e.g. a cover) has no label
+                    rec["printed_label"] = None
+                    rec["printed_label_source"] = (f"none: unnumbered page; inference from page(s) {nb} gives "
+                                                   f"{p - off} (<= 0); {why}")
+                    C.save_record(run, rec); continue
+                agree = "both neighbours agree" if len(nb) == 2 and len(offs_nb) == 1 else (
+                    "one-sided" if len(nb) == 1 else f"neighbours disagree {sorted(offs_nb)}, nearest used")
+                rec["printed_label_source"] = (f"inferred: physical - {off} from labelled page(s) {nb} ({agree}); {why}")
+            else:
+                rec["printed_label"] = None
+                rec["printed_label_source"] = f"unknown: {why}, and no labelled page to infer from"
+        C.save_record(run, rec)
+
+
+def finalise_page(run, p, stage2_all=False):
+    rec = C.load_record(run, p)
+    res = {"page": p, "physical_index": p, "printed_label": rec.get("printed_label"),
+           "printed_label_source": rec.get("printed_label_source"), "pdf_page_label": rec.get("pdf_page_label"),
+           "route": rec.get("route"), "route_reason": rec.get("route_reason"), "sources": rec.get("sources", [])}
+    tl = C.read_json(C.page_dir(run, p) / "text_layer.json")
+    if tl:
+        res["text_layer"] = {"source": "text_layer", "n_words": len(tl["words"]), "file": "text_layer.json"}
+    s1 = C.stage1_valid(run, p)
+    an = C.analysis_valid(run, p)
+    missing = []
+    if s1 and an:
+        res["ocr"] = {"source": "ocr", "file": "words.json", "n_lines": s1["n_ocr_lines"], "orientation": s1["orientation"]}
+        res["charts"] = s1["charts"]
+        res["tables"] = []
+        for t in an["tables"]:
+            tb = t["rebuild"]
+            entry = {"table_id": t["table_id"], "source": "ocr", "unit": t["unit"], "title": t["title"],
+                     "box_upright_150": t["box_upright_150"],
+                     "stage1": {"reader": "PP-OCRv5 word boxes, columns by x-position", "rows": tb.get("rows"),
+                                "arithmetic": tb.get("arithmetic"),
+                                "header_columns_total": tb.get("header_columns_total"),
+                                "columns_from_x_total": tb.get("columns_from_x_total"),
+                                "table_model_columns": tb.get("table_model_columns")},
+                     "decision": t["decision"]}
+            if t["decision"]["stage2"] or stage2_all:
+                s2 = C.stage2_valid(run, p, t)
+                if s2 is None:
+                    missing.append(t["table_id"])
+                    entry["stage2"] = None
+                else:
+                    raw = (C.page_dir(run, p) / s2["attempts"][s2["final_attempt"]]["raw_file"]).read_text(encoding="utf-8")
+                    g = max(T.otsl_grid(raw) or [[]], key=len)
+                    rows = T.grid_reading(g)
+                    leaf = tb.get("header_leaf_value_columns")
+                    entry["stage2"] = {
+                        "reader": s2["model"] + " at %d DPI" % s2["dpi"], "source": "ocr",
+                        "escalation_reason": t["decision"]["decision"],
+                        "sent_by_test_mode_only": not t["decision"]["stage2"],
+                        "attempts": s2["attempts"], "unresolved": s2["unresolved"],
+                        "grid_rows": len(g), "grid_columns": max((len(r) for r in g), default=0),
+                        "column_count_vs_header": (f"grid {max((len(r) for r in g), default=0)} vs header {tb.get('header_columns_total')}"),
+                        "row_check": T.grid_row_check(rows, leaf) if leaf else None,
+                        "arithmetic": T.arithmetic(rows, [c for c in (g[0][1:] if g else [])]),
+                        "rows": rows, "compare_with_stage1": compare(tb.get("rows", []), rows)}
+            else:
+                entry["stage2"] = "skipped: stage 1 accepted, rules passed"
+            res["tables"].append(entry)
+    res["stage2_missing_tables"] = missing
+    C.atomic_write(C.page_dir(run, p) / "result.json", res)
+    return res
+
+
+def compare(s1_rows, s2_rows):
+    from collections import Counter
+    a = Counter(x.split(":", 1)[1] for x in T.numeric_multiset(s1_rows))
+    b = Counter(x.split(":", 1)[1] for x in T.numeric_multiset(s2_rows))
+    return {"stage1_numeric_tokens": sum(a.values()), "stage2_numeric_tokens": sum(b.values()),
+            "in_both": sum((a & b).values()), "only_stage1": sorted((a - b).elements())[:60],
+            "only_stage2": sorted((b - a).elements())[:60]}
