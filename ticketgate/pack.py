@@ -1,0 +1,267 @@
+"""Submission pack for one ticket: out/<ticket>/answers.json, answers.md,
+review.md and page images of every cited page.
+
+Page images are rendered from the PDF bytes read through the release gate
+(ticketgate.store.fetch_released_part), so the reviewer sees exactly the
+bytes the pipeline read. PNG is written with zlib (no imaging library).
+"""
+
+from __future__ import annotations
+
+import datetime as dt
+import json
+import os
+import struct
+import zlib
+
+from ticketgate import answer as A
+from ticketgate import store
+
+STATIC_LIMITATIONS = [
+    "Charts and images are not read as charts: their values reach the model only as OCR words found "
+    "inside the region, in no guaranteed order. An answer that rests on such a region is weak evidence.",
+    "Tables whose two machine readings disagree or both fail their checks (quality 'unresolved' or "
+    "'failed') are shown with both readings; numbers from them are marked low-confidence.",
+    "Retrieval returns the top-ranked chunks per question; evidence outside them is not seen by the model.",
+    "Python checks that every number in an answer appears in a cited chunk and recomputes declared "
+    "arithmetic. It does not check that the model picked the right row, column or year; the review sheet "
+    "is for that.",
+    "The model's own reasoning is not verified beyond the checks listed in each answer's flags.",
+]
+
+
+def _png(path: str, width: int, height: int, rgb: bytes) -> None:
+    def chunk(tag: bytes, data: bytes) -> bytes:
+        return struct.pack(">I", len(data)) + tag + data + struct.pack(">I", zlib.crc32(tag + data) & 0xFFFFFFFF)
+    stride = width * 3
+    raw = b"".join(b"\x00" + rgb[y * stride:(y + 1) * stride] for y in range(height))
+    with open(path, "wb") as fh:
+        fh.write(b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", width, height, 8, 2, 0, 0, 0))
+                 + chunk(b"IDAT", zlib.compress(raw, 6)) + chunk(b"IEND", b""))
+
+
+def render_pages(conn, user_id: str, ticket_id: str, part_id: str, pages: list[int], out_dir: str,
+                 dpi: int = 110) -> dict[int, str]:
+    import pypdfium2 as pdfium
+    data = store.fetch_released_part(conn, user_id, ticket_id, part_id)
+    doc = pdfium.PdfDocument(data)
+    out = {}
+    try:
+        for p in sorted(set(pages)):
+            if not (1 <= p <= len(doc)):
+                continue
+            bm = doc[p - 1].render(scale=dpi / 72, rev_byteorder=True)
+            w, h = bm.width, bm.height
+            buf = bytes(bm.buffer)
+            n = len(buf) // (w * h) if w and h else 3
+            stride = bm.stride
+            rows = []
+            for y in range(h):
+                row = buf[y * stride:y * stride + w * n]
+                rows.append(row if n == 3 else bytes(b for i in range(0, len(row), n) for b in row[i:i + 3]))
+            name = os.path.join(out_dir, f"{part_id[:8]}_p{p:03d}.png")
+            _png(name, w, h, b"".join(rows))
+            out[p] = name
+    finally:
+        doc.close()
+    return out
+
+
+def write(out_dir: str, result: dict, meta: dict, *, conn, user_id: str, ticket_id: str) -> dict:
+    """result: ticketgate.answering.run(); meta: everything else for the pack
+    (ticket, email, parts, messages, disclosure, build report, run record,
+    frozen-run hashes, commands, timings)."""
+    os.makedirs(out_dir, exist_ok=True)
+    img_dir = os.path.join(out_dir, "pages")
+    os.makedirs(img_dir, exist_ok=True)
+    pack: A.Pack = result["pack"]
+    parts = {p["part_id"]: p for p in meta["parts"]}
+    msgs = {m["message_ref"]: m for m in meta["messages"]}
+    # cited pages per part, rendered once
+    want: dict[str, list[int]] = {}
+    for a in result["answers"]:
+        for c in a["citation_details"]:
+            if c["page_physical"] is not None and c["part_id"] in parts:
+                want.setdefault(c["part_id"], []).append(c["page_physical"])
+    images: dict[tuple[str, int], str] = {}
+    for pid, pages in want.items():
+        for p, path in render_pages(conn, user_id, ticket_id, pid, pages, img_dir).items():
+            images[(pid, p)] = os.path.relpath(path, out_dir).replace(os.sep, "/")
+    frozen_pages = meta["frozen_page_images"] if "frozen_page_images" in meta else {}
+    answers_out = []
+    for a in result["answers"]:
+        cites = []
+        for c in a["citation_details"]:
+            p = parts[c["part_id"]] if c["part_id"] in parts else None
+            m = msgs[p["message_ref"]] if p and p["message_ref"] in msgs else (
+                msgs[c["message_ref"]] if c["message_ref"] in msgs else None)
+            key = (c["part_id"], c["page_physical"])
+            cites.append(dict(c, attachment=p["filename"] if p and c["kind"] != "email_message" else None,
+                              message_id=m["header_message_id"] if m else None,
+                              sender=m["header_from"] if m else None,
+                              date_as_written=m["header_date"] if m else None,
+                              thread_position=(m["thread_position"] + 1) if m else None,
+                              page_image=images[key] if key in images else None,
+                              frozen_page_image=frozen_pages[str(c["page_physical"])]
+                              if c["page_physical"] is not None and str(c["page_physical"]) in frozen_pages else None))
+        answers_out.append({"qid": a["qid"], "question": a["question"]["quote"],
+                            "question_message": a["question"]["message"], "status": a["status"],
+                            "answer": a["answer"], "citations": cites, "calculations": a["calculations"],
+                            "units": a["units"], "instructions_applied": a["instructions_applied"],
+                            "low_confidence_sources": a["low_confidence_sources"],
+                            "quality_notes_from_model": a["quality_notes"], "missing": a["missing"],
+                            "flags": a["flags"],
+                            "model_answer_withheld": a["model_answer_withheld"] if "model_answer_withheld" in a else None})
+    # regions not read that matter to the answers: charts in the evidence sent or on cited pages
+    cited_pages = {(c["part_id"], c["page_physical"]) for a in answers_out for c in a["citations"]}
+    not_read = []
+    for cid, ch in pack.chunks.items():
+        if ch["kind"] != "chart":
+            continue
+        if cid in pack.labels.values() or (ch["part_id"], ch["page_physical"]) in cited_pages:
+            not_read.append({"chunk_id": cid, "page_physical": ch["page_physical"],
+                             "page_printed": ch["page_printed"],
+                             "caption": ch["meta"]["chart"]["caption"] if "chart" in ch["meta"]
+                             and "caption" in ch["meta"]["chart"] else None,
+                             "sent_to_model": cid in pack.labels.values()})
+    not_read.sort(key=lambda x: (x["page_physical"] or 0, x["chunk_id"]))
+    limitations = list(STATIC_LIMITATIONS)
+    if pack.reduced:
+        limitations.append(f"Evidence was reduced to fit the model's token budget for: {sorted(pack.reduced)}.")
+    if result["answer_model"]["fallback"]:
+        limitations.append(f"The answer came from a fallback model ({result['answer_model']['model']}): "
+                           + "; ".join(result["answer_model"]["fallback_reasons"]))
+    weak = [q for q, r in result["retrieval"].items() if r["top_weak"]]
+    if weak:
+        limitations.append(f"Retrieval's top hit was weak for {weak} (low similarity, no exact match).")
+    if result["extraction"]["dropped"]:
+        limitations.append(f"{len(result['extraction']['dropped'])} extracted items failed validation and were "
+                           "dropped (see extraction.dropped).")
+    doc = {
+        "generated_at": dt.datetime.now(dt.timezone.utc).isoformat(),
+        "ticket_id": ticket_id, "email": meta["email"], "build_id": meta["build_id"],
+        "answers": answers_out,
+        "status_counts": {s: sum(1 for a in answers_out if a["status"] == s)
+                          for s in ("answered", "partly", "abstain")},
+        "thread": [{k: m[k] for k in ("id", "from", "date_as_written", "position", "source",
+                                       "message_id_header", "chunk_id")} for m in result["thread"]],
+        "extraction": result["extraction"], "schema_status": result["schema_status"],
+        "answer_model": result["answer_model"], "calls": result["calls"],
+        "disclosure": meta["disclosure"], "readback": result["readback"],
+        "retrieval": result["retrieval"], "evidence_sent": {k: v for k, v in pack.labels.items()},
+        "evidence_reduced_for": sorted(pack.reduced), "prompt_sha256": result["prompt_sha256"],
+        "conservation": meta["conservation"], "stage_seconds": meta["stage_seconds"],
+        "models": meta["models"], "run_record": meta["run_record"], "frozen_runs": meta["frozen_runs"],
+        "limitations": limitations, "not_read_regions": not_read, "reproduce": meta["reproduce"]}
+    with open(os.path.join(out_dir, "answers.json"), "w", encoding="utf-8", newline="\n") as fh:
+        json.dump(doc, fh, ensure_ascii=False, indent=1, default=str)
+    with open(os.path.join(out_dir, "answers.md"), "w", encoding="utf-8", newline="\n") as fh:
+        fh.write(_markdown(doc))
+    with open(os.path.join(out_dir, "review.md"), "w", encoding="utf-8", newline="\n") as fh:
+        fh.write(_review(doc, pack))
+    return doc
+
+
+def _cite_line(c: dict) -> str:
+    if c["kind"] == "email_message":
+        return (f"{c['citation']}: email message {c['thread_position']} (Message-ID {c['message_id'] or 'none'}), "
+                f"from {c['sender']}, dated {c['date_as_written']}; chunk {c['chunk_id']}")
+    loc = f"page {c['page_physical']} (printed {c['page_printed'] or 'none'})"
+    if c["table"]:
+        loc += f", table {c['table']}"
+        if c["row"]:
+            loc += f", row '{A.clean(c['row'])[:60]}'"
+    return (f"{c['citation']}: {c['attachment'] or 'attachment'}, attached to message {c['message_id'] or '?'} "
+            f"from {c['sender']} dated {c['date_as_written']}; {loc}; {c['kind']}, quality "
+            f"{c['quality_class'] or 'n/a'}; chunk {c['chunk_id']}; readback {c['readback']}")
+
+
+def _markdown(doc: dict) -> str:
+    L = [f"# Answers for ticket {doc['ticket_id']}", "",
+         f"Email sha256 `{doc['email']['sha256']}`, build `{doc['build_id']}`, generated {doc['generated_at']}.",
+         f"Answering model: {doc['answer_model']['provider']} `{doc['answer_model']['model']}`"
+         + (" (fallback)" if doc["answer_model"]["fallback"] else "")
+         + (" (replayed from the record)" if doc["answer_model"]["replayed"] else "") + ".",
+         f"Status: {doc['status_counts']}. Output schema: {doc['schema_status']}. Readback ok: {doc['readback']['ok']}.",
+         ""]
+    for a in doc["answers"]:
+        L += [f"## {a['qid']} ({a['status']})", "", f"> {a['question']}", "",
+              a["answer"] if a["answer"] else "_No answer (abstain)._", ""]
+        if a["missing"]:
+            L += [f"Missing / not supported: {a['missing']}", ""]
+        if a["calculations"]:
+            L.append("Calculations (recomputed in Python):")
+            for c in a["calculations"]:
+                ops = ", ".join(f"{o['value']} [{o['chunk']}]" for o in c["operands"])
+                L.append(f"- {c['description']}: {c['operation']}({ops}) = **{c['python_result']}**"
+                         + ("" if c["matches_model"] else f" (model said {c['model_result']})"))
+            L.append("")
+        if a["units"]:
+            L.append("Units: " + "; ".join(f"{u['citation']} {u['unit']}" for u in a["units"]))
+            L.append("")
+        if a["citations"]:
+            L.append("Sources:")
+            L += [f"- {_cite_line(c)}" for c in a["citations"]]
+            L.append("")
+        if a["instructions_applied"]:
+            L.append("Instructions applied:")
+            L += [f"- {i['message']}: \"{i['quote']}\" ({i['scope']})" for i in a["instructions_applied"]]
+            L.append("")
+        if a["flags"]:
+            L.append("Verification flags:")
+            L += [f"- {f}" for f in a["flags"]]
+            L.append("")
+    ins = doc["extraction"]["instructions"]
+    L += ["## Instructions and conditions found in the thread (call 1, quotes verified)", ""]
+    L += [f"- {i['message']} {i['kind']} (applies to {', '.join(i['applies_to'])}): \"{i['quote']}\""
+          + (" — amends " + "; ".join(f"{x['message']} \"{x['quote']}\" ({x['relation']})" for x in i["amends"])
+             if i["amends"] else "") for i in ins] or ["- none"]
+    L.append("")
+    d = doc["disclosure"]
+    L += ["## Models, calls and data sent", "",
+          f"- Profile `{d['profile']}`, chain {d['chain']}",
+          f"- Calls sent {d['calls_sent']}, replayed {d['calls_replayed']}, refused {d['calls_refused']}, "
+          f"failed attempts {d['calls_failed_attempts']}; count-token requests {d['count_token_requests']}",
+          f"- Tokens in {d['tokens_in']}, out {d['tokens_out']}, thinking {d['tokens_thinking']}",
+          f"- Bytes sent {d['bytes_sent']}; chunks sent {d['n_chunk_ids_sent']}",
+          f"- Cost {d['cost']} ({d['cost_note']})"]
+    if d["free_tier_note"]:
+        L.append(f"- Note: {d['free_tier_note']}")
+    rej = d["models_considered_and_rejected"] if "models_considered_and_rejected" in d else []
+    L += [f"- Considered and rejected: {r['provider']} `{r['model_id']}` ({r['licence']}): {r['decision']}"
+          for r in rej]
+    L += ["", "## Not-read regions relevant to these answers", ""]
+    L += [f"- page {r['page_physical']} (printed {r['page_printed']}): {r['caption'] or 'no caption'}"
+          f"{' (sent to the model as OCR words)' if r['sent_to_model'] else ''}" for r in doc["not_read_regions"]] \
+        or ["- none"]
+    L += ["", "## Limitations", ""] + [f"- {x}" for x in doc["limitations"]]
+    L += ["", "## Stage timings (s)", ""] + [f"- {k}: {v}" for k, v in doc["stage_seconds"].items()]
+    L += ["", "## Reproduce", ""] + ["```", *doc["reproduce"], "```", ""]
+    return "\n".join(L) + "\n"
+
+
+def _review(doc: dict, pack: A.Pack) -> str:
+    L = [f"# Review sheet: ticket {doc['ticket_id']}", "",
+         "Check each answer by eye against the cited page images and cells. Paths are relative to this "
+         "folder; `frozen image` is the upright page image of the frozen extraction run.", ""]
+    for a in doc["answers"]:
+        L += [f"## {a['qid']} ({a['status']})", "", f"Question: {a['question']}", "",
+              f"System answer: {a['answer'] or '(abstain)'}", ""]
+        for c in a["citations"]:
+            L.append(f"- {_cite_line(c)}")
+            if c["page_image"]:
+                L.append(f"  - page image: [{c['page_image']}]({c['page_image']})")
+            if c["frozen_page_image"]:
+                L.append(f"  - frozen image: {c['frozen_page_image']}")
+        for s in a["low_confidence_sources"]:
+            L.append(f"- LOW CONFIDENCE {s['citation']} ({s['quality_class']}), table {s['table']}"
+                     + (f", row '{A.clean(s['row'])[:60]}'" if "row" in s and s["row"] else ""))
+            for cell in s["cited_cells"] if "cited_cells" in s else []:
+                L.append(f"  - cell {cell['column']}: primary {cell['primary']} / {cell['alternate_name']} "
+                         f"{cell['alternate']} ({'agree' if cell['agree'] else 'DISAGREE'})")
+        for c in a["calculations"]:
+            L.append(f"- check: {c['description']} = {c['python_result']} (Python)")
+        if a["flags"]:
+            L.append("- flags: " + " | ".join(a["flags"]))
+        L += ["", "Reviewer verdict: [ ] correct  [ ] wrong  [ ] partly   Notes:", ""]
+    return "\n".join(L) + "\n"

@@ -6,9 +6,10 @@ The pipeline goal: an email (.eml) with attachments goes through intake,
 malware scan, parse, page accounting, OCR, chunking, embedding, storage,
 indexing, retrieval and cited answers. Done so far: the gate (intake,
 scan, lanes, storage, release) and Task 5b (document model, chunking,
-embeddings, pgvector storage, hybrid retrieval, evaluation). Not started:
-answering with an LLM (Task 5c). Task 5b details and numbers:
-`docs/5b_progress.md`.
+embeddings, pgvector storage, hybrid retrieval, evaluation) and Task 5c
+(retrieval repairs, reranker, LLM layer with record/replay, two-call
+answering, Python verification, submission pack, one command from a raw
+email). Details and numbers: `docs/5b_progress.md`, `docs/5c_progress.md`.
 
 ## Commits
 
@@ -18,7 +19,8 @@ answering with an LLM (Task 5c). Task 5b details and numbers:
 | `8038cdd` | Task 3b: two-step PDF screen (pdfid + pypdf), `ticketgate` package, tests |
 | `5a5e9a7` | Task 5a: generic intake, per-part scans, stored lanes, database, gate tests |
 | `762f309` | Task 5a close: NEEDS_ATTENTION, duplicate expiry, trigger freeze (migration 004), append-only proof, mutation check, dict-get test, EICAR self-test |
-| uncommitted | Task 5b: migration 005, `docmodel`, `adapters`, `chunking`, `conservation`, `embedding`, `ragstore`, `retrieve`, build and eval scripts, gold files, tests |
+| `3b564c6` | Task 5b: migration 005, `docmodel`, `adapters`, `chunking`, `conservation`, `embedding`, `ragstore`, `retrieve`, build and eval scripts, gold files, tests |
+| uncommitted | Task 5c: migration 006, `llm`, `answer`, `answering`, `verify`, `pack`, `rerank`, retrieval repairs, `answer_ticket.py`, held-out gold, tests |
 
 ## Rules in force
 
@@ -73,6 +75,20 @@ Tests after Task 5b: 372 passed, 0 skipped, in 1 full run (with
 `RUN_SLOW=1 CLAMD_TESTS=1`, 84 s). The 5b tests use the hash embedder, not
 bge-m3; the GPU path was checked by the builds above, not by pytest.
 
+Task 5c (details in `docs/5c_progress.md`):
+
+- Retrieval with reranker, old 26: hit@10 0.962, MRR 0.725 (5b: 0.846 /
+  0.475). Held-out 12 (written before any retrieval, evaluated once):
+  hit@10 1.0, MRR 0.870 (without reranker 1.0 / 0.733).
+- One command on the real email: ticket `592db799-…`, build `e40930a6-…`;
+  one Gemini Flash-Lite run (2 calls): 9 questions extracted, 9 answered by
+  the model's own status, verification flags on 7 of them, readback ok.
+  Known weak answers: Q2, Q5, Q7 (see the progress file).
+- Scanned unseen PDF: extraction controller launched detached, frozen,
+  bound and answered in 125 s (synthetic 2-page scan).
+- Tests: 399 passed (`RUN_SLOW=1 CLAMD_TESTS=1`). Mutation check `--suite
+  5c`: 6 of 6 verification rule breaks caught.
+
 ## How the gate works
 
 1. Scanner session: allowed host, deadline at most 1800 s, loaded settings
@@ -126,21 +142,25 @@ switch event triggers off; the app never connects as superuser.
   40 of 40 runs alone.
 - **Run records** of the real run show commit `5a5e9a7` marked dirty,
   because the close-out work is not committed.
-- **Not started here:** cited answers (Task 5c). OCR/extraction exists
-  outside the repository (next section); Task 5b reads its frozen output.
-- **No-answer detection does not work:** a candidate counts as evidence at
-  dense similarity ≥ 0.45 or on any exact term (a year matches almost
-  anywhere). Both no-answer questions (real and synthetic) returned
-  evidence. Left untuned; needs data that is not the test set.
-- **Retrieval misses:** E1, E5, E6, E12 not in the top 10 after the rule
-  changes; reasons in `docs/5b_progress.md`.
+- OCR/extraction exists outside the repository (next section); Task 5b
+  reads its frozen output, and Task 5c can start it on an unseen scanned PDF.
+- **No-answer detection is left to answering (5c):** retrieval always
+  returns a ranked list; neither dense similarity nor reranker score
+  separates no-answer questions. The answering rules abstain when the
+  evidence is missing; that is checked by the model, not by Python.
+- **Retrieval misses after 5c (with reranker):** Q5 failed, Q3 and Q7
+  partial on the old 26; reasons in `docs/5c_progress.md` (M1).
+- **Verification limits:** Python checks citations, numbers, arithmetic,
+  units, source quality and readback. It cannot tell whether the model
+  picked the right row, column or year; `review.md` is for a human check.
 - **Semantic split** never ran on the real document (no paragraph over 512
   tokens); tested only on the synthetic one with a limit of 8.
 - **Frozen aux files** (`words.json`, `stage1.json`, `tables.json`, chart
   crops) are not in FROZEN.json; they are hashed at bind time and checked
   against the pinned run hashes, which is weaker than a direct pin.
-- **GPU memory:** peak reserved 18.8 GB on an 8 GB card in build 2 (spill
-  to shared memory; allocated peak 5.8 GB). It ran, but slowly.
+- **GPU memory (fixed in 5c):** 5b build peaked at 18.8 GB reserved on an
+  8 GB card; with batch 8 / 4,096 tokens, a memory-fraction cap and cache
+  release per batch, a full re-embed peaks at 5.3 GB reserved.
 
 ## Extraction (outside the repo)
 
@@ -159,6 +179,11 @@ docker compose up -d                                          # Postgres :5433, 
 .venv/Scripts/python -m pytest                                # fast tests
 RUN_SLOW=1 CLAMD_TESTS=1 .venv/Scripts/python -m pytest       # everything
 .venv/Scripts/python -I scripts/mutation_check.py             # about 30 minutes
+
+# Task 5c: one command, raw email to submission pack (out/<ticket>/)
+.venv/Scripts/python -I scripts/answer_ticket.py --eml <file> --provider fake --questions auto
+.venv/Scripts/python -I scripts/answer_ticket.py --eml <file> --provider gemini --profile testing --questions auto
+.venv/Scripts/python -I scripts/mutation_check.py --suite 5c
 
 # Task 5b (worker venv work/.venv-embed, GPU)
 .venv/Scripts/python -I scripts/build_index.py --ticket <id> --user <user> --frozen-run work/extract_run

@@ -1,0 +1,192 @@
+"""Answering run for one ticket: extraction call, retrieval, evidence pack,
+one consolidated answering call, Python verification, readback.
+
+Used by scripts/answer_ticket.py and by the tests (with the fake provider
+and the hash embedder). Writes nothing but tg.llm_calls rows (through
+ticketgate.llm); the submission pack is written by ticketgate.pack.
+"""
+
+from __future__ import annotations
+
+import json
+import time
+
+from ticketgate import answer as A
+from ticketgate import llm as L
+from ticketgate import verify as V
+
+FALLBACK_RULE = ("\n8. You are a fallback model working with reduced evidence: when the evidence does not "
+                 "clearly support an answer, abstain rather than guess.")
+
+
+class AnsweringError(Exception):
+    pass
+
+
+def _extract_prompt_fn(thread, repair_note: str | None):
+    def make(budget, count, spec):
+        p = A.prompt_extract(thread)
+        if repair_note:
+            p = p.replace("TASK: extract\n", "TASK: extract_repair\n" + repair_note + "\n", 1)
+        n = count(p)
+        if n > budget:
+            return None, {"reason": f"thread prompt {n} tokens > budget {budget}", "tokens_counted": n}
+        return p, {"tokens_counted": n, "chunk_ids": [m["chunk_id"] for m in thread]}
+    return make
+
+
+def _answer_prompt_fn(pack: A.Pack, repair_note: str | None):
+    def make(budget, count, spec):
+        p = pack.fit(budget, count)
+        if p is None:
+            return None, {"reason": f"even one evidence item per question exceeds the budget {budget}",
+                          "tokens_counted": pack.tokens_counted}
+        if spec.provider == "ollama":
+            p = p.replace(A.RULES_ANSWER, A.RULES_ANSWER + FALLBACK_RULE, 1)
+        if repair_note:
+            p = p.replace("TASK: answer\n", "TASK: answer_repair\n" + repair_note + "\n", 1)
+        return p, {"tokens_counted": count(p), "chunk_ids": pack.chunk_ids_in_prompt(),
+                   "labels": dict(pack.labels), "kept": {k: list(v) for k, v in pack.kept.items()},
+                   "reduced": sorted(pack.reduced), "prompt": p}
+    return make
+
+
+def _restore(pack: A.Pack, meta: dict) -> str:
+    pack.labels = dict(meta["labels"])
+    pack.kept = {k: list(v) for k, v in meta["kept"].items()}
+    pack.reduced = set(meta["reduced"])
+    return meta["prompt"]
+
+
+def run(*, conn, user_id: str, ticket_id: str, retriever, client: L.LLMClient,
+        evidence_k: int = 8, log=print, after_retrieval=None) -> dict:
+    """after_retrieval(): called once retrieval is done and before call 2,
+    e.g. to release GPU workers so a local model has the memory."""
+    t_all = time.perf_counter()
+    times: dict[str, float] = {}
+    calls: list[dict] = []
+
+    def tick(name, t0):
+        times[name] = round(time.perf_counter() - t0, 3)
+
+    t0 = time.perf_counter()
+    chunks = retriever.chunks()
+    emails = [c for c in chunks.values() if c["kind"] == "email_message"]
+    if not emails:
+        raise AnsweringError("the build has no email message chunks")
+    thread = A.thread_from_chunks(emails)
+    tick("load", t0)
+
+    # --- call 1: questions and instructions --------------------------------
+    t0 = time.perf_counter()
+    res = client.call("extract", A.SYSTEM_EXTRACT, A.EXTRACT_SCHEMA, _extract_prompt_fn(thread, None))
+    calls.append(_call_info(res, "extract"))
+    ext, parse_problem = _parse_extract(res.text, thread)
+    if parse_problem or ext.problems:
+        note = ("Your previous output had these problems; output a corrected JSON object:\n- "
+                + "\n- ".join(([parse_problem] if parse_problem else []) + ext.problems[:30]))
+        log(f"extraction: {len(ext.problems) + bool(parse_problem)} problems; one repair call")
+        res2 = client.call("extract_repair", A.SYSTEM_EXTRACT, A.EXTRACT_SCHEMA,
+                           _extract_prompt_fn(thread, note))
+        calls.append(_call_info(res2, "extract_repair"))
+        ext2, parse_problem2 = _parse_extract(res2.text, thread)
+        if parse_problem2 is None and len(ext2.questions) >= len(ext.questions):
+            ext, parse_problem = ext2, None
+    if not ext.questions:
+        raise AnsweringError("no valid question could be extracted from the thread: "
+                             + "; ".join(([parse_problem] if parse_problem else []) + ext.problems[:10]))
+    tick("call1_extract", t0)
+    log(f"extraction: {len(ext.questions)} questions, {len(ext.instructions)} instructions, "
+        f"{len(ext.dropped)} items dropped")
+
+    # --- retrieval per question ---------------------------------------------
+    t0 = time.perf_counter()
+    ranked, retrieval = {}, {}
+    for q in ext.questions:
+        r = retriever.retrieve(q["quote"])
+        ids = [h["chunk_id"] for h in r["hits"] if h["kind"] != "email_message"][:evidence_k]
+        ranked[q["qid"]] = ids
+        retrieval[q["qid"]] = {"top_weak": r["top_weak"], "rounds": len(r["rounds"]),
+                               "rerank": r["rerank"],
+                               "hits": [{"rank": h["rank"], "chunk_id": h["chunk_id"], "kind": h["kind"],
+                                         "page_physical": h["page_physical"], "scores": h["scores"]}
+                                        for h in r["hits"]]}
+    tick("retrieval", t0)
+    if after_retrieval is not None:
+        after_retrieval()
+
+    # --- call 2: one consolidated answering call -----------------------------
+    t0 = time.perf_counter()
+    pack = A.Pack(thread=thread, questions=ext.questions, instructions=ext.instructions,
+                  ranked=ranked, chunks=chunks)
+    res = client.call("answer", A.SYSTEM_ANSWER, A.ANSWER_SCHEMA, _answer_prompt_fn(pack, None))
+    calls.append(_call_info(res, "answer"))
+    prompt = _restore(pack, res.prompt_meta)
+    final_res = res
+    obj, problems = _parse_answer(res.text)
+    schema_status = "valid"
+    if problems:
+        log(f"answer: schema problems ({len(problems)}); one repair call")
+        note = ("Your previous output did not match the schema; output a corrected JSON object. "
+                "Problems:\n- " + "\n- ".join(problems[:30]))
+        res2 = client.call("answer_repair", A.SYSTEM_ANSWER, A.ANSWER_SCHEMA, _answer_prompt_fn(pack, note))
+        calls.append(_call_info(res2, "answer_repair"))
+        obj, problems = _parse_answer(res2.text)
+        if not problems:
+            prompt = _restore(pack, res2.prompt_meta)
+            final_res = res2
+            schema_status = "valid after one repair"
+        else:
+            schema_status = "invalid after one repair"
+    tick("call2_answer", t0)
+
+    # --- verification and readback ------------------------------------------
+    t0 = time.perf_counter()
+    fallback_ollama = final_res.fallback and final_res.provider == "ollama"
+    if problems:
+        answers = V.all_abstain(pack, "model output did not match the schema after one repair: abstain",
+                                reduced=pack.reduced, fallback=fallback_ollama)
+    else:
+        answers = V.verify_answers(obj, pack, prompt, reduced=pack.reduced, fallback=fallback_ollama)
+    if final_res.fallback and not fallback_ollama:
+        for a in answers:
+            a["flags"].append(f"fallback model {final_res.model} (primary failed or was refused)")
+    rb = V.readback(conn, user_id, ticket_id, retriever.build_id, pack, answers)
+    tick("verify_readback", t0)
+    times["answering_total"] = round(time.perf_counter() - t_all, 3)
+    return {"thread": thread, "extraction": {"questions": ext.questions, "instructions": ext.instructions,
+                                             "dropped": ext.dropped, "problems": ext.problems},
+            "retrieval": retrieval, "pack": pack, "prompt_sha256": L.sha256_text(prompt),
+            "answers": answers, "schema_status": schema_status, "readback": rb, "calls": calls,
+            "answer_model": {"provider": final_res.provider, "model": final_res.model,
+                             "fallback": final_res.fallback, "fallback_reasons": final_res.fallback_reasons,
+                             "replayed": final_res.replayed},
+            "times": times}
+
+
+def _parse_extract(text: str, thread):
+    try:
+        obj = A.parse_json(text)
+    except (json.JSONDecodeError, ValueError) as exc:
+        return A.Extraction([], [], []), f"output is not JSON ({exc})"
+    errs = A.schema_errors(obj, A.EXTRACT_SCHEMA)
+    ext = A.validate_extraction(obj, thread)
+    if errs:
+        ext.problems = errs[:20] + ext.problems
+    return ext, None
+
+
+def _parse_answer(text: str):
+    try:
+        obj = A.parse_json(text)
+    except (json.JSONDecodeError, ValueError) as exc:
+        return None, [f"output is not JSON ({exc})"]
+    errs = A.schema_errors(obj, A.ANSWER_SCHEMA)
+    return (obj, errs) if errs else (obj, [])
+
+
+def _call_info(res: L.LLMResult, purpose: str) -> dict:
+    return {"purpose": purpose, "call_id": res.call_id, "provider": res.provider, "model": res.model,
+            "replayed": res.replayed, "fallback": res.fallback, "fallback_reasons": res.fallback_reasons,
+            "tokens_counted": res.tokens_counted, "tokens_in": res.tokens_in, "tokens_out": res.tokens_out,
+            "tokens_thinking": res.tokens_thinking, "prompt_bytes": res.prompt_bytes}

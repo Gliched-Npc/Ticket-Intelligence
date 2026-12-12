@@ -32,7 +32,8 @@ if PROJECT_ROOT not in sys.path:
 
 from ticketgate.config import load_dotenv  # noqa: E402
 
-COPY = ["ticketgate", "db", "tests", "scripts", "pytest.ini"]
+COPY = ["ticketgate", "db", "tests", "scripts", "config", "pytest.ini", "requirements-embed.txt",
+        "requirements-llm.txt"]
 TESTS = ["tests/test_pipeline.py", "tests/test_store.py", "tests/test_append_only.py",
          "tests/test_no_dict_get.py"]
 SQL_GATE = "db/migrations/002_schema.sql"
@@ -116,6 +117,28 @@ MUTATIONS = [
 ]
 
 
+# Task 5c: the answer verification rules (tests/test_answering.py).
+TESTS_5C = ["tests/test_answering.py"]
+VERIFY = "ticketgate/verify.py"
+MUTATIONS_5C = [
+    ("V1", "cited id not in the prompt accepted", VERIFY,
+     "            elif c not in in_prompt:", "            elif False:"),
+    ("V2", "number not in a cited chunk accepted", VERIFY,
+     "            unsupported.append(n[\"raw\"])", "            pass"),
+    ("V3", "Python arithmetic bypassed", VERIFY,
+     "                    r = compute(calc[\"operation\"], vals)",
+     "                    r = parse_operand(calc[\"result\"])"),
+    ("V4", "uncited answer allowed", VERIFY,
+     "        if a[\"status\"] != \"abstain\" and not cites:", "        if False:"),
+    ("V5", "unresolved reading shown without warning (verification)", VERIFY,
+     "        if low:\n            flags.append(f\"{FLAG_LOW_CONF}", "        if False:\n            flags.append(f\"{FLAG_LOW_CONF}"),
+    ("V6", "unresolved reading shown without warning (prompt)", "ticketgate/answer.py",
+     "    if c[\"quality_class\"] in LOW_CONFIDENCE:\n        e[\"warning\"]",
+     "    if False:\n        e[\"warning\"]"),
+]
+SUITES = {"gate": (TESTS, MUTATIONS), "5c": (TESTS_5C, MUTATIONS_5C)}
+
+
 def _copy_tree(dst: str) -> None:
     ignore = shutil.ignore_patterns("__pycache__", "out", "*.pyc")
     for name in COPY:
@@ -136,8 +159,8 @@ def _env() -> dict:
     return env
 
 
-def _pytest(workdir: str, env: dict) -> tuple[str, list[str], str]:
-    cmd = [sys.executable, "-m", "pytest", "-p", "no:cacheprovider", "-q", "-x", "-rf", *TESTS]
+def _pytest(workdir: str, env: dict, tests: list[str] = TESTS) -> tuple[str, list[str], str]:
+    cmd = [sys.executable, "-m", "pytest", "-p", "no:cacheprovider", "-q", "-x", "-rf", *tests]
     proc = subprocess.run(cmd, cwd=workdir, env=env, capture_output=True, text=True, timeout=1800)
     out = proc.stdout + proc.stderr
     failed = re.findall(r"^FAILED (\S+)", out, flags=re.M)
@@ -153,8 +176,10 @@ def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__,
                                  formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--only", nargs="*", default=None)
+    ap.add_argument("--suite", choices=sorted(SUITES), default="gate")
     args = ap.parse_args()
-    chosen = [m for m in MUTATIONS if args.only is None or m[0] in args.only]
+    tests, mutations = SUITES[args.suite]
+    chosen = [m for m in mutations if args.only is None or m[0] in args.only]
     env = _env()
     base = tempfile.mkdtemp(prefix="tg-mutation-")
     clean = os.path.join(base, "clean")
@@ -164,7 +189,7 @@ def main() -> int:
         _copy_tree(clean)
         shutil.copytree(clean, work)
         t0 = time.monotonic()
-        status, failed, summary = _pytest(work, env)
+        status, failed, summary = _pytest(work, env, tests)
         print(f"baseline (no mutation): {'PASS' if status == 'SURVIVED' else status}  [{summary}]",
               flush=True)
         for f in failed:
@@ -186,7 +211,7 @@ def main() -> int:
                 continue
             with open(path, "w", encoding="utf-8", newline="") as fh:
                 fh.write(text.replace(old, new))
-            status, failed, summary = _pytest(work, env)
+            status, failed, summary = _pytest(work, env, tests)
             print(f"{mid} [{rule}] {rel}: {status}", flush=True)
             for f in failed:
                 print(f"     failed: {f}", flush=True)
@@ -196,7 +221,7 @@ def main() -> int:
         # restored copy passes again
         shutil.rmtree(work)
         shutil.copytree(clean, work)
-        status, failed, summary = _pytest(work, env)
+        status, failed, summary = _pytest(work, env, tests)
         print(f"\nafter restore: {'PASS' if status == 'SURVIVED' else status}  [{summary}]")
         for f in failed:
             print(f"     failed: {f}", flush=True)

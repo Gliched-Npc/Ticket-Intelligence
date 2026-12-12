@@ -3,9 +3,9 @@
 -> chunks -> embeddings -> Postgres/pgvector, with conservation checks.
 
 Part bytes come only from the release gate (ticketgate.store.fetch_released_part).
-A PDF goes to FrozenRunAdapter when --frozen-run is given and the run's
-pinned PDF hash equals the part's hash; otherwise to NativeTextAdapter.
-If --frozen-run is given and no released part matches it, the build fails.
+A PDF goes to FrozenRunAdapter when a --frozen-run (repeatable) has a pinned
+PDF hash equal to the part's hash; otherwise to NativeTextAdapter. If a
+--frozen-run is given and no released part matches it, the build fails.
 
 Every check fails loudly (non-zero exit, nothing sealed):
   M2 model conservation, M3 chunk conservation, email/part/hash chain,
@@ -83,7 +83,8 @@ def main() -> int:
     ap.add_argument("--ticket", required=True)
     ap.add_argument("--user", required=True, help="user id with access to the ticket")
     ap.add_argument("--database", default=None)
-    ap.add_argument("--frozen-run", default=None, help="frozen extraction run directory")
+    ap.add_argument("--frozen-run", action="append", default=[],
+                    help="frozen extraction run directory (repeatable, one per scanned PDF)")
     ap.add_argument("--embedder", choices=["worker", "hash"], default="worker",
                     help="'hash' is a test stand-in with no semantics")
     ap.add_argument("--token-limit", type=int, default=C.DEFAULT_PROSE_TOKEN_LIMIT)
@@ -115,15 +116,16 @@ def main() -> int:
         if tk["ticket_lane"] != "GREEN":
             raise SystemExit(f"ticket lane is {tk['ticket_lane']}: nothing is released")
         parts, messages = tk["parts"], tk["messages"]
-        frozen = A.FrozenRunAdapter(args.frozen_run) if args.frozen_run else None
-        if frozen is not None:
-            report["frozen_verify"] = frozen.verify()
+        frozens = [A.FrozenRunAdapter(d) for d in args.frozen_run]
+        report["frozen_verify"] = {}
+        for fr, d in zip(frozens, args.frozen_run):
+            report["frozen_verify"][d] = fr.verify()
+        bound_runs: set[str] = set()
         released_sha: dict[str, str] = {}
         reasons: dict[str, str] = {}
         documents: list[tuple[str, str, D.Document]] = []
         body_texts: dict[str, str] = {}
         read_parts = {p.part_id for p in text_parts_to_read(parts)}
-        frozen_bound = False
         for p in parts:
             if p.kind != "leaf":
                 reasons[p.part_id] = "container"
@@ -138,9 +140,11 @@ def main() -> int:
             if p.detected_family == "pdf":
                 data = store.fetch_released_part(conn, args.user, args.ticket, p.part_id)
                 released_sha[p.part_id] = hashlib.sha256(data).hexdigest()
-                if frozen is not None and released_sha[p.part_id] == frozen.frozen["pdf_sha256"]:
-                    doc = frozen.build(data)
-                    frozen_bound = True
+                match = [(fr, d) for fr, d in zip(frozens, args.frozen_run)
+                         if fr.frozen["pdf_sha256"] == released_sha[p.part_id]]
+                if match:
+                    doc = match[0][0].build(data)
+                    bound_runs.add(match[0][1])
                 else:
                     doc = A.NativeTextAdapter().build(data)
                 del data
@@ -157,8 +161,9 @@ def main() -> int:
                 if alt is not None and alt.part_id in read_parts:
                     reasons[p.part_id] = f"alternative_of:{alt.part_id}"
                 # anything else gets an attachment record chunk below
-        if frozen is not None and not frozen_bound:
-            raise SystemExit("--frozen-run given but no released PDF part has its pinned hash")
+        unbound = [d for d in args.frozen_run if d not in bound_runs]
+        if unbound:
+            raise SystemExit(f"--frozen-run given but no released PDF part has its pinned hash: {unbound}")
         tick("load_and_gate", t0)
 
         # M2: model conservation

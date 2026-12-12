@@ -7,9 +7,14 @@ Metrics over questions that have expected evidence:
   hit@5 / hit@10   at least one expected item in the top 5 / 10 hits
   recall@5 / @10   share of expected items found in the top 5 / 10 hits
   MRR              1 / rank of the first expected item (0 if none in top k)
-Questions with no expected evidence are scored separately: correct only if
-the retriever returns "no evidence found".
+Questions with no expected evidence are reported separately. Retrieval never
+abstains (Task 5c); for them the report gives the top hit's scores and
+whether the top hit was weak, for information only.
 Email context (always returned) is not counted; only ranked hits count.
+
+--variants runs several configurations in one session over the same
+questions: "fused" (dense + full text + IDF exact, RRF) and "rerank" (the
+same, then the cross-encoder over the top --rerank-in).
 """
 
 from __future__ import annotations
@@ -29,6 +34,7 @@ from ticketgate import docmodel as D  # noqa: E402
 from ticketgate import ragstore as R  # noqa: E402
 from ticketgate import retrieve as RT  # noqa: E402
 from ticketgate.embedding import HashEmbedder, WorkerEmbedder  # noqa: E402
+from ticketgate.rerank import HashReranker, WorkerReranker  # noqa: E402
 
 
 def _norm(s: str | None) -> str:
@@ -90,6 +96,8 @@ def main() -> int:
     ap.add_argument("--embedder", choices=["worker", "hash"], default="worker")
     ap.add_argument("--k", type=int, default=10)
     ap.add_argument("--out", default=None, help="JSON report path")
+    ap.add_argument("--variants", default="fused", help="comma list of: fused, rerank")
+    ap.add_argument("--rerank-in", type=int, default=30)
     args = ap.parse_args()
 
     with open(args.gold, encoding="utf-8") as fh:
@@ -106,59 +114,81 @@ def main() -> int:
                             (args.user, R._u(args.ticket))).fetchall()
         if gold["document"]["pdf_sha256"] not in {d[0] for d in docs}:
             raise SystemExit("gold file was written for another document")
-        rt = RT.Retriever(conn, args.user, args.ticket, emb, RT.RetrievalConfig(k=args.k))
-        chunks = rt.chunks()
-        rows = []
-        for q in gold["questions"]:
-            res = rt.retrieve(q["question"])
-            sc = score(q, res, chunks) if q["expected"] else None
-            rows.append({"id": q["id"], "tags": q["tags"], "status": res["status"],
-                         "rounds": res["rounds"], "score": sc,
-                         "expected": q["expected"],
-                         "top": [RT.describe_hit(h) for h in res["hits"][:10]],
-                         "top_pages": [h["page_physical"] for h in res["hits"][:10]],
-                         "below_threshold": [RT.describe_hit(h) for h in
-                                             (res["candidates_below_threshold"][:5]
-                                              if "candidates_below_threshold" in res else [])],
-                         "n_email_context": len(res["email_context"])})
-        ans = [r for r in rows if r["score"] is not None]
-        neg = [r for r in rows if r["score"] is None]
-        n = len(ans)
-        metrics = {
-            "questions": len(rows), "answerable": n, "no_answer": len(neg),
-            "hit@5": sum(r["score"]["hit@5"] for r in ans) / n if n else None,
-            "hit@10": sum(r["score"]["hit@10"] for r in ans) / n if n else None,
-            "recall@5": sum(r["score"]["recall@5"] for r in ans) / n if n else None,
-            "recall@10": sum(r["score"]["recall@10"] for r in ans) / n if n else None,
-            "MRR": sum(r["score"]["rr"] for r in ans) / n if n else None,
-            "no_answer_correct": sum(1 for r in neg if r["status"] == RT.STATUS_NONE),
-            "extra_rounds_used": sum(1 for r in rows if len(r["rounds"]) > 1),
-            "failed_at_10": [r["id"] for r in ans if not r["score"]["hit@10"]],
-            "partial_at_10": [r["id"] for r in ans if r["score"]["hit@10"] and r["score"]["recall@10"] < 1.0],
-        }
-        email9 = [r for r in ans if r["id"].startswith("Q")]
-        if email9:
-            metrics["email_questions"] = {
-                "n": len(email9),
-                "hit@5": sum(r["score"]["hit@5"] for r in email9) / len(email9),
-                "hit@10": sum(r["score"]["hit@10"] for r in email9) / len(email9),
-                "recall@10": sum(r["score"]["recall@10"] for r in email9) / len(email9),
-                "MRR": sum(r["score"]["rr"] for r in email9) / len(email9)}
+        variants = [v.strip() for v in args.variants.split(",") if v.strip()]
+        rer = None
+        if "rerank" in variants:
+            rer = WorkerReranker() if args.embedder == "worker" else HashReranker()
         report = {"when": dt.datetime.now(dt.timezone.utc).isoformat(), "gold": args.gold,
-                  "ticket": args.ticket, "build_id": rt.build_id, "config": vars(rt.config),
-                  "embedder": emb.info()["device"] if args.embedder == "worker" else "hash (test)",
-                  "metrics": metrics, "questions": rows}
+                  "ticket": args.ticket, "embedder": emb.info()["device"] if args.embedder == "worker"
+                  else "hash (test)", "variants": {}}
+        for variant in variants:
+            cfg = RT.RetrievalConfig(k=args.k, rerank=(variant == "rerank"), rerank_in=args.rerank_in)
+            rt = RT.Retriever(conn, args.user, args.ticket, emb, cfg, reranker=rer)
+            chunks = rt.chunks()
+            rows = []
+            for q in gold["questions"]:
+                res = rt.retrieve(q["question"])
+                sc = score(q, res, chunks) if q["expected"] else None
+                top = res["hits"][0]["scores"] if res["hits"] else {}
+                rows.append({"id": q["id"], "tags": q["tags"], "status": res["status"],
+                             "top_weak": res["top_weak"], "rounds": res["rounds"], "score": sc,
+                             "expected": q["expected"],
+                             "top": [RT.describe_hit(h) for h in res["hits"][:10]],
+                             "top_pages": [h["page_physical"] for h in res["hits"][:10]],
+                             "top1_dense": top["dense_similarity"] if "dense_similarity" in top else None,
+                             "top1_rerank": top["rerank"] if "rerank" in top else None,
+                             "n_email_context": len(res["email_context"])})
+            ans = [r for r in rows if r["score"] is not None]
+            neg = [r for r in rows if r["score"] is None]
+            n = len(ans)
+            metrics = {
+                "questions": len(rows), "answerable": n, "no_answer": len(neg),
+                "hit@5": sum(r["score"]["hit@5"] for r in ans) / n if n else None,
+                "hit@10": sum(r["score"]["hit@10"] for r in ans) / n if n else None,
+                "recall@5": sum(r["score"]["recall@5"] for r in ans) / n if n else None,
+                "recall@10": sum(r["score"]["recall@10"] for r in ans) / n if n else None,
+                "MRR": sum(r["score"]["rr"] for r in ans) / n if n else None,
+                "no_answer_top_weak": [r["id"] for r in neg if r["top_weak"]],
+                "no_answer_top1": {r["id"]: {"dense": r["top1_dense"], "rerank": r["top1_rerank"]}
+                                   for r in neg},
+                "answerable_top_weak": [r["id"] for r in ans if r["top_weak"]],
+                "extra_rounds_used": sum(1 for r in rows if len(r["rounds"]) > 1),
+                "failed_at_10": [r["id"] for r in ans if not r["score"]["hit@10"]],
+                "partial_at_10": [r["id"] for r in ans
+                                  if r["score"]["hit@10"] and r["score"]["recall@10"] < 1.0],
+            }
+            email9 = [r for r in ans if r["id"].startswith("Q")]
+            if email9:
+                metrics["email_questions"] = {
+                    "n": len(email9),
+                    "hit@5": sum(r["score"]["hit@5"] for r in email9) / len(email9),
+                    "hit@10": sum(r["score"]["hit@10"] for r in email9) / len(email9),
+                    "recall@10": sum(r["score"]["recall@10"] for r in email9) / len(email9),
+                    "MRR": sum(r["score"]["rr"] for r in email9) / len(email9)}
+            report["variants"][variant] = {"build_id": rt.build_id, "config": vars(rt.config),
+                                           "metrics": metrics, "questions": rows}
+            print(f"== {variant}")
+            print(json.dumps(metrics, indent=1))
+            for r in rows:
+                sc = r["score"]
+                print(f"{r['id']:<4} weak={r['top_weak']!s:<5} rounds={len(r['rounds'])} "
+                      + (f"first_rank={sc['first_rank']} recall@10={sc['recall@10']:.2f} found_at={sc['found_at']}"
+                         if sc else "no-answer question") + f" top_pages={r['top_pages']}")
+        if rer is not None:
+            report["reranker"] = rer.info()
+            report["reranker_stats"] = rer.stats()
+            report["reranker_truncated_pairs"] = rer.truncated
+            rer.close()
+        report["embedder_stats"] = emb.stats()
+        print("embedder stats:", json.dumps(report["embedder_stats"]))
+        if rer is not None:
+            print("reranker stats:", json.dumps(report["reranker_stats"]),
+                  "truncated pairs:", report["reranker_truncated_pairs"])
         out = args.out or os.path.join(PROJECT_ROOT, "work", "eval",
                                        f"retrieval_{args.ticket[:8]}_{dt.datetime.now():%Y%m%dT%H%M%S}.json")
         os.makedirs(os.path.dirname(out), exist_ok=True)
         with open(out, "w", encoding="utf-8", newline="\n") as fh:
             json.dump(report, fh, ensure_ascii=False, indent=1, default=str)
-        print(json.dumps(metrics, indent=1))
-        for r in rows:
-            sc = r["score"]
-            print(f"{r['id']:<4} {r['status']:<18} rounds={len(r['rounds'])} "
-                  + (f"first_rank={sc['first_rank']} recall@10={sc['recall@10']:.2f} found_at={sc['found_at']}"
-                     if sc else "no-answer question") + f" top_pages={r['top_pages']}")
         print("report:", os.path.relpath(out, PROJECT_ROOT))
         return 0
     finally:

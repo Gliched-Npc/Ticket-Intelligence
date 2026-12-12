@@ -238,12 +238,57 @@ pdfid alone over-reports (it counts bytes inside compressed streams and
 images) and under-reports (it cannot see inside compressed object streams).
 The parsed step covers both.
 
+## Answer a ticket (Task 5c)
+
+One command runs everything, from the raw email to a submission pack:
+
+```sh
+.venv/Scripts/python -I scripts/answer_ticket.py --eml <file> --provider fake   --questions auto
+.venv/Scripts/python -I scripts/answer_ticket.py --eml <file> --provider gemini --profile testing --questions auto
+.venv/Scripts/python -I scripts/answer_ticket.py --eml <file> --provider ollama --questions auto
+#   --reuse   use this user's GREEN ticket with a sealed build for the same email bytes
+#   --force   send even when an identical call (same prompt + config) is recorded
+```
+
+Stages: gate (`verify_input.py --persist`; only a GREEN ticket goes on) →
+extraction route per released PDF (a frozen run whose pinned PDF hash
+matches; else the text layer; else the extraction controller in `work/extract`
+started detached with a time budget, then `audit --select` and `freeze`) →
+`build_index.py` (model, chunks, embeddings, storage, checks) → call 1
+(questions and instructions from the thread, quotes checked verbatim) →
+retrieval per question (hybrid + reranker `BAAI/bge-reranker-v2-m3`) → call 2
+(one call over all questions and evidence, JSON schema) → Python verification
+and readback → `out/<ticket>/answers.json`, `answers.md`, `review.md`,
+`pages/*.png`. A thread with no question stops with `stopped.json` (exit 3).
+
+LLM settings are in `config/llm.json` (model ids, digest and licence pins, profiles, daily caps,
+retries, token budgets), not in code. Profiles: `testing` = Gemini Flash-Lite
+→ Ollama `qwen2.5:7b-instruct-q4_K_M` (Apache-2.0, pinned by digest and licence hash; llama3.1:8b rejected on licence grounds); `live` = Gemini Flash → Flash-Lite → Ollama; `fake` = deterministic,
+no network. temperature 0, no tools, JSON schema output. Every call (and
+every replay, refusal and failed attempt) is a row in the append-only
+`tg.llm_calls`; an identical request is replayed from it instead of sent.
+The Gemini key is read from `GEMINI_API_KEY` (environment or `.env`), never
+printed, never stored (responses are scrubbed; a prompt containing it is
+refused). Free tier: Google may use submitted content to improve its
+products; the pack's disclosure lists every byte and chunk id sent.
+
+Verification (`ticketgate/verify.py`), per answer: cited ids must exist and
+have been in the prompt; an answer with no valid citation becomes "abstain";
+every number in the answer and in each operand must appear in a cited chunk;
+arithmetic is recomputed with Decimal and Python's result replaces the
+model's; units come from the cited tables (mixed units flagged); a cited
+table of quality unresolved/failed gets "low-confidence source reading" and
+both readings; instruction message ids must exist; every cited chunk is read
+back by id and its hash compared. LLM dependencies: `requirements-llm.txt`
+(hash-pinned).
+
 ## Mutation check
 
 `scripts/mutation_check.py` breaks one gate rule at a time (RED released,
 a read before CLEAN, PENDING passable, a stale duplicate verdict, an AMBER
 approval not logged, a dict get) in a temporary copy of the code and shows
-that a test fails for each. The working tree is never edited; it uses the
+that a test fails for each. `--suite 5c` does the same for the answer
+verification rules (`tests/test_answering.py`). The working tree is never edited; it uses the
 database `tickets_mutation_test`.
 
 ## Tests
@@ -283,5 +328,9 @@ built in memory only.
   timeouts, stream size limit, limit alerts, garbage replies and a
   signature change mid-scan (all NOT_ADMITTED); session trust checks
   (canary, host allow-list, deadline maximum, weak or drifting settings).
+- `tests/test_answering.py`: LLM record and replay, daily cap, 429 backoff
+  and fallback, key never sent or stored, every verification rule, evidence
+  trimming, call-1 validators, end to end with the Fake provider, and two
+  injection tickets (hostile email body; hostile paragraph inside the PDF).
 - `tests/test_real_pdf.py`: PDFs attached to every `.eml` in `test_email/`
   (or `TEST_EML_DIR`), read-only. No document-specific expected values.

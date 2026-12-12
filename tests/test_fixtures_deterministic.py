@@ -27,6 +27,8 @@ BUILDERS = {
     "eicar_eml": F.eicar_eml,
     "synthetic_ticket_eml": F.synthetic_ticket_eml,
     "hostile_ticket_eml": F.hostile_ticket_eml,
+    "injection_ticket_eml": F.injection_ticket_eml,
+    "scanned_ticket_eml": F.scanned_ticket_eml,
 }
 
 

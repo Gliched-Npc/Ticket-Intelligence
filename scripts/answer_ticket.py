@@ -1,0 +1,459 @@
+#!/usr/bin/env python3
+"""One command: raw .eml -> gate -> extraction -> chunks/embeddings/storage ->
+questions -> evidence -> one answering call -> Python verification -> pack.
+
+    python -I scripts/answer_ticket.py --eml <file> --provider <fake|gemini|ollama>
+        [--profile testing|live|live_alt] --questions auto [--user U] [--reuse] [--force]
+
+Stages:
+  1. gate        scripts/verify_input.py --persist (scan, intake, lanes). Only a
+                 GREEN ticket goes on. --reuse skips stages 1-3 when this user
+                 already has a GREEN ticket for the same email bytes with a sealed
+                 build.
+  2. extraction  per released PDF part (bytes through the release gate):
+                 a frozen run whose pinned PDF hash matches -> bound as is;
+                 else every page has a text layer -> NativeTextAdapter (in stage 3);
+                 else (scanned pages) -> the extraction controller (work/extract)
+                 runs on it as a detached process with a time budget; its progress
+                 file is polled; then audit --select and freeze; the new frozen run
+                 is bound in stage 3. Over budget or failed -> stop (fail closed).
+  3. build       scripts/build_index.py (model, chunks, embeddings, storage, checks)
+  4. answer      ticketgate.answering.run (call 1 extract, retrieval, pack, call 2,
+                 verification, readback)
+  5. pack        out/<ticket>/answers.json, answers.md, review.md, pages/*.png
+
+--provider fake never touches the network. --provider gemini uses the profile's
+chain from config/llm.json (testing = Flash-Lite; live = Flash). The key is read
+from GEMINI_API_KEY (environment or .env) and is never printed.
+"""
+
+from __future__ import annotations
+
+import argparse
+import datetime as dt
+import glob
+import hashlib
+import json
+import os
+import subprocess
+import sys
+import time
+
+PROJECT_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+if PROJECT_ROOT not in sys.path:
+    sys.path.insert(0, PROJECT_ROOT)
+
+from ticketgate import answering  # noqa: E402
+from ticketgate import db  # noqa: E402
+from ticketgate import llm as L  # noqa: E402
+from ticketgate import pack as P  # noqa: E402
+from ticketgate import ragstore as R  # noqa: E402
+from ticketgate import retrieve as RT  # noqa: E402
+from ticketgate import runrecord  # noqa: E402
+from ticketgate import store  # noqa: E402
+
+PY = sys.executable
+EXTRACT_DIR = os.path.join(PROJECT_ROOT, "work", "extract")
+EXTRACT_PY = os.path.join(PROJECT_ROOT, "work", ".venv", "Scripts", "python.exe")
+RUNS_DIR = os.path.join(PROJECT_ROOT, "work", "extract_runs")
+INPUTS_DIR = os.path.join(PROJECT_ROOT, "work", "extract_inputs")
+TEXT_LAYER_MIN_CHARS = 100        # a page with fewer non-space characters and an image needs OCR
+
+
+def log(msg: str) -> None:
+    print(f"[{dt.datetime.now():%H:%M:%S}] {msg}", flush=True)
+
+
+def sha256_file(path: str) -> str:
+    h = hashlib.sha256()
+    with open(path, "rb") as fh:
+        for b in iter(lambda: fh.read(1 << 20), b""):
+            h.update(b)
+    return h.hexdigest()
+
+
+def git_commit() -> dict:
+    def run(*a):
+        return subprocess.run(["git", *a], cwd=PROJECT_ROOT, capture_output=True, text=True).stdout.strip()
+    return {"commit": run("rev-parse", "HEAD"), "dirty": bool(run("status", "--porcelain"))}
+
+
+# --- stage 1 ------------------------------------------------------------------
+
+def find_reusable(app, conn, user: str, email_sha: str) -> str | None:
+    rows = app.execute(
+        "SELECT t.ticket_id::text FROM tg.tickets t JOIN tg.ticket_access x ON x.ticket_id = t.ticket_id "
+        "WHERE x.user_id = %s AND t.email_sha256 = %s AND tg.ticket_lane(t.ticket_id) = 'GREEN' "
+        "ORDER BY t.created_at DESC", (user, email_sha)).fetchall()
+    for (tid,) in rows:
+        try:
+            if R.read_chunks(conn, user, tid):
+                return tid
+        except Exception:  # noqa: BLE001 - no sealed build or no access: not reusable
+            continue
+    return None
+
+
+def run_gate(eml: str, user: str, database: str, out_dir: str) -> str:
+    jpath = os.path.join(out_dir, "gate.json")
+    cmd = [PY, "-I", os.path.join(PROJECT_ROOT, "scripts", "verify_input.py"), "--eml", eml,
+           "--persist", "--user", user, "--database", database, "--json", jpath]
+    p = subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8")
+    with open(os.path.join(out_dir, "gate.log"), "w", encoding="utf-8", newline="\n") as fh:
+        fh.write(p.stdout + "\n" + p.stderr)
+    if not os.path.isfile(jpath):
+        raise SystemExit(f"gate failed (exit {p.returncode}); see {out_dir}/gate.log")
+    g = json.load(open(jpath, encoding="utf-8"))
+    if g["ticket_lane"] != "GREEN":
+        raise SystemExit(f"ticket {g['ticket_id']} lane {g['ticket_lane']}: nothing is released; stop")
+    return g["ticket_id"]
+
+
+# --- stage 2 ------------------------------------------------------------------
+
+def frozen_runs() -> dict[str, str]:
+    """pdf sha256 -> frozen run directory, for every frozen run on disk."""
+    out = {}
+    pats = [os.path.join(PROJECT_ROOT, "work", "extract_run*", "FROZEN.json"),
+            os.path.join(RUNS_DIR, "*", "FROZEN.json")]
+    for pat in pats:
+        for f in sorted(glob.glob(pat)):
+            try:
+                sha = json.load(open(f, encoding="utf-8"))["pdf_sha256"]
+            except (OSError, KeyError, ValueError):
+                continue
+            if sha not in out:
+                out[sha] = os.path.dirname(f)
+    return out
+
+
+def needs_ocr(data: bytes) -> dict:
+    import pypdfium2 as pdfium
+    doc = pdfium.PdfDocument(data)
+    pages = []
+    try:
+        for i in range(len(doc)):
+            pg = doc[i]
+            chars = sum(1 for ch in pg.get_textpage().get_text_range() if not ch.isspace())
+            imgs = len(list(pg.get_objects(filter=[pdfium.raw.FPDF_PAGEOBJ_IMAGE], max_depth=4)))
+            if chars < TEXT_LAYER_MIN_CHARS and imgs > 0:
+                pages.append(i + 1)
+        return {"n_pages": len(doc), "pages_needing_ocr": pages}
+    finally:
+        doc.close()
+
+
+def run_controller(data: bytes, sha: str, budget_s: float, poll_s: float = 10.0) -> str:
+    os.makedirs(INPUTS_DIR, exist_ok=True)
+    os.makedirs(RUNS_DIR, exist_ok=True)
+    pdf_path = os.path.join(INPUTS_DIR, f"{sha}.pdf")
+    if not os.path.isfile(pdf_path) or sha256_file(pdf_path) != sha:
+        with open(pdf_path, "wb") as fh:
+            fh.write(data)
+    if sha256_file(pdf_path) != sha:
+        raise SystemExit("written PDF does not match its hash")
+    run_dir = os.path.join(RUNS_DIR, sha[:16])
+    os.makedirs(run_dir, exist_ok=True)
+    logf = open(os.path.join(run_dir, "controller_stdout.log"), "a", encoding="utf-8")
+    flags = 0
+    if os.name == "nt":
+        flags = subprocess.DETACHED_PROCESS | subprocess.CREATE_NEW_PROCESS_GROUP  # type: ignore[attr-defined]
+    cmd = [EXTRACT_PY, "-I", os.path.join(EXTRACT_DIR, "controller.py"), "--run", run_dir, "--pdf", pdf_path,
+           "--budget-hours", f"{budget_s / 3600:.4f}"]
+    log(f"extraction controller started (detached) on {run_dir}, budget {budget_s:.0f} s")
+    proc = subprocess.Popen(cmd, stdout=logf, stderr=subprocess.STDOUT, creationflags=flags, cwd=EXTRACT_DIR)
+    deadline = time.monotonic() + budget_s
+    last = None
+    while proc.poll() is None:
+        if time.monotonic() > deadline:
+            proc.kill()
+            raise SystemExit(f"extraction over its time budget ({budget_s:.0f} s); stopped (fail closed)")
+        time.sleep(poll_s)
+        prog = os.path.join(run_dir, "progress.json")
+        if os.path.isfile(prog):
+            try:
+                pj = json.load(open(prog, encoding="utf-8"))
+                line = f"stage {pj['stage'] if 'stage' in pj else '?'}"
+                if line != last:
+                    log(f"extraction progress: {line}")
+                    last = line
+            except (OSError, ValueError):
+                pass
+    logf.close()
+    if proc.returncode != 0:
+        raise SystemExit(f"extraction controller exit code {proc.returncode}; see {run_dir}")
+    for step in (["audit.py", run_dir, "--select"], ["freeze.py", run_dir]):
+        p = subprocess.run([EXTRACT_PY, "-I", os.path.join(EXTRACT_DIR, step[0]), *step[1:]],
+                           capture_output=True, text=True, encoding="utf-8", cwd=EXTRACT_DIR)
+        with open(os.path.join(run_dir, f"{step[0]}.log"), "w", encoding="utf-8", newline="\n") as fh:
+            fh.write(p.stdout + "\n" + p.stderr)
+        if p.returncode != 0:
+            raise SystemExit(f"{step[0]} failed (exit {p.returncode}); see {run_dir}")
+    return run_dir
+
+
+# --- stage 3 ------------------------------------------------------------------
+
+def run_build(ticket: str, user: str, database: str, frozen: list[str], embedder: str) -> tuple[str, dict]:
+    cmd = [PY, "-I", os.path.join(PROJECT_ROOT, "scripts", "build_index.py"), "--ticket", ticket,
+           "--user", user, "--database", database, "--embedder", embedder]
+    for d in frozen:
+        cmd += ["--frozen-run", d]
+    p = subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8")
+    if p.returncode != 0:
+        raise SystemExit(f"build failed (exit {p.returncode}):\n{p.stdout[-2000:]}\n{p.stderr[-2000:]}")
+    i = p.stdout.rindex('{\n "build_id"')
+    out = json.loads(p.stdout[i:])
+    rep = json.load(open(os.path.join(PROJECT_ROOT, out["run_dir"], "report.json"), encoding="utf-8"))
+    return out["build_id"], rep
+
+
+def build_report_for(ticket: str, build_id: str) -> dict | None:
+    for f in sorted(glob.glob(os.path.join(PROJECT_ROOT, "work", "index_runs", f"{ticket[:8]}-*", "report.json"))):
+        rep = json.load(open(f, encoding="utf-8"))
+        if "m6_store" in rep and rep["m6_store"]["build_id"] == build_id:
+            return rep
+    return None
+
+
+def conservation_summary(rep: dict | None) -> dict:
+    if rep is None:
+        return {"note": "build report not found on disk; the seal in tg.build_seals holds the record"}
+    m3 = rep["m3_chunks"]
+    return {"build_run_dir": rep["run_dir"], "sealed": rep["sealed"] if "sealed" in rep else None,
+            "model": {pid: {k: v[k] for k in v if k in ("adapter", "n_pages", "source_words", "block_words",
+                                                       "problems", "block_kinds", "table_quality")}
+                      for pid, v in rep["m2_model"].items()},
+            "chunks": {"n_chunks": m3["n_chunks"], "kinds": m3["chunk_kinds"],
+                       "quality": m3["chunk_quality_classes"],
+                       "documents": {pid: {k: d[k] for k in d if k.startswith("n_") or k in ("uncovered", "words")}
+                                     for pid, d in m3["documents"].items()},
+                       "email": m3["email"]},
+            "vectors": {k: rep["m5_embed"][k] for k in ("n", "dim", "finite", "not_unit", "bit_identical",
+                                                       "max_abs_diff") if k in rep["m5_embed"]},
+            "storage": {"readback": rep["m6_store"]["readback"], "identities": rep["m6_store"]["identities"],
+                        "hnsw_recall_at_10": rep["m6_store"]["hnsw_recall_at_10"]["recall_mean"]},
+            "frozen_verify": rep["frozen_verify"] if "frozen_verify" in rep else None}
+
+
+class LazyWorker:
+    """Starts the wrapped worker on first use; release() records its info and
+    stats and stops it, so the GPU is free for a local LLM in call 2."""
+
+    def __init__(self, factory):
+        self._factory = factory
+        self._obj = None
+        self.final = None
+
+    def __getattr__(self, name):
+        if name.startswith("_"):
+            raise AttributeError(name)
+        if self._obj is None:
+            self._obj = self._factory()
+        return getattr(self._obj, name)
+
+    def release(self) -> None:
+        if self._obj is None:
+            return
+        o = self._obj
+        self.final = {"info": o.info(), "stats": o.stats(),
+                      "truncated": o.truncated if hasattr(o, "truncated") else None}
+        o.close()
+        self._obj = None
+
+    def summary(self) -> dict | None:
+        if self._obj is not None:
+            self.release()
+        return self.final
+
+
+# --- main ---------------------------------------------------------------------
+
+def main() -> int:
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("--eml", required=True)
+    ap.add_argument("--provider", required=True, choices=["fake", "gemini", "ollama"])
+    ap.add_argument("--profile", default=None, help="gemini: testing (default) | live | live_alt")
+    ap.add_argument("--questions", default="auto", choices=["auto"])
+    ap.add_argument("--user", default="answer-cli")
+    ap.add_argument("--database", default=None)
+    ap.add_argument("--reuse", action="store_true", help="reuse a GREEN ticket with a sealed build")
+    ap.add_argument("--force", action="store_true", help="send even if an identical call is recorded")
+    ap.add_argument("--embedder", choices=["worker", "hash"], default="worker")
+    ap.add_argument("--no-rerank", action="store_true")
+    ap.add_argument("--evidence-k", type=int, default=8)
+    ap.add_argument("--extract-budget-seconds", type=float, default=3 * 3600)
+    ap.add_argument("--out-root", default=os.path.join(PROJECT_ROOT, "out"))
+    args = ap.parse_args()
+    profile = {"fake": "fake", "ollama": "ollama"}[args.provider] if args.provider != "gemini" else \
+        (args.profile or "testing")
+    if args.provider == "gemini" and profile not in ("testing", "live", "live_alt"):
+        ap.error("--profile must be testing, live or live_alt for gemini")
+
+    t_start = time.perf_counter()
+    stage_s: dict[str, float] = {}
+    s = db.settings()
+    database = args.database or s["database"]
+    eml = os.path.abspath(args.eml)
+    email_sha = sha256_file(eml)
+    email_size = os.path.getsize(eml)
+    tmp_out = os.path.join(args.out_root, f"_pending_{email_sha[:12]}")
+    os.makedirs(tmp_out, exist_ok=True)
+    conn = db.connect(s, database=database, role="worker")
+    app = db.connect(s, database=database, role="app")
+    frozen_bound: list[str] = []
+    try:
+        # 1. gate
+        t0 = time.perf_counter()
+        ticket = find_reusable(app, conn, args.user, email_sha) if args.reuse else None
+        reused = ticket is not None
+        if reused:
+            log(f"reusing ticket {ticket} (GREEN, sealed build)")
+        else:
+            log("gate: scan, intake, lanes")
+            ticket = run_gate(eml, args.user, database, tmp_out)
+            log(f"gate: ticket {ticket} GREEN")
+        stage_s["gate"] = round(time.perf_counter() - t0, 3)
+        out_dir = os.path.join(args.out_root, ticket)
+        os.makedirs(out_dir, exist_ok=True)
+        for f in os.listdir(tmp_out):
+            os.replace(os.path.join(tmp_out, f), os.path.join(out_dir, f))
+        os.rmdir(tmp_out)
+        tk = R.load_ticket(app, args.user, ticket)
+        # 2. extraction routing
+        t0 = time.perf_counter()
+        routes = {}
+        known = frozen_runs()
+        for p in tk["parts"]:
+            if p.kind != "leaf" or p.detected_family != "pdf" or p.duplicate_of is not None:
+                continue
+            if tk["part_lanes"][p.part_id] not in ("GREEN", "APPROVED"):
+                routes[p.part_id] = {"filename": p.filename, "route": "not released"}
+                continue
+            data = store.fetch_released_part(conn, args.user, ticket, p.part_id)
+            sha = hashlib.sha256(data).hexdigest()
+            if sha in known:
+                routes[p.part_id] = {"filename": p.filename, "sha256": sha, "route": "frozen run",
+                                     "run": os.path.relpath(known[sha], PROJECT_ROOT)}
+                frozen_bound.append(known[sha])
+                continue
+            info = needs_ocr(data)
+            if not info["pages_needing_ocr"]:
+                routes[p.part_id] = {"filename": p.filename, "sha256": sha, "route": "native text layer", **info}
+                continue
+            routes[p.part_id] = {"filename": p.filename, "sha256": sha, "route": "extraction controller", **info}
+            if reused:
+                raise SystemExit("a scanned PDF has no frozen run, but the build is being reused; run without --reuse")
+            d = run_controller(data, sha, args.extract_budget_seconds)
+            routes[p.part_id]["run"] = os.path.relpath(d, PROJECT_ROOT)
+            frozen_bound.append(d)
+        for pid, r in routes.items():
+            log(f"extraction: {r['filename']}: {r['route']}")
+        stage_s["extraction"] = round(time.perf_counter() - t0, 3)
+        # 3. build
+        t0 = time.perf_counter()
+        if reused:
+            build_id = R.read_chunks(conn, args.user, ticket)[0]["build_id"]
+            build_rep = build_report_for(ticket, build_id)
+        else:
+            log("build: model, chunks, embeddings, storage, checks")
+            build_id, build_rep = run_build(ticket, args.user, database, frozen_bound, args.embedder)
+        log(f"build {build_id}")
+        stage_s["build"] = round(time.perf_counter() - t0, 3)
+        # 4. answer
+        t0 = time.perf_counter()
+        from ticketgate.embedding import HashEmbedder, WorkerEmbedder
+        from ticketgate.rerank import HashReranker, WorkerReranker
+        emb = LazyWorker(WorkerEmbedder if args.embedder == "worker" else HashEmbedder)
+        rer = None
+        if not args.no_rerank:
+            rer = LazyWorker(WorkerReranker if args.embedder == "worker" else HashReranker)
+
+        def release_workers():
+            emb.release()
+            if rer is not None:
+                rer.release()
+        client = L.LLMClient(app, user_id=args.user, ticket_id=ticket, profile=profile, force=args.force)
+        try:
+            rt = RT.Retriever(conn, args.user, ticket, emb, RT.RetrievalConfig(rerank=rer is not None),
+                              build_id=build_id, reranker=rer)
+            try:
+                result = answering.run(conn=conn, user_id=args.user, ticket_id=ticket, retriever=rt,
+                                       client=client, evidence_k=args.evidence_k, log=log,
+                                       after_retrieval=release_workers)
+            except (answering.AnsweringError, L.AllModelsFailed) as exc:
+                stop = {"ticket": ticket, "build_id": build_id, "stopped_at": "answering",
+                        "reason": client.scrub(str(exc)), "disclosure": client.disclosure_record(),
+                        "stage_seconds": stage_s, "extraction_routes": routes}
+                with open(os.path.join(out_dir, "stopped.json"), "w", encoding="utf-8", newline="\n") as fh:
+                    json.dump(stop, fh, ensure_ascii=False, indent=1, default=str)
+                log(f"STOPPED (no answers written): {stop['reason']}")
+                log(f"record: {os.path.relpath(os.path.join(out_dir, 'stopped.json'), PROJECT_ROOT)}")
+                return 3
+            es = emb.summary()
+            rs = rer.summary() if rer is not None else None
+            models = {"embedder": es["info"] if es else None, "reranker": rs["info"] if rs else None,
+                      "embedder_stats": es["stats"] if es else None,
+                      "reranker_stats": rs["stats"] if rs else None,
+                      "reranker_truncated_pairs": rs["truncated"] if rs else None,
+                      "llm": [{"key": sp.key, **sp.cfg} for sp in client.chain()]}
+        finally:
+            release_workers()
+        stage_s.update({f"answer_{k}": v for k, v in result["times"].items()})
+        stage_s["answer"] = round(time.perf_counter() - t0, 3)
+        # 5. pack
+        t0 = time.perf_counter()
+        frozen_info = {}
+        frozen_images = {}
+        for d in frozen_bound:
+            fz = os.path.join(d, "FROZEN.json")
+            from ticketgate.adapters import FrozenRunAdapter
+            frozen_info[os.path.relpath(d, PROJECT_ROOT)] = {"FROZEN.json_sha256": sha256_file(fz),
+                                                            "verify": FrozenRunAdapter(d).verify()}
+            for img in glob.glob(os.path.join(d, "pages", "p*", "page150_upright.png")):
+                pg = int(os.path.basename(os.path.dirname(img))[1:])
+                frozen_images[str(pg)] = os.path.relpath(img, PROJECT_ROOT).replace(os.sep, "/")
+        rec = runrecord.collect()
+        rec["git"] = git_commit()
+        try:
+            import google.genai
+            rec["google_genai"] = google.genai.__version__
+        except ImportError:
+            rec["google_genai"] = None
+        disclosure = client.disclosure_record()
+        stage_s["total"] = round(time.perf_counter() - t_start, 3)
+        cmd_line = (f".venv/Scripts/python -I scripts/answer_ticket.py --eml \"{args.eml}\" --provider "
+                    f"{args.provider}" + (f" --profile {profile}" if args.provider == "gemini" else "")
+                    + f" --questions auto --user {args.user}")
+        meta = {
+            "email": {"path": args.eml, "sha256": email_sha, "bytes": email_size,
+                      "sha256_after_run": sha256_file(eml)},
+            "build_id": build_id, "parts": [dict(p.__dict__) for p in tk["parts"]],
+            "messages": [dict(m.__dict__) for m in tk["messages"]], "disclosure": disclosure,
+            "conservation": conservation_summary(build_rep), "stage_seconds": stage_s,
+            "models": models, "run_record": rec, "frozen_runs": frozen_info,
+            "frozen_page_images": frozen_images, "extraction_routes": routes,
+            "reproduce": [
+                "docker compose up -d",
+                ".venv/Scripts/python -I scripts/db_migrate.py",
+                cmd_line,
+                cmd_line + " --reuse            # answers again from the stored build; identical calls replay",
+                cmd_line + " --reuse --force    # sends again even if an identical call is recorded"]}
+        doc = P.write(out_dir, result, meta, conn=conn, user_id=args.user, ticket_id=ticket)
+        doc["extraction_routes"] = routes
+        stage_s["pack"] = round(time.perf_counter() - t0, 3)
+        with open(os.path.join(out_dir, "answers.json"), "w", encoding="utf-8", newline="\n") as fh:
+            json.dump(dict(doc, stage_seconds=stage_s), fh, ensure_ascii=False, indent=1, default=str)
+        log(f"pack: {os.path.relpath(out_dir, PROJECT_ROOT)} (answers.json, answers.md, review.md)")
+        print(json.dumps({"ticket": ticket, "build_id": build_id, "status_counts": doc["status_counts"],
+                          "answer_model": doc["answer_model"], "calls_sent": disclosure["calls_sent"],
+                          "calls_replayed": disclosure["calls_replayed"], "readback_ok": doc["readback"]["ok"],
+                          "out": os.path.relpath(out_dir, PROJECT_ROOT)}, indent=1))
+        return 0
+    finally:
+        conn.close()
+        app.close()
+
+
+if __name__ == "__main__":
+    sys.exit(main())

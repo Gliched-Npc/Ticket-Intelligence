@@ -82,8 +82,9 @@ class WorkerEmbedder:
     """Client for scripts/embed_worker.py running in the worker venv."""
 
     def __init__(self, *, python: str = DEFAULT_WORKER_PYTHON, model_dir: str = DEFAULT_MODEL_DIR,
-                 exchange_dir: str | None = None, batch_size: int = 16,
-                 max_batch_tokens: int = 8192, device: str = "cuda"):
+                 exchange_dir: str | None = None, batch_size: int = 8,
+                 max_batch_tokens: int = 4096, device: str = "cuda",
+                 memory_fraction: float = 0.75):
         if not os.path.isfile(python):
             raise EmbeddingError(f"worker python not found: {python}")
         self.exchange_dir = exchange_dir or tempfile.mkdtemp(prefix="embed-xchg-")
@@ -91,7 +92,8 @@ class WorkerEmbedder:
         cmd = [python, "-I", WORKER_SCRIPT, "--model-dir", model_dir,
                "--expect", json.dumps(MODEL_FILES, sort_keys=True), "--revision", MODEL_REVISION,
                "--batch-size", str(batch_size), "--max-batch-tokens", str(max_batch_tokens),
-               "--max-length", str(MODEL_MAX_TOKENS), "--device", device]
+               "--max-length", str(MODEL_MAX_TOKENS), "--device", device,
+               "--memory-fraction", str(memory_fraction)]
         env = dict(os.environ)
         env["CUBLAS_WORKSPACE_CONFIG"] = ":4096:8"
         env["PYTHONIOENCODING"] = "utf-8"

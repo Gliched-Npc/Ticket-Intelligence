@@ -1,0 +1,121 @@
+{
+ "comment": "LLM providers and models (Task 5c). Model names live here only, never in code. Gemini IDs were taken from the provider's models.list endpoint on 2026-12-11. Profiles: 'testing' uses Flash-Lite; 'live' uses Flash with fallback Flash -> Flash-Lite -> Ollama; 'live_alt' uses the alternative Flash.",
+ "profiles": {
+  "testing": {
+   "chain": [
+    "gemini-3.5-flash-lite",
+    "ollama-qwen2.5-7b"
+   ]
+  },
+  "live": {
+   "chain": [
+    "gemini-3.6-flash",
+    "gemini-3.5-flash-lite",
+    "ollama-qwen2.5-7b"
+   ]
+  },
+  "live_alt": {
+   "chain": [
+    "gemini-3.8-flash",
+    "gemini-3.5-flash-lite",
+    "ollama-qwen2.5-7b"
+   ]
+  },
+  "ollama": {
+   "chain": [
+    "ollama-qwen2.5-7b"
+   ]
+  },
+  "fake": {
+   "chain": [
+    "fake"
+   ]
+  }
+ },
+ "models": {
+  "gemini-3.5-flash-lite": {
+   "provider": "gemini",
+   "model_id": "gemini-3.5-flash-lite",
+   "display_name": "Gemini 3.5 Flash Lite",
+   "free_tier_daily_limit": 500,
+   "daily_cap": 400,
+   "input_token_limit": 1048576,
+   "prompt_token_budget": 200000,
+   "max_output_tokens": 32768
+  },
+  "gemini-3.6-flash": {
+   "provider": "gemini",
+   "model_id": "gemini-3.6-flash",
+   "display_name": "Gemini 3.6 Flash",
+   "free_tier_daily_limit": 20,
+   "daily_cap": 15,
+   "input_token_limit": 1048576,
+   "prompt_token_budget": 200000,
+   "max_output_tokens": 32768
+  },
+  "gemini-3.8-flash": {
+   "provider": "gemini",
+   "model_id": "gemini-3.8-flash",
+   "display_name": "Gemini 3.8 Flash",
+   "free_tier_daily_limit": 20,
+   "daily_cap": 15,
+   "input_token_limit": 1048576,
+   "prompt_token_budget": 200000,
+   "max_output_tokens": 32768
+  },
+  "ollama-qwen2.5-7b": {
+   "provider": "ollama",
+   "model_id": "qwen2.5:7b-instruct-q4_K_M",
+   "digest": "845dbda0ea48ed749caafd9e6037047aa19acfcfd82e704d7ca97d631a0b697e",
+   "weights_digest": "sha256:2bada8a7450677000f678be90653b85d364de7db25eb5ea54136ada5f3933730",
+   "weights_bytes": 4683073952,
+   "licence": "Apache License, Version 2.0 (text read from the model's licence layer; Copyright 2024 Alibaba Cloud)",
+   "licence_sha256": "832dd9e00a68dd83b3c3fb9f5588dad7dcf337a0db50f7d9483f310cd292e92e",
+   "details": "7.6B, Q4_K_M, gguf; 28 layers, 4 KV heads x 128: 56 KiB of f16 KV cache per token",
+   "daily_cap": 100000,
+   "num_ctx": 8192,
+   "prompt_token_budget": 5500,
+   "max_output_tokens": 2048,
+   "num_ctx_note": "4.7 GB weights + 8,192 x 56 KiB = 0.47 GB KV cache, inside the 6.7 GB VRAM budget",
+   "token_count": "estimate: ceil(chars / 3), conservative; Ollama has no tokenize endpoint",
+   "keep_alive": 0,
+   "keep_alive_note": "0 = unload right after each call, so the GPU workers used by retrieval never share the card with the model"
+  },
+  "fake": {
+   "provider": "fake",
+   "model_id": "fake-deterministic-1",
+   "daily_cap": 100000,
+   "prompt_token_budget": 200000,
+   "max_output_tokens": 32768
+  }
+ },
+ "params": {
+  "temperature": 0,
+  "candidate_count": 1,
+  "seed": 0
+ },
+ "retry": {
+  "max_retries": 3,
+  "backoff_seconds": [
+   10,
+   30,
+   60
+  ],
+  "max_wait_seconds": 90
+ },
+ "quota_day_timezone": "America/Los_Angeles",
+ "ollama_base_url": "http://127.0.0.1:11434",
+ "free_tier_note": "unpaid quota: Google may use submitted content to improve products",
+ "cost_note": "free tier, no billing account: cost 0",
+ "rejected_models": [
+  {
+   "provider": "ollama",
+   "model_id": "llama3.1:8b",
+   "digest": "46e0c10c039e019119339687c3c1757cc81b9da49709a3b3924863ba87ca666e",
+   "licence": "Llama 3.1 Community License",
+   "licence_sha256": "0ba8f0e314b4264dfd19df045cde9d4c394a52474bf92ed6a3de22a4ca31a177",
+   "decision": "considered and rejected on licence grounds: not an open-source licence (Acceptable Use Policy, 700M monthly-user clause, attribution duties), conflicts with the project rule 'open source only'",
+   "decided": "2026-12-12"
+  }
+ ]
+}

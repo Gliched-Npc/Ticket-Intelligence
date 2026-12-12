@@ -51,6 +51,9 @@ def main() -> int:
     ap.add_argument("--max-batch-tokens", type=int, default=16384)
     ap.add_argument("--max-length", type=int, default=8192)
     ap.add_argument("--device", default="cuda")
+    ap.add_argument("--memory-fraction", type=float, default=0.0,
+                    help="cap this process at this share of the card (0 = no cap); an over-size "
+                         "batch then fails instead of spilling into shared system memory")
     args = ap.parse_args()
 
     expect = json.loads(args.expect)
@@ -80,6 +83,8 @@ def main() -> int:
         reply({"error": "CUDA requested but not available"})
         return 2
     device = torch.device(args.device)
+    if device.type == "cuda" and args.memory_fraction > 0:
+        torch.cuda.set_per_process_memory_fraction(args.memory_fraction, 0)
     t0 = time.perf_counter()
     tok = AutoTokenizer.from_pretrained(args.model_dir, local_files_only=True)
     model = AutoModel.from_pretrained(args.model_dir, local_files_only=True,
@@ -98,6 +103,7 @@ def main() -> int:
            "normalise": "l2", "dim": int(model.config.hidden_size),
            "max_length": args.max_length, "batch_size": args.batch_size,
            "max_batch_tokens": args.max_batch_tokens, "attn_implementation": "eager",
+           "memory_fraction": args.memory_fraction,
            "deterministic": True, "load_seconds": stats["load_seconds"]})
 
     def lengths(texts):
@@ -158,6 +164,11 @@ def main() -> int:
                     h = model(**enc).last_hidden_state[:, 0]
                     h = torch.nn.functional.normalize(h, p=2, dim=-1)
                     out[b] = h.float().cpu().numpy()
+                    del enc, h
+                    if device.type == "cuda":
+                        # batches differ in shape; without this the caching allocator keeps
+                        # every size it has seen and the reserved pool grows past the card
+                        torch.cuda.empty_cache()
             np.save(msg["out"], out, allow_pickle=False)
             secs = time.perf_counter() - t1
             stats["embed_seconds"] += secs

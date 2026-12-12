@@ -7,12 +7,23 @@
 Every result includes the ticket's email message chunks (context, always),
 and for a table-row hit its whole-table chunk and the alternate reading.
 
-If the first round finds nothing that passes (best dense similarity below
-the threshold and no exact match), at most three more rounds run, each
+Retrieval never decides whether the evidence is enough: it always returns
+the ranked top k with every score part. That decision is made later, by the
+answering step and its verification (Task 5c).
+
+Exact matches are weighted by inverse document frequency over the chunks of
+the build (idf = ln(N / df)); a term found in more than `idf_max_share` of
+the chunks and in more than `idf_min_common_df` chunks (years, "2024-25",
+units, common numbers) is ignored, and so is such a term in the full-text
+query. Both lists of ignored terms are logged.
+
+Extra rounds run only when the top hit is weak (best dense similarity below
+`weak_dense_similarity` and no exact term matched): at most three, each
 logged: (1) the query reworded by rules, (2) neighbouring pages and table
-rows of the best candidates, (3) the query with qualifiers dropped. If
-still nothing passes, the result is "no evidence found" with the rounds
-tried. Low similarity is not evidence of absence, and the result says so.
+rows of the best candidates, (3) the query with qualifiers dropped.
+
+Optional second stage: a cross-encoder reranker scores the top
+`rerank_in` fused candidates against the query and reorders them.
 
 Retrieved text is data. Nothing here acts on what a chunk says.
 All reads go through the access-checked database functions.
@@ -28,10 +39,12 @@ import numpy as np
 from ticketgate import docmodel as D
 from ticketgate import ragstore as R
 
-STATUS_FOUND = "evidence_found"
-STATUS_NONE = "no_evidence_found"
-ABSENCE_NOTE = ("No chunk passed the threshold after the rounds listed. Low similarity is not "
-                "evidence that the document lacks the information.")
+import math
+
+STATUS_RANKED = "ranked"
+WEAK_NOTE = ("The top hit is weak (low dense similarity, no exact match) even after the extra "
+             "rounds. Low similarity is not evidence that the document lacks the information; "
+             "whether the evidence is enough is decided by the answering step.")
 
 
 @dataclass
@@ -41,9 +54,13 @@ class RetrievalConfig:
     text_k: int = 50
     exact_k: int = 50
     rrf_k: int = 60
-    min_dense_similarity: float = 0.45   # cosine; chosen before evaluation, not tuned on it
+    weak_dense_similarity: float = 0.45  # cosine; only triggers extra rounds, never abstains
     max_extra_rounds: int = 3
     min_number_chars: int = 3       # shorter bare numbers are too common to match exactly
+    idf_max_share: float = 0.05     # a term in more than this share of chunks is ignored ...
+    idf_min_common_df: int = 3      # ... and in more than this many (small documents)
+    rerank: bool = False            # second stage: cross-encoder over the top rerank_in
+    rerank_in: int = 30
 
 
 # --- query rules (generic) ----------------------------------------------------
@@ -121,7 +138,10 @@ class Retriever:
     embedder: object
     config: RetrievalConfig = field(default_factory=RetrievalConfig)
     build_id: str | None = None
+    reranker: object | None = None
     _chunks: dict | None = None
+    _lower: list | None = None
+    _df: dict = field(default_factory=dict)
 
     def chunks(self) -> dict[str, dict]:
         if self._chunks is None:
@@ -135,24 +155,67 @@ class Retriever:
         es = [c for c in self.chunks().values() if c["kind"] == "email_message"]
         return sorted(es, key=lambda c: c["meta"]["thread_position"])
 
+    # document frequency over the build's chunks (read through the access-checked function)
+    def _lower_texts(self) -> list[tuple[str, str]]:
+        if self._lower is None:
+            self._lower = [(cid, c["text_norm"].lower()) for cid, c in sorted(self.chunks().items())]
+        return self._lower
+
+    def df(self, term: str, *, word: bool = False) -> int:
+        key = ("w:" if word else "s:") + term.lower()
+        if key not in self._df:
+            t = term.lower()
+            if word:
+                rx = re.compile(r"(?<!\w)" + re.escape(t) + r"(?!\w)")
+                self._df[key] = sum(1 for _, x in self._lower_texts() if rx.search(x))
+            else:
+                self._df[key] = sum(1 for _, x in self._lower_texts() if t in x)
+        return self._df[key]
+
+    def _common(self, n: int) -> bool:
+        cfg = self.config
+        return n > cfg.idf_min_common_df and n > cfg.idf_max_share * max(1, len(self._lower_texts()))
+
+    def exact_idf(self, terms: list[str]) -> tuple[list[tuple[str, float, list[str]]], dict, list[str]]:
+        """Chunks containing at least one kept term, scored by the sum of
+        ln(N / df) of the kept terms they contain."""
+        n_all = max(1, len(self._lower_texts()))
+        kept, ignored = {}, []
+        for t in terms:
+            d = self.df(t)
+            if d == 0:
+                kept[t] = 0.0
+            elif self._common(d):
+                ignored.append(t)
+            else:
+                kept[t] = math.log(n_all / d)
+        scored = []
+        if any(v > 0 for v in kept.values()):
+            for cid, x in self._lower_texts():
+                m = [t for t in kept if kept[t] > 0 and t.lower() in x]
+                if m:
+                    scored.append((cid, round(sum(kept[t] for t in m), 6), sorted(m)))
+        scored.sort(key=lambda r: (-r[1], r[0]))
+        return scored[: self.config.exact_k], {t: round(v, 4) for t, v in kept.items()}, ignored
+
     # one round of the three searches
     def _search(self, query: str, qvec: np.ndarray) -> dict:
         cfg = self.config
         dense = R.search_dense(self.conn, self.user_id, self.ticket_id, qvec, cfg.dense_k,
                                build_id=self.build_id)
-        tt = text_terms(query)
+        tt_all = text_terms(query)
+        tt = [w for w in tt_all if not self._common(self.df(w, word=True))]
+        text_ignored = [w for w in tt_all if w not in tt]
         text = []
         if tt:
             text = [(str(r[0]), float(r[1])) for r in self.conn.execute(
                 "SELECT chunk_id, rank FROM tg.search_text(%s,%s,%s,%s,%s)",
                 (self.user_id, R._u(self.ticket_id), tt, cfg.text_k, R._u(self.build_id))).fetchall()]
         et = exact_terms(query, cfg.min_number_chars)
-        exact = []
-        if et:
-            exact = [(str(r[0]), int(r[1]), list(r[2])) for r in self.conn.execute(
-                "SELECT chunk_id, matched, matched_terms FROM tg.search_exact(%s,%s,%s,%s,%s)",
-                (self.user_id, R._u(self.ticket_id), et, cfg.exact_k, R._u(self.build_id))).fetchall()]
-        return {"dense": dense, "text": text, "exact": exact, "text_terms": tt, "exact_terms": et}
+        exact, idf, ignored = self.exact_idf(et) if et else ([], {}, [])
+        return {"dense": dense, "text": text, "exact": exact, "text_terms": tt, "exact_terms": et,
+                "exact_idf": idf, "exact_ignored_common": ignored,
+                "text_ignored_common": text_ignored}
 
     def _fuse(self, s: dict) -> dict[str, dict]:
         k = self.config.rrf_k
@@ -161,7 +224,8 @@ class Retriever:
         def entry(cid):
             if cid not in comp:
                 comp[cid] = {"dense_similarity": None, "dense_rank": None, "text_rank_score": None,
-                             "text_rank": None, "exact_terms": [], "exact_rank": None, "rrf": 0.0}
+                             "text_rank": None, "exact_terms": [], "exact_rank": None,
+                             "exact_idf": None, "rrf": 0.0}
             return comp[cid]
 
         for i, (cid, dist) in enumerate(s["dense"]):
@@ -172,16 +236,18 @@ class Retriever:
             e = entry(cid)
             e["text_rank_score"], e["text_rank"] = round(rank, 6), i + 1
             e["rrf"] += 1.0 / (k + i + 1)
-        for i, (cid, n, terms) in enumerate(s["exact"]):
+        for i, (cid, idf, terms) in enumerate(s["exact"]):
             e = entry(cid)
-            e["exact_terms"], e["exact_rank"] = terms, i + 1
+            e["exact_terms"], e["exact_rank"], e["exact_idf"] = terms, i + 1, idf
             e["rrf"] += 1.0 / (k + i + 1)
         return comp
 
     def _passes(self, comp: dict[str, dict]) -> tuple[bool, float | None]:
+        """True when the top hit is not weak. Used only to decide whether the
+        extra rounds run; never to withhold results."""
         sims = [c["dense_similarity"] for c in comp.values() if c["dense_similarity"] is not None]
         best = max(sims) if sims else None
-        if best is not None and best >= self.config.min_dense_similarity:
+        if best is not None and best >= self.config.weak_dense_similarity:
             return True, best
         return any(c["exact_terms"] for c in comp.values()), best
 
@@ -216,7 +282,7 @@ class Retriever:
         for cid, (vec, _) in embs.items():
             sim = float(np.dot(vec, qvec))
             out[cid] = {"dense_similarity": round(sim, 6), "dense_rank": None, "text_rank_score": None,
-                        "text_rank": None, "exact_terms": [], "exact_rank": None,
+                        "text_rank": None, "exact_terms": [], "exact_rank": None, "exact_idf": None,
                         "rrf": 0.0, "neighbour": True}
         ranked = sorted(out, key=lambda c: -out[c]["dense_similarity"])
         for i, cid in enumerate(ranked):
@@ -266,19 +332,31 @@ class Retriever:
                 ok, best = self._passes(c3)
                 rounds.append(self._log(tried, "qualifiers_dropped", q3, s3, c3, ok, best))
                 _merge(merged, c3)
-        if not ok:
-            return {"query": query, "status": STATUS_NONE, "note": ABSENCE_NOTE, "rounds": rounds,
-                    "hits": [], "candidates_below_threshold": self._hits(merged, cfg.k),
-                    "email_context": self._email_context(), "build_id": self.build_id}
-        return {"query": query, "status": STATUS_FOUND, "rounds": rounds,
-                "hits": self._hits(merged, cfg.k), "email_context": self._email_context(),
+        hits = self._hits(merged, cfg.rerank_in if (cfg.rerank and self.reranker is not None) else cfg.k)
+        rerank_info = None
+        if cfg.rerank and self.reranker is not None and hits:
+            scores = self.reranker.score(query, [h["text"] for h in hits])
+            for h, sc in zip(hits, scores):
+                h["scores"]["fused_rank"] = hits.index(h) + 1
+                h["scores"]["rerank"] = round(float(sc), 6)
+            hits.sort(key=lambda h: (-h["scores"]["rerank"], h["scores"]["fused_rank"]))
+            hits = hits[: cfg.k]
+            rerank_info = {"candidates": len(scores), "model": self.reranker.model_id,
+                           "revision": self.reranker.revision}
+        for i, h in enumerate(hits):
+            h["rank"] = i + 1
+        return {"query": query, "status": STATUS_RANKED, "top_weak": not ok,
+                "note": WEAK_NOTE if not ok else None, "rounds": rounds, "hits": hits,
+                "rerank": rerank_info, "email_context": self._email_context(),
                 "build_id": self.build_id}
 
     def _log(self, n, kind, query, s, comp, ok, best) -> dict:
         return {"round": n, "kind": kind, "query": query, "text_terms": s["text_terms"],
-                "exact_terms": s["exact_terms"], "n_dense": len(s["dense"]), "n_text": len(s["text"]),
-                "n_exact": len(s["exact"]), "best_dense_similarity": best, "passed": ok,
-                "threshold": self.config.min_dense_similarity}
+                "text_ignored_common": s["text_ignored_common"], "exact_terms": s["exact_terms"],
+                "exact_idf": s["exact_idf"], "exact_ignored_common": s["exact_ignored_common"],
+                "n_dense": len(s["dense"]), "n_text": len(s["text"]), "n_exact": len(s["exact"]),
+                "best_dense_similarity": best, "top_weak": not ok,
+                "weak_threshold": self.config.weak_dense_similarity}
 
     def _email_context(self) -> list[dict]:
         return [{"chunk_id": c["chunk_id"], "message_ref": c["message_ref"],
@@ -327,5 +405,6 @@ def describe_hit(hit: dict) -> str:
         if hit["row_label"] is not None:
             loc += f" row '{D.clean_text(hit['row_label'])[:40]}'"
     s = hit["scores"]
+    rr = f" rerank={s['rerank']:.3f}" if "rerank" in s else ""
     return (f"{hit['kind']:<14} {loc:<40} rrf={s['rrf']:.4f} dense={s['dense_similarity']} "
-            f"text={s['text_rank']} exact={s['exact_terms']} q={hit['quality_class']}")
+            f"text={s['text_rank']} exact={s['exact_terms']}{rr} q={hit['quality_class']}")
