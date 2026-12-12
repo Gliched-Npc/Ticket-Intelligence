@@ -318,3 +318,24 @@ Prakash, point 2 (email chronology); limitation #12.
 - Test: `test_a_quoted_message_citation_gets_its_own_sender_and_date`.
   Full suite: 650 passed, 4 skipped. The submitted answers were not
   regenerated.
+
+### Fix C (deferred, needs a decision): same email twice -> one ticket
+
+Not built. Tickets are append-only, so returning the old ticket on a
+re-upload would keep its old lanes. The PDF sample email would stay AMBER
+from before step 1, and an email could never be gated again after a policy
+change or a ClamAV signature update. A rule is needed first: for example,
+reuse only if the gate rules and the signature version are unchanged.
+Left for the user to decide.
+
+### Fix D: the extraction benchmark is visible in the submission docs
+
+Prakash, point 7, asked for benchmarks of the candidate models. The
+benchmark existed, but only in the git-ignored `work/`, and nothing linked
+to it. New `docs/submission/extraction_benchmark.md` summarises it. Every
+number was copied from `work/runs.json`, `work/results*/`,
+`work/dpi_test.md`, `work/selection_rule.md` and `work/not_measured.json`,
+and the means and maxima were computed from the per-page records. It
+includes what was not measured. Which model each stage uses was checked
+in `extraction/stage1_worker.py` and `stage2_worker.py`. It is linked
+from `docs/submission/README.md`, and `make_pack` copies every `.md` there.

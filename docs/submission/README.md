@@ -41,6 +41,7 @@ readback) → answer pack.
 | `stage_reports.md` | One section per stage, from the receipts |
 | `conservation.md` | Input and output counts and hashes |
 | `timings.md` | How long each stage takes |
+| `extraction_benchmark.md` | The extraction model benchmark on 10 hard pages: candidates, speed, GPU memory, the one reference table, what was not measured |
 | `hardware_software.md` | The machine and the software versions |
 | `ai_disclosure.md` | Every external AI model used, what was sent, how often, cost |
 | `security_evidence.md` | Scanner and gate evidence for the real email |
