@@ -11,10 +11,13 @@ Each item below states what the records show.
    affected.
 2. **Table quality labels.** The build records 37 of 153 tables as `failed`
    and 37 as `unresolved` (the others: agreed 26, stage1_only 33,
-   stage1_selected 3, stage2_selected 17). A percentage column is wrongly
-   included in the row-sum check: a known, unfixed defect (project notes,
-   Task 5d). Numbers from `failed` or `unresolved` tables are marked
-   low-confidence in the answers; the values the author checked were correct.
+   stage1_selected 3, stage2_selected 17). Numbers from `failed` or
+   `unresolved` tables are marked low-confidence in the answers; the values
+   the author checked were correct. Percentage columns used to be included
+   in the row-sum check (Task 5d). That is now fixed (`tests/test_table_arithmetic.py`).
+   Re-checking this run's tables offline changed none of their results: the
+   remaining failures here are mostly single-digit differences between a
+   printed total and its rows, which is what the check is for.
 3. **Table header hierarchy is partial.** The build records
    `headers_complete` true for the shown reading of 140 of 153 tables.
 4. **Frozen extraction, no deskew.** The OCR output is frozen and pinned by

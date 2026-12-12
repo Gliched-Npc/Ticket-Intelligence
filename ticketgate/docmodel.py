@@ -311,10 +311,31 @@ def find_unit(texts: list[str]) -> tuple[str | None, str | None]:
     return None, None
 
 
+RATIO_HEADER = re.compile(r"%|\bper\s*cent\b|\bpercent(?:age)?\b", re.I)
+
+
+def ratio_columns(reading: Reading) -> set[int]:
+    """Value columns holding percentages or ratios: the header says so, or
+    every printed value in the column ends in "%"."""
+    ncol = max([len(r.cells) for r in reading.rows] + [len(reading.columns)], default=0)
+    out = set()
+    for c in range(ncol):
+        if c < len(reading.columns) and RATIO_HEADER.search(reading.columns[c] or ""):
+            out.add(c)
+            continue
+        raws = [(r.cells[c].raw or "").strip() for r in reading.rows
+                if c < len(r.cells) and r.cells[c].value is not None]
+        if raws and all(x.endswith("%") for x in raws):
+            out.add(c)
+    return out
+
+
 def check_total_rows(reading: Reading) -> str:
     """Generic arithmetic check: a row labelled 'total...' should equal the
     sum of the value rows above it (since the previous total). PASS if every
-    checkable total agrees, FAIL if any disagrees, NOT_CHECKABLE otherwise."""
+    checkable total agrees, FAIL if any disagrees, NOT_CHECKABLE otherwise.
+    Percentage/ratio columns are left out (`ratio_columns`): they do not add up."""
+    ratio = ratio_columns(reading)
     checked = 0
     failed = 0
     start = 0
@@ -326,7 +347,7 @@ def check_total_rows(reading: Reading) -> str:
         if not above:
             continue
         for c, cell in enumerate(row.cells):
-            if cell.value is None:
+            if cell.value is None or c in ratio:
                 continue
             vals = []
             ok = True

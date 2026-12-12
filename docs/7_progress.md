@@ -254,3 +254,47 @@ Runs:
 4. Optional: a PDF with real active content should now answer with an
    "AMBER attachment (not sure, check it)" flag instead of abstaining.
 5. The Word email still has no reader (step 5, Docling); that is expected.
+
+## Fixes after the plan review (Prakash's reply, 10 Dec)
+
+Work on branch `word-adapter`, one commit per fix, nothing pushed.
+
+### Fix A: percentage columns left out of the table arithmetic check
+
+Prakash, point 3: "Arithmetic consistency must not ... reject otherwise
+correct information." A "Change %" column was summed like an amount, so a
+correct table was marked `failed`, and answers citing it got a
+low-confidence flag (5d problem 2).
+
+- Rule: a column is a percentage/ratio column if its header has `%`,
+  "per cent", "percent" or "percentage", or if every printed value in it
+  ends in `%`. Such a column is never a total or an addend.
+  `arithmetic()` reports `ratio_columns_skipped`.
+- Changed in all three places: `extraction/tables_rebuild.py` (the copy),
+  `work/extract/tables_rebuild.py` (the live code, CRLF kept, git-ignored),
+  with `extraction/MANIFEST.json` hashes updated; and
+  `ticketgate/docmodel.check_total_rows` (text-layer PDFs).
+- Cache note: `analysis_hash` covers `tables_rebuild.py`, so a new
+  controller run on an old PDF redoes the cheap analysis stage. Stage 1
+  and stage 2 caches are unaffected. Frozen runs are not re-analysed.
+
+Tests: `tests/test_table_arithmetic.py`, 15 tests:
+- five header spellings; percentages recognised from the values alone;
+- the bug reproduced (with the `%` lost, the table fails);
+- a wrong total in an ordinary column still fails, with the annotation
+  and no value changed;
+- a column with only some `%` values is still checked;
+- a "Total" column across the row does not add a `%` column;
+- the text-layer check, both ways;
+- the ferry fixture's "Change %" table (`failed` before, PASS now).
+
+Debugging on real data (read-only, the frozen run `work/extract_run`):
+all 153 tables were re-checked with the old and new code. **No status
+changed**: 100 not checkable, 31 pass, 11 partial, 11 fail; 8 percentage
+columns were detected and skipped. The 11 failures are not percentage
+problems. Most are one-digit differences between a printed total and its
+rows (63,902,617 vs 63,902,717; -286 vs -886), which is what the check is
+meant to catch. Two involve "Of which" breakdown rows, which may be
+counted as addends: noted, not changed.
+
+Full suite: 649 passed, 4 skipped.

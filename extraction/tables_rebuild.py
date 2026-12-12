@@ -407,9 +407,33 @@ def _close(total, parts, dec):
     return abs(s - total) <= tol + 1e-9, s
 
 
+RATIO_HEADER = re.compile(r"%|\bper\s*cent\b|\bpercent(?:age)?\b", re.I)
+
+
+def ratio_columns(rows, col_labels):
+    """Columns holding percentages or ratios: their header says so, or every
+    printed value in them ends in "%". Such values do not add up (a total
+    row's "Change %" is not the sum of the rows' changes), so they are never
+    a total or an addend in the arithmetic check."""
+    ncol = max([len(r["reading_by_x"]) for r in rows] + [len(col_labels)], default=0)
+    out = set()
+    for j in range(ncol):
+        if j < len(col_labels) and RATIO_HEADER.search(col_labels[j] or ""):
+            out.add(j)
+            continue
+        raws = [(r["reading_by_x"][j]["raw"] or "").strip() for r in rows
+                if j < len(r["reading_by_x"]) and r["reading_by_x"][j] and r["reading_by_x"][j]["value"] is not None]
+        if raws and all(x.endswith("%") for x in raws):
+            out.add(j)
+    return out
+
+
 def arithmetic(rows, col_labels):
-    """rows: list of {"label", "reading_by_x": [cell|None]}. Never changes a value."""
-    vals = [[(c["value"], c["dec"]) if c and c["value"] is not None else None for c in r["reading_by_x"]] for r in rows]
+    """rows: list of {"label", "reading_by_x": [cell|None]}. Never changes a value.
+    Percentage/ratio columns are left out (`ratio_columns`)."""
+    ratio = ratio_columns(rows, col_labels)
+    vals = [[(c["value"], c["dec"]) if c and c["value"] is not None and j not in ratio else None
+             for j, c in enumerate(r["reading_by_x"])] for r in rows]
     has_num = [any(v is not None for v in vr) for vr in vals]
     is_total = [bool(re.search(r"\btotal", r["label"] or "", re.I)) for r in rows]
     ncol = max((len(v) for v in vals), default=0)
@@ -474,7 +498,8 @@ def arithmetic(rows, col_labels):
     status = ("NOT_CHECKABLE" if not counted else "FAIL" if not all(c["pass"] for c in counted)
               else "PARTIAL" if unknown else "PASS")  # PARTIAL: counted checks pass, some structure unknown
     return {"status": status, "n_counted": len(counted), "n_pass": sum(c["pass"] for c in counted),
-            "n_unknown_structure": len(checks) - len(counted), "checks": checks}
+            "n_unknown_structure": len(checks) - len(counted), "checks": checks,
+            "ratio_columns_skipped": sorted(ratio)}
 
 
 # ---------------------------------------------------------------- grids (stage-1 HTML, stage-2 OTSL)
