@@ -89,12 +89,10 @@ recorded figure is given beside it.
 
 ## Testing
 
-24. **Mutation check** (`scripts/mutation_check.py`): last complete run 68
-    of 70; the 2 survivors and 2 new mutations re-verified individually and
-    killed. Full suite: 556 passed. These results were reported from console
-    output; the script keeps no log file. For reference, the largest mutation
-    set (`--suite 5e`) now defines 72 mutations, and pytest collects 567
-    tests.
+24. **Mutation check** (`scripts/mutation_check.py`): full suite 5e, 72 of
+    72 mutations killed, 0 survivors, 165 baseline tests green before and
+    after; log in mutation_run.md.
+    Another process touched the shared test database for a short window during this run; the log shows no database errors and every kill names its assertion test.
 
 ## Development method
 
