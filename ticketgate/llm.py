@@ -298,6 +298,33 @@ class FakeProvider:
                 "tokens_out": len(text.split()), "tokens_thinking": None, "finish": "STOP"}
 
 
+class ReplayOnlyProvider:
+    """Replay-only mode: no network, no key. Token counts come only from
+    recorded calls of the ticket with the same prompt (system + prompt hash);
+    generate is refused."""
+    name = "replay-only"
+
+    def __init__(self, conn, user_id: str, ticket_id: str):
+        self.conn, self.user_id, self.ticket_id = conn, user_id, ticket_id
+
+    def secrets(self) -> list[str]:
+        return []
+
+    def count_tokens(self, spec: ModelSpec, system: str, prompt: str) -> int:
+        h = sha256_text(system + "\n\n" + prompt)
+        row = self.conn.execute(
+            "SELECT tokens_counted FROM tg.read_llm_calls(%s, %s) WHERE prompt_sha256 = %s AND model = %s "
+            "AND provider = %s AND outcome = 'ok' AND tokens_counted IS NOT NULL ORDER BY created_at LIMIT 1",
+            (self.user_id, uuid.UUID(self.ticket_id), h, spec.model_id, spec.provider)).fetchone()
+        if row is None:
+            raise ProviderError(f"replay-only: no recorded call for this prompt (prompt_sha256 {h[:16]}); "
+                                "a live token count would be needed, none made")
+        return int(row[0])
+
+    def generate(self, *a, **k) -> dict:
+        raise ProviderError("replay-only: generate refused (no recorded call)")
+
+
 def _purpose_of(prompt: str) -> str:
     first = prompt.split("\n", 1)[0]
     return first.split(":", 1)[1].strip() if first.startswith("TASK:") else ""
@@ -345,7 +372,8 @@ class Disclosure:
 class LLMClient:
     def __init__(self, conn, *, user_id: str, ticket_id: str, profile: str,
                  config: dict | None = None, providers: dict | None = None,
-                 force: bool = False, sleep=time.sleep, now=None, no_fallback: bool = False):
+                 force: bool = False, sleep=time.sleep, now=None, no_fallback: bool = False,
+                 replay_only: bool = False):
         self.conn, self.user_id, self.ticket_id = conn, user_id, ticket_id
         self.cfg = config or load_config()
         if profile not in self.cfg["profiles"]:
@@ -353,6 +381,9 @@ class LLMClient:
         self.profile = profile
         self.no_fallback = no_fallback      # only the profile's first model; a failure is reported, not replaced
         self.force = force
+        self.replay_only = replay_only      # no network, no key: recorded calls only
+        if replay_only and force:
+            raise LLMError("replay-only and force exclude each other")
         self.sleep = sleep
         self.now = now or (lambda: dt.datetime.now(dt.timezone.utc))
         self._providers = dict(providers or {})
@@ -370,6 +401,10 @@ class LLMClient:
         return out
 
     def provider(self, spec: ModelSpec):
+        if self.replay_only:
+            if "replay-only" not in self._providers:
+                self._providers["replay-only"] = ReplayOnlyProvider(self.conn, self.user_id, self.ticket_id)
+            return self._providers["replay-only"]
         if spec.provider not in self._providers:
             if spec.provider == "gemini":
                 self._providers["gemini"] = GeminiProvider(api_key())
@@ -385,6 +420,8 @@ class LLMClient:
         out = []
         for p in self._providers.values():
             out += [s for s in p.secrets() if s]
+        if self.replay_only:
+            return out
         k = api_key()
         if k:
             out.append(k)
@@ -448,7 +485,7 @@ class LLMClient:
         if key not in self._count_cache:
             prov = self.provider(spec)
             self._count_cache[key] = int(prov.count_tokens(spec, system, text))
-            if spec.provider == "gemini":
+            if spec.provider == "gemini" and not self.replay_only:
                 self.disclosure.count_token_requests += 1
         return self._count_cache[key]
 
@@ -500,6 +537,8 @@ class LLMClient:
                     return self._result(row[1], cid, spec, True, i > 0, reasons, meta, prompt, system,
                                         {"tokens_in": row[2], "tokens_out": row[3], "tokens_thinking": row[4]})
         # 2. send
+        if self.replay_only:
+            raise AllModelsFailed(reasons + ["replay-only: no recorded call for this request; nothing sent"])
         for i, (spec, prompt, meta, req) in enumerate(built):
             fb = i > 0
             fb_reason = "; ".join(reasons) if fb else None

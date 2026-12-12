@@ -98,6 +98,37 @@ def find_reusable(app, conn, user: str, email_sha: str) -> str | None:
     return None
 
 
+class TicketRefused(SystemExit):
+    """--ticket names a ticket that cannot be reused."""
+
+
+def select_ticket(app, conn, user: str, email_sha: str, ticket: str) -> str:
+    """The ticket named by --ticket, if this user may reuse it for this email:
+    the user has access, it is the same email, it is GREEN and has a sealed build."""
+    import uuid
+    try:
+        tid = str(uuid.UUID(ticket))
+    except ValueError:
+        raise TicketRefused(f"--ticket {ticket!r} is not a ticket id") from None
+    row = app.execute(
+        "SELECT t.email_sha256, tg.ticket_lane(t.ticket_id) FROM tg.tickets t "
+        "JOIN tg.ticket_access x ON x.ticket_id = t.ticket_id WHERE x.user_id = %s AND t.ticket_id = %s",
+        (user, uuid.UUID(tid))).fetchone()
+    if row is None:
+        raise TicketRefused(f"--ticket {tid}: no such ticket, or user {user!r} has no access to it")
+    if row[0] != email_sha:
+        raise TicketRefused(f"--ticket {tid} is for a different email than --eml")
+    if row[1] != "GREEN":
+        raise TicketRefused(f"--ticket {tid} is not GREEN (lane {row[1]})")
+    try:
+        chunks = R.read_chunks(conn, user, tid)
+    except Exception as exc:  # noqa: BLE001 - no sealed build or no access: refused
+        raise TicketRefused(f"--ticket {tid} has no sealed build ({type(exc).__name__})") from None
+    if not chunks:
+        raise TicketRefused(f"--ticket {tid} has no sealed build")
+    return tid
+
+
 class Stopped(SystemExit):
     """A stop whose stopped.json and LATEST are already written."""
 
@@ -302,9 +333,15 @@ def main() -> int:
     ap.add_argument("--user", default="answer-cli")
     ap.add_argument("--database", default=None)
     ap.add_argument("--reuse", action="store_true", help="reuse a GREEN ticket with a sealed build")
+    ap.add_argument("--ticket", default=None,
+                    help="with --reuse: reuse this ticket (refused if it has no sealed build, is for another "
+                         "email or the user has no access) instead of the newest GREEN one for the email")
     ap.add_argument("--force", action="store_true", help="send even if an identical call is recorded")
     ap.add_argument("--embedder", choices=["worker", "hash"], default="worker")
     ap.add_argument("--no-rerank", action="store_true")
+    ap.add_argument("--replay-only", action="store_true",
+                    help="no network and no API key: token counts and answers only from recorded calls; "
+                         "a call with no record stops the run (needs --reuse)")
     ap.add_argument("--no-fallback", action="store_true",
                     help="use only the profile's first model: if it fails, stop and report (no fallback model)")
     ap.add_argument("--read-charts", action="store_true",
@@ -314,6 +351,10 @@ def main() -> int:
     ap.add_argument("--extract-budget-seconds", type=float, default=3 * 3600)
     ap.add_argument("--out-root", default=os.path.join(PROJECT_ROOT, "out"))
     args = ap.parse_args()
+    if args.ticket and not args.reuse:
+        ap.error("--ticket needs --reuse")
+    if args.replay_only and (args.force or not args.reuse):
+        ap.error("--replay-only needs --reuse and excludes --force")
     profile = {"fake": "fake", "ollama": "ollama"}[args.provider] if args.provider != "gemini" else \
         (args.profile or "testing")
     if args.provider == "gemini" and profile not in ("testing", "live", "live_alt"):
@@ -335,7 +376,10 @@ def main() -> int:
     try:
         # 1. gate
         t0 = time.perf_counter()
-        ticket = find_reusable(app, conn, args.user, email_sha) if args.reuse else None
+        if args.reuse and args.ticket:
+            ticket = select_ticket(app, conn, args.user, email_sha, args.ticket)
+        else:
+            ticket = find_reusable(app, conn, args.user, email_sha) if args.reuse else None
         reused = ticket is not None
         if reused:
             log(f"reusing ticket {ticket} (GREEN, sealed build)")
@@ -410,7 +454,7 @@ def main() -> int:
             if rer is not None:
                 rer.release()
         client = L.LLMClient(app, user_id=args.user, ticket_id=ticket, profile=profile, force=args.force,
-                             no_fallback=args.no_fallback)
+                             no_fallback=args.no_fallback, replay_only=args.replay_only)
         try:
             rt = RT.Retriever(conn, args.user, ticket, emb, RT.RetrievalConfig(rerank=rer is not None),
                               build_id=build_id, reranker=rer)
@@ -457,6 +501,16 @@ def main() -> int:
             release_workers()
         stage_s.update({f"answer_{k}": v for k, v in result["times"].items()})
         stage_s["answer"] = round(time.perf_counter() - t0, 3)
+        # identifier re-read: OCR identifiers in answers read again by a second local reader
+        stage = "reread"
+        t0 = time.perf_counter()
+        from ticketgate import reread as RR
+        rr_runs = {pid: os.path.join(PROJECT_ROOT, r["run"]) for pid, r in routes.items() if "run" in r}
+        rr_reader = RR.WorkerReader(PROJECT_ROOT, log=log)
+        rr_recs = RR.apply(result["answers"], RR.FrozenOcrPages(rr_runs), rr_reader)
+        RR.write_receipts(out_dir, rr_recs)
+        stage_s["identifier_reread"] = round(time.perf_counter() - t0, 3)
+        log(f"identifier re-read: {[(r['qid'], r['identifier'], r['outcome']) for r in rr_recs]}")
         # retrieval receipts: one per question, to the run folder and the database
         stage = "receipts"
         recs = RC.retrieval_receipts(result)
@@ -491,6 +545,7 @@ def main() -> int:
                     f"{args.provider}" + (f" --profile {profile}" if args.provider == "gemini" else "")
                     + f" --questions auto --user {args.user}"
                     + (" --no-fallback" if args.no_fallback else "")
+
                     + (" --read-charts" if args.read_charts else ""))
         meta = {
             "email": {"path": args.eml, "sha256": email_sha, "bytes": email_size,
@@ -505,7 +560,9 @@ def main() -> int:
                 ".venv/Scripts/python -I scripts/db_migrate.py",
                 cmd_line,
                 cmd_line + " --reuse            # answers again from the stored build; identical calls replay",
-                cmd_line + " --reuse --force    # sends again even if an identical call is recorded"]}
+                cmd_line + " --reuse --force    # sends again even if an identical call is recorded",
+                cmd_line + f" --reuse --ticket {ticket} --replay-only    # this ticket, recorded calls only, "
+                           "no network"]}
         doc = P.write(out_dir, result, meta, conn=conn, user_id=args.user, ticket_id=ticket)
         doc["run_id"] = run_id
         doc["chart_reading"] = result["chart_reading"]

@@ -168,6 +168,7 @@ def write(out_dir: str, result: dict, meta: dict, *, conn, user_id: str, ticket_
                             "asks_source": a["question"]["asks_source"] if "asks_source" in a["question"] else None,
                             "conflicts": a["conflicts"],
                             "flags": a["flags"],
+                            "identifier_readings": a["identifier_readings"] if "identifier_readings" in a else [],
                             "model_answer_withheld": a["model_answer_withheld"] if "model_answer_withheld" in a else None})
     # regions not read that matter to the answers: charts in the evidence sent or on cited pages
     cited_pages = {(c["part_id"], c["page_physical"]) for a in answers_out for c in a["citations"]}
@@ -307,6 +308,11 @@ def _markdown(doc: dict) -> str:
         if a["instructions_applied"]:
             L.append("Instructions applied:")
             L += [f"- {i['message']}: \"{i['quote']}\" ({i['scope']})" for i in a["instructions_applied"]]
+            L.append("")
+        if "identifier_readings" in a and a["identifier_readings"]:
+            L.append("Identifier read two ways (neither chosen):")
+            L += [f"- page {r['page_physical']}: reading A {r['reading_a_value']!r}, reading B "
+                  f"{', '.join(repr(x) for x in r['reading_b_values'])}" for r in a["identifier_readings"]]
             L.append("")
         if a["flags"]:
             L.append("Verification flags:")

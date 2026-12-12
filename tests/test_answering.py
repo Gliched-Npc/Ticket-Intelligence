@@ -1435,3 +1435,99 @@ def test_b6_a_text_value_may_join_fragments_of_its_quote_with_an_ellipsis():
     (a,) = _verify(pack, prompt, _ans(answer="x", citations=["C1"],
                                       asks=_asks(dict(cl, value="group figures; restated comparatives"))))
     assert a["status"] == "abstain"                       # punctuation added between fragments
+
+
+def test_replay_only_replays_recorded_call_and_never_sends_or_reads_the_key(app_conn, tickets, monkeypatch):
+    fake = L.FakeProvider(script=['{"ok": 1}'])
+    cfg = _cfg(fk_ro=_fake_model("fake-ro-" + uuid.uuid4().hex[:6]))
+    p = _simple("TASK: probe\nreplay-only " + uuid.uuid4().hex)
+    r1 = _client(app_conn, tickets, cfg, fake).call("probe", "sys", {"type": "object"}, p)
+
+    def no_key(*a, **k):
+        raise AssertionError("the key was read in replay-only mode")
+    monkeypatch.setattr(L, "api_key", no_key)
+    fake2 = L.FakeProvider(script=['{"never": 1}'])
+    c = _client(app_conn, tickets, cfg, fake2, replay_only=True)
+    r2 = c.call("probe", "sys", {"type": "object"}, p)
+    assert r2.replayed and r2.text == r1.text and fake2.sent == []
+    d = c.disclosure_record()
+    assert d["calls_sent"] == 0 and d["calls_replayed"] == 1 and d["count_token_requests"] == 0
+    c.scrub("x")                                   # scrubbing does not read the key either
+
+
+def test_replay_only_changed_prompt_stops_with_no_recorded_call(app_conn, tickets, monkeypatch):
+    monkeypatch.setattr(L, "api_key", lambda *a, **k: (_ for _ in ()).throw(AssertionError("key read")))
+
+    class NoNetwork:
+        def __init__(self, *a, **k):
+            raise AssertionError("a network provider was built in replay-only mode")
+    monkeypatch.setattr(L, "GeminiProvider", NoNetwork)
+    monkeypatch.setattr(L, "OllamaProvider", NoNetwork)
+    fake = L.FakeProvider(script=['{"never": 1}'])
+    cfg = _cfg(fk_ro2=dict(_fake_model("gem-ro-" + uuid.uuid4().hex[:6]), provider="gemini"))
+    c = _client(app_conn, tickets, cfg, fake, replay_only=True)
+    n0 = len(_rows(app_conn, tickets))
+    with pytest.raises(L.AllModelsFailed) as e:
+        c.call("probe", "sys", {"type": "object"}, _simple("TASK: probe\nchanged " + uuid.uuid4().hex))
+    assert "no recorded call" in str(e.value)
+    assert fake.sent == [] and c.disclosure_record()["calls_sent"] == 0
+    assert all(not r[15] for r in _rows(app_conn, tickets)[n0:])     # nothing recorded as sent
+
+
+def test_replay_only_same_prompt_different_request_stops_and_sends_nothing(app_conn, tickets):
+    fake = L.FakeProvider(script=['{"ok": 1}'])
+    cfg = _cfg(fk_ro3=_fake_model("fake-ro3-" + uuid.uuid4().hex[:6]))
+    p = _simple("TASK: probe\nsame prompt " + uuid.uuid4().hex)
+    _client(app_conn, tickets, cfg, fake).call("probe", "sys", {"type": "object"}, p)
+    n0 = len(_rows(app_conn, tickets))
+    fake2 = L.FakeProvider(script=['{"never": 1}'])
+    c = _client(app_conn, tickets, cfg, fake2, replay_only=True)
+    with pytest.raises(L.AllModelsFailed) as e:      # same prompt (count found), different schema (request)
+        c.call("probe", "sys", {"type": "object", "required": ["x"]}, p)
+    assert "no recorded call" in str(e.value)
+    new = _rows(app_conn, tickets)[n0:]
+    assert all(not r[15] for r in new) and not any(r[16] == "error" for r in new)
+    assert fake2.sent == [] and c.disclosure_record()["calls_sent"] == 0
+
+
+def _answer_ticket_module():
+    import importlib.util
+    spec = importlib.util.spec_from_file_location(
+        "answer_ticket_under_test", os.path.join(PROJECT_ROOT, "scripts", "answer_ticket.py"))
+    m = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(m)
+    return m
+
+
+def test_ticket_flag_selects_explicitly_and_refuses_bad_ids(pg, app_conn, worker_conn, tickets):
+    AT = _answer_ticket_module()
+    t, u = tickets["synthetic"]
+    sha = app_conn.execute("SELECT email_sha256 FROM tg.tickets WHERE ticket_id = %s", (uuid.UUID(t),)).fetchone()[0]
+    assert AT.select_ticket(app_conn, worker_conn, u, sha, t) == t
+    refused = [str(uuid.uuid4()),                                   # no such ticket
+               "not-a-ticket-id"]
+    for bad in refused:
+        with pytest.raises(AT.TicketRefused):
+            AT.select_ticket(app_conn, worker_conn, u, sha, bad)
+    with pytest.raises(AT.TicketRefused):                           # user without access
+        AT.select_ticket(app_conn, worker_conn, "nobody-" + uuid.uuid4().hex[:6], sha, t)
+    ti, ui = tickets["injection"]
+    with pytest.raises(AT.TicketRefused):                           # another email's ticket
+        AT.select_ticket(app_conn, worker_conn, ui, sha, ti)
+    # a GREEN ticket with no sealed build
+    srv = FakeClamd("detect")
+    try:
+        sess = S.ScannerSession(host="127.0.0.1", port=srv.port, deadline_s=10,
+                                settings_provider=lambda: FAKE_SETTINGS,
+                                image_provider=lambda: FAKE_IMAGE, git_commit="test").start()
+        raw = F.synthetic_ticket_eml()
+        res = P.process_email(raw, session=sess, submitted_by="carol", pdfid_deadline_s=60, parse_deadline_s=60)
+        store.persist(app_conn, raw, res, run_record={"test": True})
+    finally:
+        srv.close()
+    assert res.ticket_lane == "GREEN"
+    sha2 = app_conn.execute("SELECT email_sha256 FROM tg.tickets WHERE ticket_id = %s",
+                            (uuid.UUID(res.ticket_id),)).fetchone()[0]
+    with pytest.raises(AT.TicketRefused) as e:
+        AT.select_ticket(app_conn, worker_conn, "carol", sha2, res.ticket_id)
+    assert "sealed build" in str(e.value)

@@ -287,7 +287,44 @@ MUTATIONS_5E += [
     ("B6a", "the prompt no longer says how to join quote fragments", ANSWER,
      "never join fragments with any other punctuation or words", "join fragments as you like"),
 ]
-TESTS_5E = TESTS_5D + ["tests/test_figure_geometry.py", "tests/test_chunk_hygiene.py", "tests/test_rag_db.py"]
+REREAD = "ticketgate/reread.py"
+MUTATIONS_5E += [
+    ("R1", "second reading not compared (every re-read counts as agreement)", REREAD,
+     "    if any(_key(kind, x) == _key(kind, v) for x in b_vals):", "    if True:"),
+    ("R2", "readers differ but the answer stays answered", REREAD,
+     "    if a[\"status\"] == \"answered\":\n        a[\"status\"] = \"partly\"",
+     "    if False:\n        a[\"status\"] = \"partly\""),
+    ("R3", "readers differ but the claim stays verified", REREAD,
+     "        t[\"claim\"][\"verified\"] = False", "        pass"),
+    ("R4", "the second reading is not shown in the answer text", REREAD,
+     "    a[\"answer\"] = (a[\"answer\"] or \"\") + (", "    a[\"answer\"] = (a[\"answer\"] or \"\") + 0 * ("),
+    ("R5", "a missing crop or failed reader is not flagged", REREAD,
+     "        a[\"flags\"].append(f\"{SINGLE_FLAG}: {v} ({rec['reason']})\")", "        pass"),
+    ("R6", "identifiers cited from the email body are re-read", REREAD,
+     "        if c[\"kind\"] == \"email_message\" or c[\"part_id\"] is None or c[\"page_physical\"] is None:\n            continue",
+     "        if c[\"page_physical\"] is None:\n            c = dict(c, part_id=\"part-0001\", page_physical=7)"),
+]
+LLM = "ticketgate/llm.py"
+MUTATIONS_5E += [
+    ("R7", "an amount with a unit suffix is taken for a code", REREAD,
+     "            if kind == \"code\" and (_AMOUNT.fullmatch(v) or", "            if kind == \"code\" and (False or"),
+    ("R8", "an amount after a currency symbol is taken for a code", REREAD,
+     "or (s > 0 and text[s - 1] in _CURRENCY)):", "or False):"),
+    ("P1", "replay-only falls through to sending", LLM,
+     "        if self.replay_only:\n            raise AllModelsFailed(", "        if False:\n            raise AllModelsFailed("),
+    ("P2", "replay-only uses the real provider (network)", LLM,
+     "        if self.replay_only:\n            if \"replay-only\" not in self._providers:",
+     "        if False:\n            if \"replay-only\" not in self._providers:"),
+    ("P4", "--ticket accepts a ticket without a sealed build", "scripts/answer_ticket.py",
+     "        raise TicketRefused(f\"--ticket {tid} has no sealed build ({type(exc).__name__})\") from None",
+     "        chunks = [None]"),
+    ("P5", "--ticket accepts another email's ticket", "scripts/answer_ticket.py",
+     "    if row[0] != email_sha:", "    if False:"),
+    ("P3", "replay-only still reads the key", LLM,
+     "        if self.replay_only:\n            return out\n", ""),
+]
+TESTS_5E = TESTS_5D + ["tests/test_figure_geometry.py", "tests/test_chunk_hygiene.py", "tests/test_rag_db.py",
+                         "tests/test_reread.py"]
 SUITES = {"gate": (TESTS, MUTATIONS), "5c": (TESTS_5C, MUTATIONS_5C), "5d": (TESTS_5D, MUTATIONS_5D),
           "5e": (TESTS_5E, MUTATIONS_5E)}
 
