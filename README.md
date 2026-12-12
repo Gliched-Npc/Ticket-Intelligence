@@ -364,6 +364,27 @@ CLAMD_TESTS=1 .venv/Scripts/python -m pytest       # + EICAR and a real session 
 RUN_SLOW=1 .venv/Scripts/python -m pytest          # + full screen of the real PDF (pdfid: CPU-heavy)
 ```
 
+The dashboard tests (`tests/test_ui_app.py`, `tests/test_ui_core.py`) must be
+run with **`ui/.venv`**, which is the only environment with Streamlit:
+
+```sh
+ui/.venv/Scripts/python -m pytest tests/test_ui_core.py tests/test_ui_app.py
+CLAMD_TESTS=1 ui/.venv/Scripts/python -m pytest tests/test_ui_core.py tests/test_ui_app.py   # + end to end
+```
+
+Under the pipeline's `.venv`, `tests/test_ui_app.py` is skipped ("streamlit
+is not installed here"), not an error; `tests/test_ui_core.py` needs no
+Streamlit and runs in both.
+
+`tests/test_receipts.py` (Task 7) covers the run-folder receipts written by
+`scripts/answer_ticket.py`: `stopped.json` (stage, reason, UTC time; paths and
+key-shaped strings scrubbed) for any stage failure, with `LATEST` updated; a
+run folder with the gate record for RED and NEEDS_ATTENTION tickets (EICAR in
+memory only); `extraction_summary.json` (pages, tables, timings, model names;
+no paths); and one retrieval receipt per question (candidate ranks, scores,
+timings) in `retrieval_receipts.json` and `tg.retrieval_receipts`
+(migration 010, append-only).
+
 Database tests drop and recreate `tickets_test` (`TEST_DATABASE`; the name
 must end in `_test`) and never touch the main database. All test emails are
 synthetic, built by `tests/fixtures/make_fixtures.py`; the EICAR email is

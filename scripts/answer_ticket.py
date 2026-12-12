@@ -51,6 +51,7 @@ from ticketgate import db  # noqa: E402
 from ticketgate import llm as L  # noqa: E402
 from ticketgate import pack as P  # noqa: E402
 from ticketgate import ragstore as R  # noqa: E402
+from ticketgate import receipts as RC  # noqa: E402
 from ticketgate import retrieve as RT  # noqa: E402
 from ticketgate import runrecord  # noqa: E402
 from ticketgate import store  # noqa: E402
@@ -97,7 +98,28 @@ def find_reusable(app, conn, user: str, email_sha: str) -> str | None:
     return None
 
 
-def run_gate(eml: str, user: str, database: str, out_dir: str) -> str:
+class Stopped(SystemExit):
+    """A stop whose stopped.json and LATEST are already written."""
+
+
+def gate_outcome(g: dict, pending_dir: str, out_root: str) -> str:
+    """The ticket id if the gate released it. Otherwise the ticket still gets a
+    run folder: the gate record moves there from the pending folder, with
+    stopped.json, and LATEST points at it; then stop."""
+    if g["ticket_lane"] == "GREEN":
+        return g["ticket_id"]
+    msg = f"ticket {g['ticket_id']} lane {g['ticket_lane']}: nothing is released; stop"
+    os.makedirs(pending_dir, exist_ok=True)
+    gpath = os.path.join(pending_dir, "gate.json")
+    if not os.path.isfile(gpath):                     # the gate record always goes with the stop
+        with open(gpath, "w", encoding="utf-8", newline="\n") as fh:
+            json.dump(g, fh, indent=2, default=str)
+    run_id, run_dir, _ =RC.stop_run(out_root, g["ticket_id"], "gate", msg, pending_dir=pending_dir)
+    log(f"stop record: {os.path.relpath(os.path.join(run_dir, 'stopped.json'), PROJECT_ROOT)}")
+    raise Stopped(msg)
+
+
+def run_gate(eml: str, user: str, database: str, out_dir: str, out_root: str) -> str:
     jpath = os.path.join(out_dir, "gate.json")
     cmd = [PY, "-I", os.path.join(PROJECT_ROOT, "scripts", "verify_input.py"), "--eml", eml,
            "--persist", "--user", user, "--database", database, "--json", jpath]
@@ -106,10 +128,9 @@ def run_gate(eml: str, user: str, database: str, out_dir: str) -> str:
         fh.write(p.stdout + "\n" + p.stderr)
     if not os.path.isfile(jpath):
         raise SystemExit(f"gate failed (exit {p.returncode}); see {out_dir}/gate.log")
-    g = json.load(open(jpath, encoding="utf-8"))
-    if g["ticket_lane"] != "GREEN":
-        raise SystemExit(f"ticket {g['ticket_id']} lane {g['ticket_lane']}: nothing is released; stop")
-    return g["ticket_id"]
+    with open(jpath, encoding="utf-8") as fh:
+        g = json.load(fh)
+    return gate_outcome(g, out_dir, out_root)
 
 
 # --- stage 2 ------------------------------------------------------------------
@@ -310,6 +331,7 @@ def main() -> int:
     conn = db.connect(s, database=database, role="worker")
     app = db.connect(s, database=database, role="app")
     frozen_bound: list[str] = []
+    stage, ticket, run = "gate", None, None        # run: (run_id, out_dir) once the ticket is known
     try:
         # 1. gate
         t0 = time.perf_counter()
@@ -319,17 +341,19 @@ def main() -> int:
             log(f"reusing ticket {ticket} (GREEN, sealed build)")
         else:
             log("gate: scan, intake, lanes")
-            ticket = run_gate(eml, args.user, database, tmp_out)
+            ticket = run_gate(eml, args.user, database, tmp_out, args.out_root)
             log(f"gate: ticket {ticket} GREEN")
         stage_s["gate"] = round(time.perf_counter() - t0, 3)
         ticket_root = os.path.join(args.out_root, ticket)
         run_id, out_dir = P.new_run_dir(ticket_root)       # never an earlier run's directory
+        run = (run_id, out_dir)
         log(f"pack directory: {os.path.relpath(out_dir, PROJECT_ROOT)}")
         for f in os.listdir(tmp_out):
             os.replace(os.path.join(tmp_out, f), os.path.join(out_dir, f))
         os.rmdir(tmp_out)
         tk = R.load_ticket(app, args.user, ticket)
         # 2. extraction routing
+        stage = "extraction"
         t0 = time.perf_counter()
         routes = {}
         known = frozen_runs()
@@ -359,7 +383,9 @@ def main() -> int:
         for pid, r in routes.items():
             log(f"extraction: {r['filename']}: {r['route']}")
         stage_s["extraction"] = round(time.perf_counter() - t0, 3)
+        RC.write_extraction_summary(out_dir, routes, stage_s)
         # 3. build
+        stage = "build"
         t0 = time.perf_counter()
         if reused:
             build_id = R.read_chunks(conn, args.user, ticket)[0]["build_id"]
@@ -370,6 +396,7 @@ def main() -> int:
         log(f"build {build_id}")
         stage_s["build"] = round(time.perf_counter() - t0, 3)
         # 4. answer
+        stage = "answering"
         t0 = time.perf_counter()
         from ticketgate.embedding import HashEmbedder, WorkerEmbedder
         from ticketgate.rerank import HashReranker, WorkerReranker
@@ -412,12 +439,10 @@ def main() -> int:
                                        client=client, evidence_k=args.evidence_k, log=log,
                                        after_retrieval=release_workers, chart_reader=reader)
             except (answering.AnsweringError, L.AllModelsFailed) as exc:
-                stop = {"ticket": ticket, "build_id": build_id, "stopped_at": "answering",
-                        "reason": client.scrub(str(exc)), "disclosure": client.disclosure_record(),
-                        "stage_seconds": stage_s, "extraction_routes": routes}
-                with open(os.path.join(out_dir, "stopped.json"), "w", encoding="utf-8", newline="\n") as fh:
-                    json.dump(stop, fh, ensure_ascii=False, indent=1, default=str)
-                P.set_latest(ticket_root, run_id, {"status": "stopped", "reason": stop["reason"]})
+                _, _, stop = RC.stop_run(args.out_root, ticket, "answering", client.scrub(str(exc)), run=run,
+                                         extra={"ticket": ticket, "build_id": build_id,
+                                                "disclosure": client.disclosure_record(),
+                                                "stage_seconds": stage_s})
                 log(f"STOPPED (no answers written): {stop['reason']}")
                 log(f"record: {os.path.relpath(os.path.join(out_dir, 'stopped.json'), PROJECT_ROOT)}")
                 return 3
@@ -432,7 +457,13 @@ def main() -> int:
             release_workers()
         stage_s.update({f"answer_{k}": v for k, v in result["times"].items()})
         stage_s["answer"] = round(time.perf_counter() - t0, 3)
+        # retrieval receipts: one per question, to the run folder and the database
+        stage = "receipts"
+        recs = RC.retrieval_receipts(result)
+        RC.write_retrieval_receipts(out_dir, run_id, build_id, recs)
+        RC.store_retrieval_receipts(app, args.user, ticket, build_id, run_id, recs)
         # 5. pack
+        stage = "pack"
         t0 = time.perf_counter()
         frozen_info = {}
         frozen_images = {}
@@ -482,6 +513,7 @@ def main() -> int:
         stage_s["pack"] = round(time.perf_counter() - t0, 3)
         with open(os.path.join(out_dir, "answers.json"), "w", encoding="utf-8", newline="\n") as fh:
             json.dump(dict(doc, stage_seconds=stage_s), fh, ensure_ascii=False, indent=1, default=str)
+        RC.write_extraction_summary(out_dir, routes, stage_s)
         P.set_latest(ticket_root, run_id, {"status": "complete", "generated_at": doc["generated_at"],
                                            "status_counts": doc["status_counts"]})
         log(f"pack: {os.path.relpath(out_dir, PROJECT_ROOT)} (answers.json, answers.md, review.md); "
@@ -491,6 +523,22 @@ def main() -> int:
                           "calls_replayed": disclosure["calls_replayed"], "readback_ok": doc["readback"]["ok"],
                           "run_id": run_id, "out": os.path.relpath(out_dir, PROJECT_ROOT)}, indent=1))
         return 0
+    except Stopped:
+        raise
+    except (SystemExit, Exception) as exc:
+        # any other stage failure: stopped.json (stage, reason, time) and LATEST
+        reason = str(exc.code) if isinstance(exc, SystemExit) else f"{type(exc).__name__}: {exc}"
+        if ticket is not None:
+            _, d, _ = RC.stop_run(args.out_root, ticket, stage, reason, run=run,
+                                  pending_dir=tmp_out if run is None else None,
+                                  extra={"stage_seconds": stage_s})
+        elif os.path.isdir(tmp_out):
+            d = tmp_out                          # no ticket yet: no LATEST to point; the record stays here
+            RC.write_stopped(tmp_out, stage, reason, extra={"stage_seconds": stage_s})
+        else:
+            raise
+        log(f"STOPPED at {stage}: {os.path.relpath(os.path.join(d, 'stopped.json'), PROJECT_ROOT)}")
+        raise
     finally:
         conn.close()
         app.close()

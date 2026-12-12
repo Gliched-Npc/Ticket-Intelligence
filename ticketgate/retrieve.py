@@ -37,6 +37,7 @@ All reads go through the access-checked database functions.
 from __future__ import annotations
 
 import re
+import time
 from dataclasses import dataclass, field
 
 import numpy as np
@@ -300,9 +301,18 @@ class Retriever:
         cfg = self.config
         self.chunks()
         rounds = []
+        t_all = time.perf_counter()
+        tm = {"embed": 0.0, "search": 0.0, "rerank": 0.0}
+
+        def lap(name, t0):
+            tm[name] += (time.perf_counter() - t0) * 1000.0
+        t0 = time.perf_counter()
         qvec = self.embedder.embed([query])[0]
+        lap("embed", t0)
+        t0 = time.perf_counter()
         s = self._search(query, qvec)
         comp = self._fuse(s)
+        lap("search", t0)
         ok, best = self._passes(comp)
         rounds.append(self._log(0, "original", query, s, comp, ok, best))
         tried = 0
@@ -315,14 +325,20 @@ class Retriever:
                     rounds.append({"round": tried, "kind": "reworded", "query": q2,
                                    "skipped": "rewording left the query unchanged or empty"})
                     continue
+                t0 = time.perf_counter()
                 v2 = self.embedder.embed([q2])[0]
+                lap("embed", t0)
+                t0 = time.perf_counter()
                 s2 = self._search(q2, v2)
                 c2 = self._fuse(s2)
+                lap("search", t0)
                 ok, best = self._passes(c2)
                 rounds.append(self._log(tried, "reworded", q2, s2, c2, ok, best))
                 _merge(merged, c2)
             elif tried == 2:
+                t0 = time.perf_counter()
                 c2 = self._neighbours(merged, qvec)
+                lap("search", t0)
                 ok, best = self._passes(c2) if c2 else (False, None)
                 rounds.append({"round": tried, "kind": "neighbours", "query": query,
                                "n_candidates": len(c2), "best_dense_similarity": best, "passed": ok})
@@ -333,16 +349,22 @@ class Retriever:
                     rounds.append({"round": tried, "kind": "qualifiers_dropped", "query": q3,
                                    "skipped": "nothing to drop"})
                     continue
+                t0 = time.perf_counter()
                 v3 = self.embedder.embed([q3])[0]
+                lap("embed", t0)
+                t0 = time.perf_counter()
                 s3 = self._search(q3, v3)
                 c3 = self._fuse(s3)
+                lap("search", t0)
                 ok, best = self._passes(c3)
                 rounds.append(self._log(tried, "qualifiers_dropped", q3, s3, c3, ok, best))
                 _merge(merged, c3)
         hits = self._hits(merged, cfg.rerank_in if (cfg.rerank and self.reranker is not None) else cfg.k)
         rerank_info = None
         if cfg.rerank and self.reranker is not None and hits:
+            t0 = time.perf_counter()
             scores = self.reranker.score(query, [h["text"] for h in hits])
+            lap("rerank", t0)
             for h, sc in zip(hits, scores):
                 h["scores"]["fused_rank"] = hits.index(h) + 1
                 h["scores"]["rerank"] = round(float(sc), 6)
@@ -352,7 +374,9 @@ class Retriever:
                            "revision": self.reranker.revision}
         for i, h in enumerate(hits):
             h["rank"] = i + 1
-        return {"query": query, "status": STATUS_RANKED, "top_weak": not ok,
+        tm["total"] = (time.perf_counter() - t_all) * 1000.0
+        timings_ms = {k: round(v, 3) for k, v in tm.items()}
+        return {"query": query, "status": STATUS_RANKED, "top_weak": not ok, "timings_ms": timings_ms,
                 "note": WEAK_NOTE if not ok else None, "rounds": rounds, "hits": hits,
                 "rerank": rerank_info, "email_context": self._email_context(),
                 "build_id": self.build_id}

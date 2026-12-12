@@ -25,8 +25,10 @@ UI = os.path.join(ROOT, "ui")
 if UI not in sys.path:
     sys.path.insert(0, UI)
 
+# Streamlit lives in ui/.venv only: under the pipeline's .venv this module is skipped, not an error.
+st = pytest.importorskip("streamlit", reason="streamlit is not installed here; run the UI tests with ui/.venv")
+
 import core as C  # noqa: E402
-import streamlit as st  # noqa: E402
 from streamlit import config as st_config  # noqa: E402
 from streamlit.testing.v1 import AppTest  # noqa: E402
 

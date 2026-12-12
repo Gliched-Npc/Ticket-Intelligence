@@ -109,7 +109,8 @@ def run(*, conn, user_id: str, ticket_id: str, retriever, client: L.LLMClient,
         ids = [h["chunk_id"] for h in r["hits"] if h["kind"] != "email_message"][:evidence_k]
         ranked[q["qid"]] = ids
         retrieval[q["qid"]] = {"top_weak": r["top_weak"], "rounds": len(r["rounds"]),
-                               "rerank": r["rerank"],
+                               "rerank": r["rerank"], "timings_ms": r["timings_ms"],
+                               "round_log": [{k: v for k, v in rd.items() if k != "query"} for rd in r["rounds"]],
                                "hits": [{"rank": h["rank"], "chunk_id": h["chunk_id"], "kind": h["kind"],
                                          "page_physical": h["page_physical"], "scores": h["scores"]}
                                         for h in r["hits"]]}

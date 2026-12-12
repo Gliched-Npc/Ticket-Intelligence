@@ -209,12 +209,8 @@ def main() -> int:
         print(f"Content reads: {[(a['part_id'][:8], a['purpose']) for a in res.access_log]}")
 
     if args.json:
-        out = {"sessions": [s.describe() for s in res.sessions], "ticket_id": res.ticket_id,
-               "status": res.status, "ticket_lane": res.ticket_lane,
-               "ticket_codes": res.ticket_codes, "door_receipt": door, "receipts": res.receipts,
-               "scan_history": res.scan_history,
-               "part_lanes": {k: list(v) for k, v in res.part_lanes.items()},
-               "screens": res.screens, "recovery": res.recovery, "run_record": run}
+        from ticketgate.receipts import gate_record
+        out = gate_record(res, run)
         with open(args.json, "w", encoding="utf-8", newline="\n") as fh:
             json.dump(out, fh, indent=2, default=str)
 
