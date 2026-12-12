@@ -383,3 +383,26 @@ the hash embedder:
 - page images rendered for all 4 cited pages; readback ok.
 
 Answer quality is not tested by this run, because the model was fake.
+
+### Fix F: the security board says why a part is not read
+
+The board said "Not read." for every unread part. A spreadsheet is RED only
+because there is no reader for it (its only code is `UNSUPPORTED_TYPE`), not
+because anything was found in it. The new `lanes.not_read_reason(lane,
+codes)` gives:
+- "no reader for this file type yet; nothing suspicious was found in it";
+- "don't touch: CODES";
+- "no lane was decided for this part";
+- "its scan never completed (NEEDS_ATTENTION)".
+
+`ui/backend.cmd_board` sends this text, and `ui/app.py` shows it. Lanes and
+reading are unchanged: such a part is still not read.
+
+Debugging: the board command was run on the test database. It showed that
+a part with no lane was labelled "don't touch: no code recorded", so lane
+None and NEEDS_ATTENTION got their own wording. A minimal .xlsx was checked
+by its bytes: family spreadsheet, not supported, not an archive, so its
+codes are [UNSUPPORTED_TYPE] and the board says "no reader". Tests are in
+`tests/test_lanes.py`.
+
+Full suite 664 passed, 4 skipped. UI 63 passed, 1 skipped.

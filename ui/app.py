@@ -603,7 +603,9 @@ def page_board() -> None:
                     f"scan codes: {', '.join(p['scan_codes']) or 'none'}")
             release = p["release"] if "release" in p else None
             st.caption("Read, with flags on every answer that cites it." if release == "flagged"
-                       else "Read." if release == "full" else "Not read.")
+                       else "Read." if release == "full"
+                       else "Not read: " + (p["not_read_reason"] if "not_read_reason" in p
+                                            else "reason not given by this backend") + ".")
     if not any_flagged:
         st.text("none")
     st.subheader("Audit log (lane decisions)")

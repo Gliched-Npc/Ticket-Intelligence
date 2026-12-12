@@ -112,7 +112,8 @@ def cmd_board(args) -> dict:
                     parts.append({"part_id": pid, "filename": p["filename"], "type": p["detected_type"],
                                   "size": p["size"], "lane": p["lane"], "scan": sc[0], "scan_codes": sc[1],
                                   "scan_transient": sc[2], "lane_codes": codes,
-                                  "release": L.release_mode(p["lane"], codes)})
+                                  "release": L.release_mode(p["lane"], codes),
+                                  "not_read_reason": L.not_read_reason(p["lane"], codes)})
                 t["parts"] = parts
             tickets.append(t)
         ids = [t["ticket"] for t in tickets]

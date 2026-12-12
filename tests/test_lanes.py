@@ -51,3 +51,15 @@ def test_release_mode(lane, codes, mode):
 
 def test_amber_flags_keep_order_and_drop_repeats():
     assert L.amber_flags(["B", "A", "B"]) == ["amber:B", "amber:A"]
+
+
+def test_not_read_reason_tells_no_reader_from_dont_touch():
+    assert L.not_read_reason(L.RED, [L.C_UNSUPPORTED]).startswith("no reader for this file type yet")
+    assert L.not_read_reason(L.RED, [L.C_UNSUPPORTED, L.C_UNSUPPORTED]).startswith("no reader")
+    # anything else, even together with UNSUPPORTED_TYPE, is "don't touch" with its codes
+    assert L.not_read_reason(L.RED, [L.C_EXECUTABLE, L.C_UNSUPPORTED]) == "don't touch: EXECUTABLE, UNSUPPORTED_TYPE"
+    assert L.not_read_reason(L.RED, [L.C_ARCHIVE]) == "don't touch: ARCHIVE_UNSUPPORTED"
+    assert L.not_read_reason(L.RED, []) == "don't touch: no code recorded"
+    # found by running the board on the test database: no lane, and a scan that never finished
+    assert L.not_read_reason(None, []).startswith("no lane was decided")
+    assert L.not_read_reason(L.NEEDS_ATTENTION, ["SCAN_TIMEOUT"]).startswith("its scan never completed")

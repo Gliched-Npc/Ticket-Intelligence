@@ -93,6 +93,19 @@ def lane_for_codes(codes: list[str]) -> str:
     return RED
 
 
+def not_read_reason(lane: str | None, codes: list[str] | tuple[str, ...]) -> str:
+    """Why a part that is not read is not read, in words. A part whose only
+    code is UNSUPPORTED_TYPE is RED because there is no reader for its type
+    (for example a spreadsheet), not because anything was found in it."""
+    if lane is None:
+        return "no lane was decided for this part (the ticket stopped before it was gated)"
+    if lane == NEEDS_ATTENTION:
+        return "its scan never completed (NEEDS_ATTENTION)"
+    if codes and set(codes) <= {C_UNSUPPORTED}:
+        return "no reader for this file type yet; nothing suspicious was found in it"
+    return "don't touch: " + (", ".join(codes) if codes else "no code recorded")
+
+
 def amber_flags(codes: list[str] | tuple[str, ...]) -> list[str]:
     """The chunk flags a flagged part's chunks must carry, in code order."""
     out: list[str] = []
