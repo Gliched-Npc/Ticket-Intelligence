@@ -778,6 +778,28 @@ def test_frozen_page_images_are_keyed_by_part_and_page():
     assert PK.frozen_image_for(frozen, None, 2) is None and PK.frozen_image_for(frozen, "scan-part", None) is None
 
 
+def test_a_quoted_message_citation_gets_its_own_sender_and_date():
+    """Limitation #12: a quoted earlier message has no MIME part; its chunk is
+    anchored to the body part of the message that quotes it. The pack used the
+    part's message, so the 1 Dec message was shown with the 3 Dec date."""
+    from ticketgate import pack as PK
+    msgs = {"m-outer": {"message_ref": "m-outer", "header_from": "Finance Lead <lead@example.test>",
+                        "header_date": "Thu, 3 Dec 2031 09:00:00 +0000"},
+            "m-quoted": {"message_ref": "m-quoted", "header_from": "Analyst <analyst@example.test>",
+                         "header_date": "1 December 2031 16:20"}}
+    body_part = {"message_ref": "m-outer"}                       # the outer message's text body
+    quoted_cite = {"message_ref": "m-quoted", "kind": "email_message"}
+    m = PK.cited_message(quoted_cite, body_part, msgs)
+    assert m["header_date"] == "1 December 2031 16:20" and m["header_from"].startswith("Analyst")
+    # the outer message itself and an attachment of it: unchanged
+    assert PK.cited_message({"message_ref": "m-outer", "kind": "email_message"}, body_part, msgs)["message_ref"] == "m-outer"
+    assert PK.cited_message({"message_ref": "m-outer", "kind": "table"}, {"message_ref": "m-outer"},
+                            msgs)["message_ref"] == "m-outer"
+    # a citation without a known message_ref falls back to its part's message, else None
+    assert PK.cited_message({"message_ref": None, "kind": "table"}, body_part, msgs)["message_ref"] == "m-outer"
+    assert PK.cited_message({"message_ref": None, "kind": "table"}, None, msgs) is None
+
+
 # ---------------------------------------------------------------------------
 # Task 5e: quote-backed claims (A1), cell provenance (A1b), asks (A2),
 # dash is not zero (A3), source conflicts (A4), quoted-history attribution

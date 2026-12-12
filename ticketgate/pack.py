@@ -113,6 +113,20 @@ def set_latest(ticket_root: str, run_id: str, info: dict) -> None:
         os.replace(tmp, os.path.join(ticket_root, name))
 
 
+def cited_message(c: dict, part: dict | None, msgs: dict) -> dict | None:
+    """The message a citation comes from, for its sender and date. The chunk's
+    own message_ref wins: a quoted earlier message has no MIME part of its
+    own, so its chunk is anchored to the body part of the message that quotes
+    it, and that part's message is the quoting one (limitation #12: the 1 Dec
+    message was shown with the 3 Dec date). An attachment chunk carries its
+    part's message_ref, so the result is the same for attachments."""
+    if c["message_ref"] in msgs:
+        return msgs[c["message_ref"]]
+    if part is not None and part["message_ref"] in msgs:
+        return msgs[part["message_ref"]]
+    return None
+
+
 def write(out_dir: str, result: dict, meta: dict, *, conn, user_id: str, ticket_id: str) -> dict:
     """result: ticketgate.answering.run(); meta: everything else for the pack
     (ticket, email, parts, messages, disclosure, build report, run record,
@@ -139,8 +153,7 @@ def write(out_dir: str, result: dict, meta: dict, *, conn, user_id: str, ticket_
         cites = []
         for c in a["citation_details"]:
             p = parts[c["part_id"]] if c["part_id"] in parts else None
-            m = msgs[p["message_ref"]] if p and p["message_ref"] in msgs else (
-                msgs[c["message_ref"]] if c["message_ref"] in msgs else None)
+            m = cited_message(c, p, msgs)
             key = (c["part_id"], c["page_physical"])
             cites.append(dict(c, attachment=p["filename"] if p and c["kind"] != "email_message" else None,
                               message_id=m["header_message_id"] if m else None,

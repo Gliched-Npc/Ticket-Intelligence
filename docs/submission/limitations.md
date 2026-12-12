@@ -47,9 +47,13 @@ Each item below states what the records show.
 11. **Retrieval misses.** Q3: footnote 72 on page 143 was not retrieved (the
     table on the same page was). Q7: the audit opinion on page 126 was not
     retrieved. The model sees only the top-ranked chunks per question.
-12. **Quoted messages carry the container message's date.** Q1's source line
-    for the quoted 1 Dec message shows the 3 Dec date of the message that
-    contains it.
+12. **Quoted messages carried the container message's date (fixed in code
+    after this run).** In the submitted answers, Q1's source line for the
+    quoted 1 Dec message shows the 3 Dec date of the message that contains
+    it. Only the display was wrong; the answer check used the right message.
+    The pack now takes the citation's own message
+    (`pack.cited_message`, tested). The submitted answers were not
+    regenerated.
 13. **A constraint ask needs no quote-backed claim.** When call 1 marks part
     of a question as a constraint, Python accepts that ask as supported with
     no claim (`tests/test_answering.py`,

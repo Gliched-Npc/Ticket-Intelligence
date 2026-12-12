@@ -298,3 +298,23 @@ meant to catch. Two involve "Of which" breakdown rows, which may be
 counted as addends: noted, not changed.
 
 Full suite: 649 passed, 4 skipped.
+
+### Fix B: a quoted message is shown with its own sender and date
+
+Prakash, point 2 (email chronology); limitation #12.
+
+- Cause (`ticketgate/pack.py`): a citation's sender and date were looked
+  up through the chunk's anchor part. A quoted earlier message has no MIME
+  part of its own, so its chunk is anchored to the body part of the message
+  that quotes it, and the pack took that message's sender and date.
+- Seen on the real pack (`out/592db799…/20261212T161406Z-c346d9`):
+  citation M3 has `message_ref` 7c2b0525…, the quoted message, which the
+  database dates "1 December 2026 10:00 IST". It was shown as "Thu, 03 Dec
+  2026 11:30:00 +0530", thread position 1.
+- Fix: `pack.cited_message` takes the chunk's own `message_ref` first, then
+  the part's. Attachments are unchanged, because their chunks carry their
+  part's `message_ref`. The answer verifier (A5) already used the right
+  message, so only the pack display changes.
+- Test: `test_a_quoted_message_citation_gets_its_own_sender_and_date`.
+  Full suite: 650 passed, 4 skipped. The submitted answers were not
+  regenerated.
