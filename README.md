@@ -3,8 +3,127 @@
 Ticket-gate pipeline: email intake → malware scan → parse → page accounting →
 OCR → chunking → embedding → Postgres/pgvector → retrieval → cited answers.
 
-Current state: infrastructure (Postgres + pgvector, ClamAV) and an input
-verification script. No pipeline code yet.
+## Email-to-answer pipeline
+
+### What it is and why
+
+An incoming email (`.eml`) arrives with attachments and a thread of
+questions. This project turns it into answers you can check. The email goes
+through security scanning, complete extraction of its attachments,
+reconstruction of the document (pages, tables, charts), chunking, storage,
+indexing and retrieval, and only then are answers written. Every answer
+traces back to a page, a table cell or an email message. When something
+cannot be checked, the system fails closed: it does not release the part,
+it drops the claim, or the answer becomes "partly" or "abstain".
+
+It was built as a technical assessment.
+
+### The pipeline
+
+1. **Gate**: ClamAV 1.4.7 (`clamav/clamav:1.4`, pinned by digest) scans the
+   whole email, then every MIME part. PDFs are screened with pdfid and pypdf.
+   Each part gets a lane: GREEN, AMBER, RED or NEEDS_ATTENTION.
+2. **Extraction**: scanned pages go through per-page routing, layout and OCR
+   (PaddleOCR / PaddleOCR-VL, in `work/extract/`, copied in `extraction/`).
+   The run is frozen and pinned by hash.
+3. **Document model and chunks**: blocks, tables (cell by cell), figures,
+   and email messages, including quoted earlier messages.
+4. **Embeddings and storage**: `BAAI/bge-m3` embeddings go to Postgres 17 +
+   pgvector 0.8.1 (`pgvector/pgvector:0.8.1-pg17`, pinned by digest).
+5. **Retrieval**: hybrid (vector + full-text + exact match), then the
+   `BAAI/bge-reranker-v2-m3` reranker.
+6. **Answering**: two LLM calls. Call 1 finds the questions; call 2 answers
+   all of them with JSON schema output. Models come from `config/llm.json`:
+   Gemini Flash / Flash-Lite with a local Ollama
+   `qwen2.5:7b-instruct-q4_K_M` fallback, or a deterministic fake provider.
+7. **Verification and pack**: Python checks every claim, then writes
+   `out/<ticket>/<run-id>/`.
+
+### What is verified
+
+- **Quote-backed claims**: each claim carries a quote that must be verbatim
+  (after whitespace and OCR-confusable normalisation) in its cited chunk.
+- **Cell-backed claims**: a table value must match the stored cell (row
+  label, column header, period).
+- **Dash is not zero**: a "–" cell is reported as "no amount printed",
+  never as 0.
+- **Conflict reporting**: two sources that disagree are reported with both
+  verified quotes.
+- **Byte-identical recovery**: every attachment is recovered from the stored
+  email bytes and its SHA-256 compared.
+- **Append-only records**: the database tables are append-only, enforced by
+  ownership, privileges, triggers and event triggers (limit described below).
+- **Per-run receipts**: gate record, extraction summary, retrieval receipts,
+  or `stopped.json` when a stage fails.
+- **Replayable answers**: every LLM call is recorded. `--replay-only`
+  rebuilds the answers from the records with no network and no API key.
+
+### Quick start
+
+```sh
+cp .env.example .env
+# fill in POSTGRES_PASSWORD, TG_APP_PASSWORD, TG_WORKER_PASSWORD (generate each with
+#   python -c "import secrets; print(secrets.token_urlsafe(32))")
+# add GEMINI_API_KEY (only for live Gemini calls) and UI_TOKEN (dashboard, 16+ chars)
+docker compose up -d                                   # Postgres + ClamAV; wait for "(healthy)"
+python -m venv .venv
+.venv/Scripts/python -m pip install --require-hashes -r requirements.txt
+.venv/Scripts/python -I scripts/db_migrate.py
+
+# answer an email (fake provider: no network)
+.venv/Scripts/python -I scripts/answer_ticket.py --eml <file> --provider fake --questions auto
+# live Gemini
+.venv/Scripts/python -I scripts/answer_ticket.py --eml <file> --provider gemini --profile testing --questions auto
+# replay a recorded run on an existing ticket: no network, no key
+.venv/Scripts/python -I scripts/answer_ticket.py --eml <file> --provider gemini --profile <profile> \
+  --questions auto --reuse --ticket <ticket-id> --replay-only
+
+# dashboard (setup in ui/README.md)
+cd ui && .venv/Scripts/streamlit run app.py
+```
+
+The LLM, embedding and dashboard dependencies are in `requirements-llm.txt`,
+`requirements-embed.txt` and `ui/requirements.txt`. The full setup is in
+`docs/submission/runbook.md`. A replay must use the same profile and options
+as the recorded run, or the prompt differs and the run stops.
+
+### Limits
+
+1. **Charts are not interpreted.** Only their printed text is read by OCR.
+   The optional vision path (`--read-charts`) is off by default.
+2. **PDF attachments only.** Word and Excel attachments are not read.
+3. **Free-tier model quota.** Gemini free-tier calls are capped per day and
+   often fail with HTTP 503; they are retried, then fall back.
+4. **The local fallback model handles small tickets only.**
+   `qwen2.5:7b-instruct-q4_K_M` has a 5,500-token prompt budget.
+5. **Extraction time scales with page count.** Scanned PDFs are OCR'd page
+   by page; the recorded 254-page run took 3.7 h wall clock
+   (`docs/submission/timings.md`). Default budget 3 h
+   (`--extract-budget-seconds`).
+
+## Documentation
+
+| File | What it is |
+|---|---|
+| `docs/STATE.md` | State summary: goal, commits, rules in force. **Stale**: its commit table ends at Task 5e Phase B (with rows marked "uncommitted") and does not list Tasks 7–9. |
+| `docs/5b_progress.md` | Build log, Task 5b: document model, chunking, embeddings, pgvector storage, hybrid retrieval, evaluation. |
+| `docs/5c_progress.md` | Build log, Task 5c: reranker, LLM record/replay, two-call answering, verification, one command from a raw email. |
+| `docs/5d_progress.md` | Build log, Task 5d: status integrity, canonical calculations, chart reading, leak guard. |
+| `docs/5e_progress.md` | Build log, Task 5e: asks, quote-backed claims, cells, conflicts (Phase A); figure text, search text, chunk hygiene (Phase B). |
+| `docs/6_progress.md` | Build log, Task 6: the Streamlit dashboard (`ui/`). |
+| `docs/submission/README.md` | Pack source: entry page of the submission pack (system, pipeline, folder map, final run). |
+| `docs/submission/ai_disclosure.md` | Pack source: every external AI model used, what was sent, how often. |
+| `docs/submission/conservation.md` | Pack source: input and output counts and hashes from the receipts. |
+| `docs/submission/hardware_software.md` | Pack source: machine and software versions. |
+| `docs/submission/limitations.md` | Pack source: what the system does not do, or does only partly (full list). |
+| `docs/submission/review_by_human.md` | Pack source: a person's verdict on each final answer, checked against page images. |
+| `docs/submission/runbook.md` | Pack source: setup, running a new email, replaying the recorded answers, dashboard. |
+| `docs/submission/security_evidence.md` | Pack source: scanner and gate evidence for the real email. |
+| `docs/submission/stage_reports.md` | Pack source: one section per stage of the final run. |
+| `docs/submission/timings.md` | Pack source: how long each stage takes. |
+
+The pack is built from `docs/submission/` by `scripts/make_pack.py` into
+`submission/` (git-ignored).
 
 ## Services
 
@@ -247,6 +366,9 @@ One command runs everything, from the raw email to a submission pack:
 .venv/Scripts/python -I scripts/answer_ticket.py --eml <file> --provider gemini --profile testing --questions auto
 .venv/Scripts/python -I scripts/answer_ticket.py --eml <file> --provider ollama --questions auto
 #   --reuse   use this user's GREEN ticket with a sealed build for the same email bytes
+#   --ticket <id>  with --reuse: reuse this ticket instead of the newest GREEN one
+#   --replay-only  no network and no API key: answers only from recorded calls; a call
+#                  with no record stops the run (needs --reuse, excludes --force)
 #   --force   send even when an identical call (same prompt + config) is recorded
 #   --read-charts  read the chart that is a question's top evidence with a vision model (off by default)
 #   --no-fallback  only the profile's first model; if it fails (e.g. HTTP 503 after the
@@ -269,7 +391,7 @@ point at the newest run. A thread with no question stops with `stopped.json`
 
 LLM settings are in `config/llm.json` (model ids, digest and licence pins, profiles, daily caps,
 retries, token budgets), not in code. Profiles: `testing` = Gemini Flash-Lite
-→ Ollama `qwen2.5:7b-instruct-q4_K_M` (Apache-2.0, pinned by digest and licence hash; llama3.1:8b rejected on licence grounds); `live` = Gemini Flash → Flash-Lite → Ollama; `fake` = deterministic,
+→ Ollama `qwen2.5:7b-instruct-q4_K_M` (Apache-2.0, pinned by digest and licence hash; llama3.1:8b rejected on licence grounds); `live` = Gemini Flash → Flash-Lite → Ollama; `live_alt` = the alternative Flash → Flash-Lite → Ollama; `ollama` = Ollama only; `fake` = deterministic,
 no network. temperature 0, no tools, JSON schema output. Every call (and
 every replay, refusal and failed attempt) is a row in the append-only
 `tg.llm_calls`; an identical request is replayed from it instead of sent.
@@ -353,7 +475,8 @@ integrity, calculation roles and unit conversion, the sign check, masking,
 rounding, chart flags and cap, the leak guard and pack directories
 (`tests/test_answering.py`, `tests/test_charts.py`); `--suite 5e` adds the
 claim, cell, ask, dash, conflict, attribution and per-field leak rules,
-page claims, figure grouping, the search copy and chunk hygiene (51 in all). The working tree is never edited; it uses the
+page claims, figure grouping, the search copy and chunk hygiene (72 in all;
+the suites hold gate 24, 5c 6, 5d 16, 5e 72 mutations). The working tree is never edited; it uses the
 database `tickets_mutation_test`.
 
 ## Tests
