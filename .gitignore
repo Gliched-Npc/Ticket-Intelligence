@@ -25,3 +25,6 @@ test_email/
 
 # Generated test fixtures (re-create with tests/fixtures/make_fixtures.py)
 tests/fixtures/out/
+
+submission/ 
+submission_*.zip
