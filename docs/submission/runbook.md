@@ -46,6 +46,7 @@ or paste it anywhere.
 | `SCAN_DEADLINE_SECONDS` | Deadline for each scan (whole email and each part), at most 1800 | `600` |
 | `PDFID_DEADLINE_SECONDS` | Deadline for the pdfid step of the PDF screen; a timeout gives RED (never read) | `300` |
 | `PDF_PARSE_DEADLINE_SECONDS` | Deadline for the structure-parse step; a timeout gives RED (never read) | `120` |
+| `PDF_EXTRACT_DEADLINE_SECONDS` | Deadline for each isolated parse after release (text layer, scanned-page check, page images); a timeout means that PDF is recorded as not read | `600` |
 | `CLAMD_HOST` | clamd address: loopback, the compose service `clamav`, or listed in `CLAMD_ALLOWED_HOSTS` | `127.0.0.1` |
 | `CLAMD_ALLOWED_HOSTS` | Extra allowed clamd hosts, comma separated | empty |
 | `TG_APP_PASSWORD` | Password of the limited application role created by `scripts/db_migrate.py` | empty: generate one |

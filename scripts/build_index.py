@@ -40,6 +40,7 @@ from ticketgate import conservation as K  # noqa: E402
 from ticketgate import db  # noqa: E402
 from ticketgate import docmodel as D  # noqa: E402
 from ticketgate import embedding as E  # noqa: E402
+from ticketgate import isolated as Iso  # noqa: E402
 from ticketgate import lanes as Lanes  # noqa: E402
 from ticketgate import quoted as Q  # noqa: E402
 from ticketgate import ragstore as R  # noqa: E402
@@ -124,6 +125,7 @@ def main() -> int:
         bound_runs: set[str] = set()
         released_sha: dict[str, str] = {}
         reasons: dict[str, str] = {}
+        unread: dict[str, str] = {}             # released, but extraction failed (isolated worker)
         documents: list[tuple[str, str, D.Document]] = []
         body_texts: dict[str, str] = {}
         read_parts = {p.part_id for p in text_parts_to_read(parts)}
@@ -147,7 +149,12 @@ def main() -> int:
                     doc = match[0][0].build(data)
                     bound_runs.add(match[0][1])
                 else:
-                    doc = A.NativeTextAdapter().build(data)
+                    try:
+                        doc = Iso.native_document(data)      # isolated worker with a deadline
+                    except Iso.IsolatedFailure as e:
+                        unread[p.part_id] = f"not read: {e}"
+                        del data
+                        continue
                 del data
                 documents.append((p.part_id, R.document_id(args.ticket, p.part_id, doc.model_sha256()), doc))
             elif p.part_id in read_parts:
@@ -218,6 +225,7 @@ def main() -> int:
         for p in parts:
             if p.kind == "leaf" and p.part_id not in chunked and p.part_id not in reasons:
                 why = ("not released" if tk["part_release"][p.part_id] is None
+                       else unread[p.part_id] if p.part_id in unread
                        else f"no extractor for {p.detected_family or p.declared_type}")
                 extra.append(C.attachment_record_chunk(args.ticket, p, why))
         for c, n in zip(extra, embedder.count_tokens([c.text_norm for c in extra])):

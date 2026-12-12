@@ -50,8 +50,16 @@ def _png(path: str, width: int, height: int, rgb: bytes) -> None:
 
 def render_pages(conn, user_id: str, ticket_id: str, part_id: str, pages: list[int], out_dir: str,
                  dpi: int = 110) -> dict[int, str]:
-    import pypdfium2 as pdfium
+    """Page images of a released PDF, rendered in an isolated worker with a
+    deadline (`ticketgate.isolated`). Raises isolated.IsolatedFailure."""
+    from ticketgate import isolated
     data = store.fetch_released_part(conn, user_id, ticket_id, part_id)
+    return isolated.render_pages(data, pages, out_dir, part_id[:8], dpi)
+
+
+def render_pdf_pages(data: bytes, pages: list[int], out_dir: str, prefix: str, dpi: int) -> dict[int, str]:
+    """Runs inside the isolated worker."""
+    import pypdfium2 as pdfium
     doc = pdfium.PdfDocument(data)
     out = {}
     try:
@@ -67,7 +75,7 @@ def render_pages(conn, user_id: str, ticket_id: str, part_id: str, pages: list[i
             for y in range(h):
                 row = buf[y * stride:y * stride + w * n]
                 rows.append(row if n == 3 else bytes(b for i in range(0, len(row), n) for b in row[i:i + 3]))
-            name = os.path.join(out_dir, f"{part_id[:8]}_p{p:03d}.png")
+            name = os.path.join(out_dir, f"{prefix}_p{p:03d}.png")
             _png(name, w, h, b"".join(rows))
             out[p] = name
     finally:
@@ -143,9 +151,16 @@ def write(out_dir: str, result: dict, meta: dict, *, conn, user_id: str, ticket_
         for c in a["citation_details"]:
             if c["page_physical"] is not None and c["part_id"] in parts:
                 want.setdefault(c["part_id"], []).append(c["page_physical"])
+    from ticketgate import isolated
     images: dict[tuple[str, int], str] = {}
+    image_failures: dict[str, str] = {}
     for pid, pages in want.items():
-        for p, path in render_pages(conn, user_id, ticket_id, pid, pages, img_dir).items():
+        try:
+            rendered = render_pages(conn, user_id, ticket_id, pid, pages, img_dir)
+        except isolated.IsolatedFailure as e:
+            image_failures[pid] = str(e)        # citations keep their page numbers, without an image
+            continue
+        for p, path in rendered.items():
             images[(pid, p)] = os.path.relpath(path, out_dir).replace(os.sep, "/")
     frozen_pages = meta["frozen_page_images"] if "frozen_page_images" in meta else {}
     answers_out = []
@@ -199,6 +214,9 @@ def write(out_dir: str, result: dict, meta: dict, *, conn, user_id: str, ticket_
     limitations = list(STATIC_LIMITATIONS)
     if pack.reduced:
         limitations.append(f"Evidence was reduced to fit the model's token budget for: {sorted(pack.reduced)}.")
+    for pid, why in sorted(image_failures.items()):
+        limitations.append(f"Page images for part {pid} were not rendered ({why}); its citations keep "
+                           "their page numbers.")
     if result["answer_model"]["fallback"]:
         limitations.append(f"The answer came from a fallback model ({result['answer_model']['model']}): "
                            + "; ".join(result["answer_model"]["fallback_reasons"]))

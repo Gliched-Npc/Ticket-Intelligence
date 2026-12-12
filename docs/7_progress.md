@@ -339,3 +339,47 @@ and the means and maxima were computed from the per-page records. It
 includes what was not measured. Which model each stage uses was checked
 in `extraction/stage1_worker.py` and `stage2_worker.py`. It is linked
 from `docs/submission/README.md`, and `make_pack` copies every `.md` there.
+
+### Fix E: PDF parsing after release runs in an isolated worker
+
+Since AMBER PDFs are now read, a malformed file could target the parser.
+Before this fix, three steps parsed released PDFs inside the main process:
+- `build_index`, the text-layer document model;
+- `answer_ticket.needs_ocr`;
+- `pack.render_pages`.
+
+New `ticketgate/isolated.py` runs each of them in a fresh process with a
+deadline (`PDF_EXTRACT_DEADLINE_SECONDS`, default 600). It reuses
+`pdf_screen.run_isolated`. This applies to every PDF, not only AMBER ones,
+which is simpler and costs about a second per PDF.
+
+On a timeout, crash or error:
+- build_index records the part as "not read: <what>: <status>: <detail>";
+- answer_ticket sets the route to "not read" and does not start OCR;
+- the pack lists the missing page images under limitations.
+
+None of these crash or skip silently. The scanned-PDF OCR controller was
+already a separate process.
+
+Tests: `tests/test_isolated.py` (12), covering:
+- the same document model as an in-process build;
+- the scanned-page check;
+- rendering;
+- timeout, crash and unreadable PDF each give `IsolatedFailure`;
+- deadline parsing.
+
+Also in `tests/test_amber_index.py`, a deadline it cannot meet: both PDFs
+are recorded as not read, their text never stored, and the build still
+succeeds.
+
+Full suite 663 passed, 4 skipped. UI 63 passed, 1 skipped.
+
+End-to-end debug run: the user's `Synthetic_Route_Review_PDF.eml` through
+`answer_ticket.py`, with real clamd, the test database, the fake model and
+the hash embedder:
+- the PDF is GREEN with no codes, and `part_release` is full;
+- route: native text layer, 1 page;
+- 11 chunks from the PDF (5 paragraphs, 1 table, 5 table rows), sealed;
+- page images rendered for all 4 cited pages; readback ok.
+
+Answer quality is not tested by this run, because the model was fake.

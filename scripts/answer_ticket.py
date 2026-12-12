@@ -48,6 +48,7 @@ if PROJECT_ROOT not in sys.path:
 
 from ticketgate import answering  # noqa: E402
 from ticketgate import db  # noqa: E402
+from ticketgate.isolated import IsolatedFailure  # noqa: E402
 from ticketgate import llm as L  # noqa: E402
 from ticketgate import pack as P  # noqa: E402
 from ticketgate import ragstore as R  # noqa: E402
@@ -183,19 +184,10 @@ def frozen_runs() -> dict[str, str]:
 
 
 def needs_ocr(data: bytes) -> dict:
-    import pypdfium2 as pdfium
-    doc = pdfium.PdfDocument(data)
-    pages = []
-    try:
-        for i in range(len(doc)):
-            pg = doc[i]
-            chars = sum(1 for ch in pg.get_textpage().get_text_range() if not ch.isspace())
-            imgs = len(list(pg.get_objects(filter=[pdfium.raw.FPDF_PAGEOBJ_IMAGE], max_depth=4)))
-            if chars < TEXT_LAYER_MIN_CHARS and imgs > 0:
-                pages.append(i + 1)
-        return {"n_pages": len(doc), "pages_needing_ocr": pages}
-    finally:
-        doc.close()
+    """Pages with too little text and an image. Parsed in an isolated worker
+    with a deadline (ticketgate.isolated); raises isolated.IsolatedFailure."""
+    from ticketgate import isolated
+    return isolated.pages_needing_ocr(data, TEXT_LAYER_MIN_CHARS)
 
 
 def run_controller(data: bytes, sha: str, budget_s: float, poll_s: float = 10.0) -> str:
@@ -414,7 +406,12 @@ def main() -> int:
                                      "run": os.path.relpath(known[sha], PROJECT_ROOT)}
                 frozen_bound.append(known[sha])
                 continue
-            info = needs_ocr(data)
+            try:
+                info = needs_ocr(data)
+            except IsolatedFailure as e:
+                # not read here; build_index records the part as not read with its own reason
+                routes[p.part_id] = {"filename": p.filename, "sha256": sha, "route": f"not read: {e}"}
+                continue
             if not info["pages_needing_ocr"]:
                 routes[p.part_id] = {"filename": p.filename, "sha256": sha, "route": "native text layer", **info}
                 continue

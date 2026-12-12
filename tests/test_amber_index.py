@@ -143,3 +143,29 @@ def test_readback_reports_amber_citations(amber, worker_conn):
     assert d["E2"]["amber"] == []
     assert answers[0]["flags"] == ["E1 is from an AMBER attachment (not sure, check it): "
                                    "PDF_ACTIVE_CONTENT, PDF_TOKENS_OUTSIDE_STREAMS"]
+
+
+def test_a_pdf_whose_isolated_extraction_fails_is_recorded_not_read(pg, tmp_path, monkeypatch, worker_conn):
+    """The extraction worker gets a deadline it cannot meet: the PDF parts are
+    recorded as not read, with the reason; the build itself still succeeds."""
+    app = db.connect(pg, database=TEST_DATABASE, role="app")
+    srv = FakeClamd("detect")
+    try:
+        sess = S.ScannerSession(host="127.0.0.1", port=srv.port, deadline_s=10,
+                                settings_provider=lambda: FAKE_SETTINGS,
+                                image_provider=lambda: FAKE_IMAGE, git_commit="test").start()
+        raw = F.amber_lanes_eml()
+        res = P.process_email(raw, session=sess, submitted_by="alice", pdfid_deadline_s=60, parse_deadline_s=60)
+        store.persist(app, raw, res, run_record={"test": True})
+    finally:
+        srv.close()
+        app.close()
+    monkeypatch.setenv("PDF_EXTRACT_DEADLINE_SECONDS", "0.001")
+    _build(res.ticket_id, "alice", tmp_path / "runs")
+    files = {p.filename: p.part_id for p in res.intake.leaves()}
+    rows = _chunks(worker_conn, res.ticket_id)
+    for name in ("risk_note.pdf", "statement.png"):            # both are PDFs by their bytes
+        mine = [r for r in rows if str(r["part_id"]) == files[name]]
+        assert len(mine) == 1 and mine[0]["kind"] == C.K_ATTACHMENT, name
+        assert "not read: text-layer extraction: timeout" in mine[0]["text"], mine[0]["text"]
+        assert F.AMBER_PDF_TEXT not in mine[0]["text"]
