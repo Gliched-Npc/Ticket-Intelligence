@@ -9,6 +9,7 @@ ticketgate.llm); the submission pack is written by ticketgate.pack.
 from __future__ import annotations
 
 import json
+import re
 import time
 
 from ticketgate import answer as A
@@ -58,17 +59,79 @@ def _restore(pack: A.Pack, meta: dict) -> str:
     return meta["prompt"]
 
 
+ASK_EXTRA = 3        # best hits of each ask added after the whole question's evidence
+
+
+def merge_ranked(lists: list[list[str]], k: int, per_ask: int = ASK_EXTRA) -> list[str]:
+    """The whole question's top k (lists[0]) unchanged, then the top per_ask
+    of each ask's list (lists[1:]) that are not in yet. Never drops evidence
+    the whole-question search found: on the real ticket, sharing k slots
+    in turn pushed a question's rank-6 evidence out."""
+    out = list(lists[0][:k]) if lists else []
+    for lst in lists[1:]:
+        for c in lst[:per_ask]:
+            if c not in out:
+                out.append(c)
+    return out
+
+
+_SUPERSCRIPT = {"¹": "1", "²": "2", "³": "3", "⁴": "4", "⁵": "5", "⁶": "6", "⁷": "7", "⁸": "8", "⁹": "9", "⁰": "0"}
+_FOOTNOTE_START = re.compile(r"^\s*(\d{1,3})\s+[A-Z]")
+
+
+def _own_text(c: dict) -> str:
+    lines = c["text"].splitlines()
+    return "\n".join(lines[1:]) if lines and lines[0].startswith("Section:") else c["text"]
+
+
+def footnotes_for(ids: list[str], chunks: dict, limit: int = 3) -> list[str]:
+    """Footnotes of the tables in ids: a paragraph on the same page of the same
+    part that starts with a number ("72 Prior periods have been restated...")
+    which the table text carries as a marker (a number glued to a word or a
+    bracket, "(Restated)72", or a superscript, "Total³"). The plan's "footnote
+    linked to its parent"; found on the real ticket, where footnote 72 ranked
+    1,099th for the question that asked about it."""
+    out: list[str] = []
+    for cid in ids:
+        t = chunks[cid] if cid in chunks else None
+        if t is None or t["kind"] not in ("table", "table_row"):
+            continue
+        text = t["text"]
+        for sup, d in _SUPERSCRIPT.items():
+            text = text.replace(sup, "\u0001" + d)        # a superscript digit is always a marker
+        for cand_id, c in chunks.items():
+            if len(out) >= limit:
+                return out
+            if cand_id in ids or cand_id in out or c["kind"] != "paragraph" \
+                    or c["page_physical"] != t["page_physical"] or c["part_id"] != t["part_id"]:
+                continue
+            m = _FOOTNOTE_START.match(_own_text(c))
+            if not m:
+                continue
+            n = m.group(1)
+            if re.search(rf"(?:(?<=[A-Za-z)\]])|\u0001){n}(?!\d)", text):
+                out.append(cand_id)
+    return out
+
+
 def run(*, conn, user_id: str, ticket_id: str, retriever, client: L.LLMClient,
         evidence_k: int = 8, log=print, after_retrieval=None, chart_reader=None,
-        earlier_questions: str = "skip") -> dict:
+        earlier_questions: str = "skip", retrieval_mode: str = "question+asks") -> dict:
     """after_retrieval(): called once retrieval is done and before call 2,
     e.g. to release GPU workers so a local model has the memory.
     chart_reader: a ticketgate.charts.ChartReader to read the chart that is a
     question's top evidence (off when None).
     earlier_questions: "skip" (answer.select_questions) or "answer" (every
-    question of the thread, as before task 7; for replaying older runs)."""
+    question of the thread, as before task 7; for replaying older runs).
+    retrieval_mode: "question+asks" (default) also searches with each
+    deliverable ask of a question that has two or more, adds each ask's best
+    hits (merge_ranked) and the footnotes of retrieved tables
+    (footnotes_for); "question" searches with the whole question only
+    (as before task 7, for replaying older runs)."""
     if earlier_questions not in ("skip", "answer"):
         raise ValueError("earlier_questions must be 'skip' or 'answer'")
+    if retrieval_mode not in ("question", "question+asks"):
+        raise ValueError("retrieval_mode must be 'question' or 'question+asks'")
     t_all = time.perf_counter()
     times: dict[str, float] = {}
     calls: list[dict] = []
@@ -117,8 +180,22 @@ def run(*, conn, user_id: str, ticket_id: str, retriever, client: L.LLMClient,
     for q in ext.questions:
         r = retriever.retrieve(q["quote"])
         ids = [h["chunk_id"] for h in r["hits"] if h["kind"] != "email_message"][:evidence_k]
+        ask_recs = {}
+        asks = [k for k in q["asks"] if k["kind"] == "deliverable" and k["quote"].strip()
+                and k["quote"].strip() != q["quote"].strip()] if "asks" in q else []
+        if retrieval_mode == "question+asks" and len(asks) >= 2:
+            lists = [ids]
+            for k in asks:
+                rk = retriever.retrieve(k["quote"])
+                lk = [h["chunk_id"] for h in rk["hits"] if h["kind"] != "email_message"][:evidence_k]
+                lists.append(lk)
+                ask_recs[k["ask_id"]] = {"query": k["quote"], "top_weak": rk["top_weak"], "hits": lk}
+            ids = merge_ranked(lists, evidence_k)
+        notes = footnotes_for(ids, chunks) if retrieval_mode == "question+asks" else []
+        ids = ids + notes
         ranked[q["qid"]] = ids
-        retrieval[q["qid"]] = {"top_weak": r["top_weak"], "rounds": len(r["rounds"]),
+        retrieval[q["qid"]] = {"mode": retrieval_mode, "evidence": ids, "asks": ask_recs, "footnotes_added": notes,
+                               "top_weak": r["top_weak"], "rounds": len(r["rounds"]),
                                "rerank": r["rerank"], "timings_ms": r["timings_ms"],
                                "round_log": [{k: v for k, v in rd.items() if k != "query"} for rd in r["rounds"]],
                                "hits": [{"rank": h["rank"], "chunk_id": h["chunk_id"], "kind": h["kind"],

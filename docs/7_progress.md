@@ -704,3 +704,66 @@ verified by mistake.
 Tests in `tests/test_table_arithmetic.py`: a flat header stays with stage
 1; repeated leaves, the same label (case and spacing aside), and a spanning
 header each go to stage 2. Full suite: 706 passed, 4 skipped.
+
+### Fix L: retrieval searches each ask too, and brings a table's footnotes
+
+Debugged with `scripts/diagnose_retrieval.py` on the real ticket (whole
+question as the query):
+- Q3: footnote 72 ("Prior periods have been restated due to…", page 143)
+  ranked 1,099th by meaning and 876th by words.
+- Q7: the audit opinion ("give a true and fair view", page 126) ranked
+  461st and 298th.
+
+Searched with **the ask alone**, by meaning: footnote #4, opinion #5, key
+audit matters #1. Long multi-part questions blur the query. Separately,
+the table on page 143 marks the footnote in its header, "(Restated)72",
+but nothing linked the two; the plan promised "footnote linked to its
+parent".
+
+Fix (`ticketgate/answering.py`, mode `question+asks`, the default):
+- For a question with two or more deliverable asks, each ask is searched
+  too. The evidence is the whole question's top 8, unchanged, plus each
+  ask's top 3 that are not in yet (`merge_ranked`). A first version took
+  turns between the lists inside 8 slots, and it pushed Q5's rank-6
+  evidence (page 49) out, so it was replaced by this superset.
+- `footnotes_for`: for a table or table row in the evidence, it adds up to
+  3 paragraphs on the same page of the same part that start with a number
+  the table carries as a marker (glued, "(Restated)72", or superscript,
+  "Total³").
+- The retrieval receipt records the mode, each ask's hits, and the
+  footnotes added.
+- `--retrieval question` restores the old evidence, so packs made before
+  this replay. The runbook line for the submitted pack now has
+  `--earlier-questions answer --retrieval question`: checked, 0 calls
+  sent, 5/5 as submitted. New packs write the option into their reproduce
+  line.
+
+Measured on the real ticket with no model calls: each question's evidence
+was rebuilt both ways with the real retriever (bge-m3 + reranker), using
+the questions and asks of the submitted extraction, and scored against
+`tests/retrieval_gold.json`. Expected PDF items that reach the model:
+**8/14 before, 10/14 after, none lost**.
+- Gained: Q3's footnote 72 (by the footnote link) and Q5's page-144
+  table (by ask A1).
+- Still missing:
+  - Q7's audit opinion. It is not in the retriever's final top 10 for any
+    query. The chunk is a fragment ("give a true and fair view…") whose
+    lead-in "In my opinion, the financial statements:" landed in another
+    chunk, so after fusion and reranking it drops out. This is a chunking
+    problem, not fixed here.
+  - Q3's "after tax" row and two Q4 page-144 items: neither the question
+    nor its asks rank them in the top 8.
+- Cost: up to 3 more evidence items per extra deliverable ask, inside the
+  existing token budget (evidence is trimmed by rank if needed), and one
+  more search per ask.
+- Also seen, not changed: footnote 72's chunk carries the wrong section
+  heading ("… > Gareth Davies"), held over from the section before.
+
+Tests:
+- the merge keeps the old evidence;
+- footnote linking (glued and superscript markers, another page, another
+  attachment, a year, non-table evidence, already present);
+- the mode value is checked.
+
+Mutations V15 and V16: 2/2 killed. Full suite 709 passed, 4 skipped. UI
+68 passed, 1 skipped.

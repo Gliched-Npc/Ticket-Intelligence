@@ -1726,3 +1726,40 @@ def test_table_text_is_not_compared_for_unreported_conflicts():
 def test_earlier_questions_option_is_checked():
     with pytest.raises(ValueError, match="earlier_questions"):
         answering.run(conn=None, user_id="u", ticket_id="t", retriever=None, client=None, earlier_questions="all")
+
+
+# --- retrieval per ask and footnote linking (task 7 review fixes) --------------------
+
+def test_merge_keeps_the_whole_question_evidence_and_adds_each_asks_best():
+    q = ["a", "b", "c", "d", "e", "f", "g", "h", "i"]
+    merged = answering.merge_ranked([q, ["x", "a", "y", "z"], ["b", "w"]], 8)
+    assert merged[:8] == q[:8]                                   # nothing the old search found is lost
+    assert merged[8:] == ["x", "y", "w"]                         # top 3 of each ask, new ones only
+    assert answering.merge_ranked([q], 8) == q[:8]
+
+
+def _c(cid, kind, text, page=143, part="p"):
+    return {"chunk_id": cid, "kind": kind, "text": text, "page_physical": page, "part_id": part}
+
+
+def test_footnotes_of_a_retrieved_table_are_added():
+    """Real ticket: column '(Restated)72' and footnote '72 Prior periods have
+    been restated...' on the same page; the footnote ranked 1,099th."""
+    ch = {c["chunk_id"]: c for c in [
+        _c("t", "table", "Table: X\nColumns: In £m | 2023-24 Departmental Group (Restated)72"),
+        _c("f72", "paragraph", "Section: Gareth Davies\n72 Prior periods have been restated due to a change."),
+        _c("f73", "paragraph", "Section: x\n73 A note the table does not mark."),
+        _c("p144", "paragraph", "Section: x\n72 Same number on another page.", page=144),
+        _c("other_part", "paragraph", "72 Same number in another attachment.", part="q"),
+        _c("year", "paragraph", "Section: x\n2024 Annual review started."),
+        _c("r", "table_row", "Table row: Total³\n2031-32: 5", page=9),
+        _c("f3", "paragraph", "3 Includes VAT.", page=9)]}
+    assert answering.footnotes_for(["t"], ch) == ["f72"]
+    assert answering.footnotes_for(["r"], ch) == ["f3"]                # a superscript marker
+    assert answering.footnotes_for(["f73"], ch) == []                 # only tables bring footnotes
+    assert answering.footnotes_for(["t", "f72"], ch) == []            # already in the evidence
+
+
+def test_retrieval_mode_is_checked():
+    with pytest.raises(ValueError, match="retrieval_mode"):
+        answering.run(conn=None, user_id="u", ticket_id="t", retriever=None, client=None, retrieval_mode="asks")

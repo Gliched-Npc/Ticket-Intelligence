@@ -342,6 +342,10 @@ MUTATIONS_5E += [
      "        return ch is None or ch[\"kind\"] not in (\"table\", \"table_row\")", "        return True"),
     ("V14", "an unreported conflict in the evidence is not flagged", VERIFY,
      "        flags += unreported_conflicts(a, ctx)\n", ""),
+    ("V15", "per-ask search replaces the whole question's evidence", "ticketgate/answering.py",
+     "    out = list(lists[0][:k]) if lists else []", "    out = []"),
+    ("V16", "footnotes marked in a retrieved table are not added", "ticketgate/answering.py",
+     "            if re.search(rf\"(?:(?<=[A-Za-z)\\]])|\\u0001){n}(?!\\d)\", text):", "            if False:"),
 ]
 TESTS_5E = TESTS_5D + ["tests/test_figure_geometry.py", "tests/test_chunk_hygiene.py", "tests/test_rag_db.py",
                          "tests/test_reread.py"]
