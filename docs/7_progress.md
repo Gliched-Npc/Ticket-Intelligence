@@ -530,3 +530,51 @@ Re-check without new model calls: the same recorded answers were replayed
 (`--replay-only`, run `20261213T043415Z-2975b9`, 0 calls sent). The result
 is **8 answered / 0 partly / 0 abstain**. Q2 and Q3 were re-checked by hand
 and are correct, as above.
+
+### Fix H: questions from earlier messages, and periods spelled out
+
+Both were found on the Route Review email. They are committed together
+because they share the test file and the live check.
+
+1. **Extra questions picked up from quoted messages.** The Route email got
+   a Q8 (the analyst's quoted "Could you confirm which routes…"), and the
+   real Financial email got a Q10 the same way (`out/592db799…`, M2).
+   `answer.select_questions`: the questions of the latest message (M1)
+   are the ticket's questions. A question from an earlier message is
+   answered only if:
+   - M1 asks no question (the synthetic ticket, whose only question is
+     quoted and answered by M1); or
+   - M1 points to earlier questions ("answer the questions below", "the
+     points in the forwarded email", "queries raised earlier").
+
+   The others are kept as `extraction.earlier_questions`, with the reason,
+   and listed in the pack's limitations. None is dropped silently. It runs
+   after validation, so it never triggers a repair call. Checked against
+   the three real M1 texts (Financial, Route, synthetic): none points to
+   earlier questions.
+2. **Period spelled out.** Flash-Lite gave the period as "Quarter 3"; the
+   column says "Q3 current" and the section heading "…, Quarter 3".
+   `norm_period` makes "Quarter 3", "third quarter", "3rd quarter" and
+   "Q3" equal, and the same for halves. The section headings
+   (`heading_chain`) now count as a place where the period may be stated.
+   A wrong period (Quarter 4, 2031) is still caught.
+
+Tests: 3 for question selection, 5 for period spelling. Mutations V11 and
+V12: 2/2 killed. Full suite 685 passed, 4 skipped. UI 68 passed,
+1 skipped.
+
+Live checks (Route ticket b9cb5a15…, reused build):
+- gemini-3.6-flash: its replayed extraction now gives 7 questions and
+  sets Q8 aside. Answering it live failed: **HTTP 503 from Google (high
+  demand), 4 attempts**. No answers from that run.
+- gemini-3.5-flash-lite (run `20261213T045346Z-22dd1e`, 2 calls):
+  extracted the 7 questions itself (no Q8). Result 5 answered / 1 partly /
+  1 abstain.
+  - Q2 abstained only for "period 'Quarter 3'" (fixed above). One claim
+    really cited the wrong chunk; the stored-cell check then verifies the
+    value, as designed.
+  - Q3 partly is right: the model made up a column name ("Q3 current and
+    Q3 prior (restated)") and read the dash as "no change".
+- Replayed with the fix (`20261213T045550Z-22628b`, 0 calls sent): 6
+  answered / 1 partly (Q3) / 0 abstain. Q2's values checked by hand:
+  correct.

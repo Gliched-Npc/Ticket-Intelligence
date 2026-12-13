@@ -454,6 +454,21 @@ def norm_label(s: str) -> str:
     return " ".join(re.sub(r"[^\w%£$€]+", " ", norm_quote(s).casefold()).split())
 
 
+_ORDINAL = {"first": "1", "second": "2", "third": "3", "fourth": "4", "1st": "1", "2nd": "2", "3rd": "3", "4th": "4"}
+
+
+def norm_period(s: str) -> str:
+    """norm_label, with quarter and half-year spellings made equal:
+    "Quarter 3", "third quarter", "3rd quarter" and "Q3" all give "q3";
+    "Half 1", "first half" and "H1" give "h1"."""
+    t = norm_label(s)
+    t = re.sub(r"\bquarter (\d)\b", r"q\1", t)
+    t = re.sub(r"\b(first|second|third|fourth|1st|2nd|3rd|4th) quarter\b", lambda m: "q" + _ORDINAL[m.group(1)], t)
+    t = re.sub(r"\bhalf (\d)\b", r"h\1", t)
+    t = re.sub(r"\b(first|second|1st|2nd) half\b", lambda m: "h" + _ORDINAL[m.group(1)], t)
+    return t
+
+
 def quote_in(quote: str, text: str) -> bool:
     """quote in text after norm_quote. An ellipsis ("…" or "...") joins
     fragments: each fragment must be in the text, in order. A literal
@@ -612,10 +627,13 @@ def _check_cell(cl: dict, ch: dict, ctx: _Ctx, value_raw: str, rec: dict) -> Non
             "which occurs once in the row"]
     cell = cells[0]
     rec["cell"].update(column=cell["column"], stored=cell["raw"])
-    where = " ".join(norm_label(x) for x in (cell["column"], m["title"] if "title" in m and m["title"] else "",
-                                              m["unit_raw"] if "unit_raw" in m and m["unit_raw"] else ""))
-    if cl["period"].strip() and f" {norm_label(cl['period'])} " not in f" {where} ":
-        p.append(f"period {cl['period']!r} is not in the column header {cell['column']!r} or the table title")
+    heads = m["heading_chain"] if "heading_chain" in m and isinstance(m["heading_chain"], list) else []
+    where = " ".join(norm_period(str(x)) for x in [cell["column"], m["title"] if "title" in m and m["title"] else "",
+                                                   m["unit_raw"] if "unit_raw" in m and m["unit_raw"] else ""]
+                     + heads)
+    if cl["period"].strip() and f" {norm_period(cl['period'])} " not in f" {where} ":
+        p.append(f"period {cl['period']!r} is not in the column header {cell['column']!r}, the table title "
+                 "or its section headings")
     if is_dash(cell["raw"]):
         rec["dash_cell"] = True
         if not is_dash(value_raw) and value_raw.strip():

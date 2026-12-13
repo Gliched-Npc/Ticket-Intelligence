@@ -254,6 +254,34 @@ class Extraction:
     instructions: list[dict]
     problems: list[str] = field(default_factory=list)
     dropped: list[dict] = field(default_factory=list)
+    earlier: list[dict] = field(default_factory=list)   # not answered: see select_questions
+
+
+# The latest message points the reader at questions in earlier messages.
+_POINTS_TO_EARLIER = re.compile(
+    r"\b(?:questions?|queries|query|points?|requests?|items?)\b[^.\n]{0,60}?"
+    r"(?:\b(?:below|beneath|underneath|earlier|previous(?:ly)?)\b"
+    r"|\b(?:forwarded|original|trailing|attached)\s+(?:e-?mail|message|note)s?\b)", re.I)
+EARLIER_REASON = ("asked in an earlier message of the thread; the latest message asks its own questions and "
+                  "does not point to earlier ones, so it is not answered as a separate question")
+
+
+def select_questions(questions: list[dict], thread: list[dict]) -> tuple[list[dict], list[dict]]:
+    """Which extracted questions the ticket answers (Task 7 review fixes).
+
+    The questions of the latest message (M1, the email itself) are the ticket's
+    questions. A question in an earlier (quoted or forwarded) message is
+    answered only if the latest message asks none, or points to earlier ones
+    ("please answer the questions below"). Otherwise it was usually asked of
+    someone else and is often already answered in the thread. It is returned
+    as `earlier`, with the reason, and is never silently dropped."""
+    if not thread:
+        return questions, []
+    latest = thread[0]
+    own = [q for q in questions if q["message"] == latest["id"]]
+    if not own or _POINTS_TO_EARLIER.search(latest["text"] or ""):
+        return questions, []
+    return own, [dict(q, not_answered_because=EARLIER_REASON) for q in questions if q["message"] != latest["id"]]
 
 
 def validate_extraction(obj, thread: list[dict]) -> Extraction:

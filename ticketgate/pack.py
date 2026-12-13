@@ -223,6 +223,10 @@ def write(out_dir: str, result: dict, meta: dict, *, conn, user_id: str, ticket_
     weak = [q for q, r in result["retrieval"].items() if r["top_weak"]]
     if weak:
         limitations.append(f"Retrieval's top hit was weak for {weak} (low similarity, no exact match).")
+    earlier = result["extraction"]["earlier_questions"] if "earlier_questions" in result["extraction"] else []
+    for q in earlier:
+        limitations.append(f"Not answered separately: {q['qid']} from {q['message']} (\"{q['quote'][:160]}\"), "
+                           f"{q['not_answered_because']}.")
     if result["extraction"]["dropped"]:
         limitations.append(f"{len(result['extraction']['dropped'])} extracted items failed validation and were "
                            "dropped (see extraction.dropped).")

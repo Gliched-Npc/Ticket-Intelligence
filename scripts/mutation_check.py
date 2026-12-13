@@ -333,6 +333,11 @@ MUTATIONS_5E += [
     ("V10", "any positive amount is taken to agree with a negative result", VERIFY,
      "                    if r < 0 and not n[\"neg\"] and states_decrease_before(masked, n[\"start\"]):",
      "                    if r < 0 and not n[\"neg\"]:"),
+    ("V11", "questions of earlier messages are answered even when the latest asks its own", "ticketgate/answer.py",
+     "    if not own or _POINTS_TO_EARLIER.search(latest[\"text\"] or \"\"):", "    if True:"),
+    ("V12", "a period spelled out (Quarter 3) is not matched to Q3", VERIFY,
+     "    if cl[\"period\"].strip() and f\" {norm_period(cl['period'])} \" not in f\" {where} \":",
+     "    if cl[\"period\"].strip() and f\" {norm_label(cl['period'])} \" not in f\" {where} \":"),
 ]
 TESTS_5E = TESTS_5D + ["tests/test_figure_geometry.py", "tests/test_chunk_hygiene.py", "tests/test_rag_db.py",
                          "tests/test_reread.py"]

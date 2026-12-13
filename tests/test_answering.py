@@ -918,6 +918,26 @@ def test_period_may_be_left_out_when_the_column_names_one_cell():
     assert any("period 'Q4' is not in the column header" in f for f in a["flags"]), a["flags"]
 
 
+@pytest.mark.parametrize("period,ok", [("Quarter 3", True), ("third quarter", True), ("Q3", True),
+                                        ("Quarter 4", False), ("2031", False)])
+def test_period_may_be_spelled_out_or_sit_in_the_section_heading(period, ok):
+    """Flash-Lite on the Route Review email (13 Dec) gave the period as
+    "Quarter 3"; the column says "Q3 current" and the section heading
+    "..., Quarter 3". Both are the same period."""
+    chunks = _table([("Total", ("10,390", "10,482"))], title="1. Cost by route", unit="",
+                    cols=("Q3 current", "Q3 prior (restated)"))
+    for ch in chunks:
+        ch["meta"]["heading_chain"] = ["Harbourline Freight - Route Cost Review, Quarter 3"]
+    pack, prompt = _pack(chunks)
+    R0 = {cid: k for k, cid in pack.labels.items()}["r0"]
+    cl = _claim(R0, "Q3 current: 10,390", text="The total Q3 current cost is 10,390.", value="10,390",
+                row_label="Total", column_header="Q3 current", period=period)
+    (a,) = _verify(pack, prompt, _ans(answer="The total Q3 current cost is 10,390.", citations=[R0], asks=_asks(cl)))
+    assert (a["status"] == "answered") == ok, a["flags"]
+    if not ok:
+        assert any(f"period {period!r} is not in the column header" in f for f in a["flags"]), a["flags"]
+
+
 def test_period_is_still_needed_when_the_column_header_repeats():
     chunks = _table([("Spend", ("40", "55"))], cols=("Voted", "Voted"))     # e.g. 2024-25 Voted, 2023-24 Voted
     pack, prompt = _pack(chunks)
@@ -1605,3 +1625,38 @@ def test_ticket_flag_selects_explicitly_and_refuses_bad_ids(pg, app_conn, worker
     with pytest.raises(AT.TicketRefused) as e:
         AT.select_ticket(app_conn, worker_conn, "carol", sha2, res.ticket_id)
     assert "sealed build" in str(e.value)
+
+
+# --- which questions the ticket answers (task 7 review fixes) ------------------------
+
+def _thread3(m1_text):
+    return [{"id": "M1", "text": m1_text}, {"id": "M2", "text": "Could you confirm which routes we should use?"},
+            {"id": "M3", "text": "Please prepare an initial review."}]
+
+
+def _q(qid, msg, quote):
+    return {"qid": qid, "message": msg, "quote": quote, "position": 1, "asks": []}
+
+
+def test_questions_of_earlier_messages_are_not_answered_when_the_latest_asks_its_own():
+    """Route Review email (13 Dec): the analyst's quoted question became an extra
+    Q8; the real Financial email got a Q10 the same way."""
+    qs = [_q("Q1", "M1", "Q1. What is the total?"), _q("Q8", "M2", "Could you confirm which routes we should use?")]
+    kept, earlier = A.select_questions(qs, _thread3("Please answer these questions from the conversation:\nQ1. What is the total?"))
+    assert [q["qid"] for q in kept] == ["Q1"]
+    assert [q["qid"] for q in earlier] == ["Q8"] and "earlier message" in earlier[0]["not_answered_because"]
+
+
+@pytest.mark.parametrize("m1", ["Please answer the questions below.", "See the points in the forwarded email.",
+                                "Can you deal with the queries raised earlier? Q1. What is the total?"])
+def test_earlier_questions_are_kept_when_the_latest_message_points_to_them(m1):
+    qs = [_q("Q1", "M1", "Q1. What is the total?"), _q("Q8", "M2", "Could you confirm which routes we should use?")]
+    kept, earlier = A.select_questions(qs, _thread3(m1))
+    assert [q["qid"] for q in kept] == ["Q1", "Q8"] and earlier == []
+
+
+def test_earlier_questions_are_kept_when_the_latest_message_asks_none():
+    """The synthetic ticket: the latest message only answers the quoted question."""
+    qs = [_q("Q1", "M2", "Can you confirm which year to use?")]
+    kept, earlier = A.select_questions(qs, _thread3("Please use the 2031 figures."))
+    assert [q["qid"] for q in kept] == ["Q1"] and earlier == []

@@ -94,6 +94,10 @@ def run(*, conn, user_id: str, ticket_id: str, retriever, client: L.LLMClient,
         ext2, parse_problem2 = _parse_extract(res2.text, thread)
         if parse_problem2 is None and len(ext2.questions) >= len(ext.questions):
             ext, parse_problem = ext2, None
+    ext.questions, ext.earlier = A.select_questions(ext.questions, thread)
+    if ext.earlier:
+        log(f"extraction: {len(ext.earlier)} question(s) from earlier messages not answered separately: "
+            + ", ".join(q["qid"] for q in ext.earlier))
     if not ext.questions:
         raise AnsweringError("no valid question could be extracted from the thread: "
                              + "; ".join(([parse_problem] if parse_problem else []) + ext.problems[:10]))
@@ -180,7 +184,8 @@ def run(*, conn, user_id: str, ticket_id: str, retriever, client: L.LLMClient,
     tick("verify_readback", t0)
     times["answering_total"] = round(time.perf_counter() - t_all, 3)
     return {"thread": thread, "extraction": {"questions": ext.questions, "instructions": ext.instructions,
-                                             "dropped": ext.dropped, "problems": ext.problems},
+                                             "dropped": ext.dropped, "problems": ext.problems,
+                                             "earlier_questions": ext.earlier},
             "retrieval": retrieval, "pack": pack, "prompt_sha256": L.sha256_text(prompt),
             "answers": answers, "schema_status": schema_status, "readback": rb, "calls": calls,
             "answer_model": {"provider": final_res.provider, "model": final_res.model,
