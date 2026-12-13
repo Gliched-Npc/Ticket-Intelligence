@@ -346,7 +346,8 @@ def test_upload_to_answer_end_to_end_with_the_fake_provider(env, monkeypatch):
     r = rendered(at)
     assert not at.exception
     assert any(q2 == t for t in r["text"]), r["text"][:20]
-    assert "Call 1 did not extract" not in "\n".join(r["info"] if "info" in r else [])
+    assert any("Seconds elapsed" in d and "Question extraction done" in d for d in r["dataframe"])
+    assert "No question was detected" not in "\n".join(r["info"] if "info" in r else [])
     open_run(at, fin["ticket"], fin["run"])
     run_texts = "\n".join(rendered(at)["text"])
     assert q in run_texts and q2 not in run_texts               # Run view still holds only the ticket's own run

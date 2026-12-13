@@ -34,6 +34,40 @@ LANE_BOX = {"GREEN": ("success", "GREEN"), "AMBER": ("warning", "AMBER"), "RED":
             "NEEDS_ATTENTION": ("error", "NEEDS_ATTENTION")}
 STATUS_BOX = {"answered": ("success", "answered"), "partly": ("warning", "partly"),
               "abstain": ("info", "abstain")}
+_EVENT_LABELS = {
+    "gate: reused a GREEN ticket": "Reused verified ticket (GREEN)",
+    "gate: scan, intake, lanes": "Security scan & email intake",
+    "gate: GREEN": "Security check passed (GREEN)",
+    "run folder created": "Run folder created",
+    "extraction: OCR controller started": "Document OCR extraction started",
+    "build: chunks, embeddings, storage, checks": "Indexing document chunks & embeddings",
+    "build: done": "Indexing complete",
+    "answering: charts checked": "Charts checked",
+    "answering: one repair call": "Retrying answer formatting",
+    "pack written": "Results saved",
+    "stopped: answering could not finish": "Stopped: answering could not finish",
+    "ask: loading": "Loading ticket",
+    "ask: answering": "Finding evidence & answering",
+    "ask: writing": "Saving answer",
+    "ask: done": "Done",
+}
+_EVENT_PATTERNS = (
+    (re.compile(r"^answering: call 1 done \((\d+) questions, (\d+) instructions\)$"),
+     "Question extraction done ({0} questions, {1} instructions)"),
+    (re.compile(r"^extraction: OCR stage (.+)$"), "Document OCR stage: {0}"),
+    (re.compile(r"^extraction: route (.+)$"), "Document text source: {0}"),
+    (re.compile(r"^ask: (.+)$"), "Ask: {0}"),
+)
+
+
+def _friendly_event(event: str) -> str:
+    if event in _EVENT_LABELS:
+        return _EVENT_LABELS[event]
+    for rx, fmt in _EVENT_PATTERNS:
+        m = rx.match(event)
+        if m:
+            return fmt.format(*m.groups())
+    return event
 
 
 # --- access ---------------------------------------------------------------------
@@ -176,7 +210,8 @@ def job_panel(job_key: str) -> None:
             st.text(_running_line(job))
         st.text(f"Elapsed: {C.job_elapsed(job):.0f} s"
                 + ("" if running else " (cancelled)" if cancelled else " (finished)"))
-        table(prog["events"], "waiting for the first stage")
+        table([{"Seconds elapsed": e["at_s"], "Step": _friendly_event(e["event"])}
+               for e in prog["events"]], "Waiting for the first stage...")
         if "attempts" in job and len(job["attempts"]) > 1:
             st.caption("Attempts (model per attempt)")
             table([{"attempt": n + 1, "model": x["model"] if "model" in x else "?"}
@@ -201,8 +236,8 @@ def job_panel(job_key: str) -> None:
                 v = C.pack_view(d)
                 st.subheader("Gate outcome")
                 render_gate(v["gate"])
-                st.subheader("Stage timings (s, from the run record)")
-                table([{"stage": k, "seconds": x} for k, x in v["stage_seconds"].items()])
+                st.subheader("Stage timings (seconds, from the run record)")
+                table([{"Stage": k, "Seconds": x} for k, x in v["stage_seconds"].items()])
                 if st.button("Open this run", key="open_finished"):
                     _goto(fin["ticket"], fin["run"])
                 return
@@ -531,8 +566,8 @@ def page_run_view() -> None:
     with tabs[4]:
         st.caption("Receipt per stage in this run folder")
         table(C.stage_receipts(v))
-        st.caption("Stage timings (s)")
-        table([{"stage": k, "seconds": x} for k, x in v["stage_seconds"].items()])
+        st.caption("Stage timings (seconds)")
+        table([{"Stage": k, "Seconds": x} for k, x in v["stage_seconds"].items()])
         st.caption("Models")
         table([{"role": k} | x for k, x in v["models"].items()])
     with tabs[5]:
@@ -552,7 +587,8 @@ def page_ask() -> None:
         st.text("No ticket with answers yet.")
         return
     ticket = _pref_select("Ticket", tickets, "ask", "ticket", None)
-    q = st.text_area("Question", max_chars=500, key="ask_q")
+    q = st.text_area("Question", max_chars=500, key="ask_q",
+                     help="Phrase your request as a question (ending with '?').")
     provider, model, embedder = _advanced("ask", "must match the ticket's build")
     key_ok = _key_ok(provider)
     running = "ask_job" in st.session_state and C.job_returncode(st.session_state["ask_job"]) is None
@@ -582,7 +618,8 @@ def page_ask() -> None:
             mid = ask["message_id"] if isinstance(ask, dict) and "message_id" in ask else None
             v = C.pack_view(d)
             if not any(a["question_message"] == mid for a in v["answers"]) or mid is None:
-                st.info("Call 1 did not extract this text as a question, so nothing was answered.")
+                st.info("No question was detected in your text (try phrasing it as a question ending with '?'), "
+                        "so nothing was answered.")
                 return
             _answers(v, d, res["ticket"], only_message=mid)
 
