@@ -460,3 +460,73 @@ Real database (after migration 011 was applied there on 13 Dec):
 - the PDF email is found as ticket 6247affc… (older rules), with the Word
   email's ticket listed as same Message-ID;
 - the Word email is found as ticket 428f77a0…, the other way round.
+
+### The user's dashboard test, run on 13 Dec (real database, live model)
+
+- Migration 011 was applied to the real database (`scripts/db_migrate.py`).
+  `tg.release_mode` answered: AMBER with a not-sure code gives `flagged`,
+  AMBER with a don't-touch code gives NULL.
+- `Synthetic_Route_Review_PDF.eml` was started through the dashboard's own
+  job code (`core.start_answer_job`, the same command as the Start button,
+  user `answer-cli`).
+  - The duplicate check reported ticket 6247affc… (older rules) and, by
+    the same Message-ID, the Word email's ticket 428f77a0….
+  - New ticket b9cb5a15…: gate GREEN; the PDF read from its text layer;
+    build 28a7be46… sealed; 8 questions extracted.
+  - The run then **stopped before answering**: the configured daily cap
+    for gemini-3.8-flash (15 calls) was reached. Nothing was sent.
+- Answered with **gemini-3.6-flash** (profile `live`, its own cap), reusing
+  the ticket and build: run `20261212T215932Z-91a2e8`, 2 calls, 6
+  answered / 1 partly / 1 abstain, readback ok.
+- Every answer was checked by hand against the email and the PDF text
+  (read back from the database):
+  - Q1 scope and superseded instruction (8 Dec, North Coast only):
+    correct.
+  - Q4: 91.4%, target 92.0%, 21 of 37 cancellations weather related:
+    correct.
+  - Q5: Note 1, verbatim: correct.
+  - Q6: Risk R1, no misstatement: correct.
+  - Q7: deadline 18 Dec 2026 17:00 IST; sign-off and reconciliation
+    missing; not approved: correct.
+  - Q2 **abstain, but the model's answer was right**: 10,390, 10,482,
+    −92, −0.88%. Python's own calculation agreed.
+  - Q3 **partly, but right**: shown as "–" (no amount printed), not zero,
+    and 3,360 in both columns.
+  - Q8 is not one of the email's Q1–Q7. Question extraction also took the
+    analyst's quoted question ("Could you confirm which routes and which
+    comparatives we should use?"). The answer is correct, but it is an
+    extra question. Noted, not changed.
+  - The "�" seen in a console print of Q3 was the console's encoding; the
+    stored answer has U+2013.
+  - Side note: the PDF email's text calls its attachment
+    "Route_Cost_Review.docx". That is in the synthetic email itself.
+
+### Fix G: correct table values were rejected ("period missing", false sign flag)
+
+Two general verification defects caused the Q2 abstain and the Q3 partly:
+
+1. `_check_cell` required a period on every table claim. This table has no
+   separate period; it is part of the column name ("Q3 current"). Now a
+   period is required only when the column header occurs more than once in
+   the row, so it is needed to pick the cell. A period that is given is
+   still checked against the column and the title. An accepted claim with
+   no period carries a note that says so.
+2. The sign check flagged "a decrease of 92" against −92. Now a positive
+   amount right after an explicit decrease phrase ("decrease of", "fell
+   by", "down", "reduced by"…) agrees with a negative result. "A change of
+   20", "rose by" and "an increase of" are still flagged.
+
+Tests in `tests/test_answering.py`:
+- the period may be left out when the column names one cell; the wrong
+  column is still caught; a wrong given period is still caught;
+- the period is still needed when the column header repeats;
+- six sign phrasings.
+
+Mutations V9 and V10 were added to the 5e suite: 2/2 killed. The related
+existing mutations D2b, E1e, E3a, E3b and F2b: 5/5 killed. Full suite:
+675 passed, 4 skipped.
+
+Re-check without new model calls: the same recorded answers were replayed
+(`--replay-only`, run `20261213T043415Z-2975b9`, 0 calls sent). The result
+is **8 answered / 0 partly / 0 abstain**. Q2 and Q3 were re-checked by hand
+and are correct, as above.

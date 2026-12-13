@@ -893,6 +893,58 @@ def test_table_value_must_name_its_cell_and_match_the_stored_row_label():
         assert a["status"] != "answered"
 
 
+def test_period_may_be_left_out_when_the_column_names_one_cell():
+    """Found on the Route Review email (13 Dec): the table's columns are
+    "Q3 current" and "Q3 prior (restated)" with no separate period, the model
+    named row and column, and every correct value was rejected for "period
+    missing". A period is needed only when the column header repeats."""
+    chunks = _table([("Total", ("10,390", "10,482", "(92)"))], title="1. Cost by route", unit="",
+                    cols=("Q3 current", "Q3 prior (restated)", "Change"))
+    pack, prompt = _pack(chunks)
+    R0 = {cid: k for k, cid in pack.labels.items()}["r0"]
+    cl = _claim(R0, "Q3 current: 10,390", text="The total Q3 current cost is 10,390.", value="10,390",
+                row_label="Total", column_header="Q3 current")
+    (a,) = _verify(pack, prompt, _ans(answer="The total Q3 current cost is 10,390.", citations=[R0], asks=_asks(cl)))
+    assert a["status"] == "answered" and a["flags"] == [], a["flags"]
+    (r,) = a["asks"][0]["claims"]
+    assert r["verified"] and any("no period given" in n for n in r["notes"]), r["notes"]
+    # the wrong column is still caught without a period
+    bad = dict(cl, column_header="Q3 prior (restated)")
+    (a,) = _verify(pack, prompt, _ans(answer="The total Q3 current cost is 10,390.", citations=[R0], asks=_asks(bad)))
+    assert a["status"] != "answered" and any("is not the stored cell value" in f for f in a["flags"]), a["flags"]
+    # a period that is given must still fit the column or title
+    wrong = dict(cl, period="Q4")
+    (a,) = _verify(pack, prompt, _ans(answer="The total Q3 current cost is 10,390.", citations=[R0], asks=_asks(wrong)))
+    assert any("period 'Q4' is not in the column header" in f for f in a["flags"]), a["flags"]
+
+
+def test_period_is_still_needed_when_the_column_header_repeats():
+    chunks = _table([("Spend", ("40", "55"))], cols=("Voted", "Voted"))     # e.g. 2024-25 Voted, 2023-24 Voted
+    pack, prompt = _pack(chunks)
+    R0 = {cid: k for k, cid in pack.labels.items()}["r0"]
+    cl = _claim(R0, "Voted: 40", text="Voted spend was 40.", value="40", row_label="Spend", column_header="Voted")
+    (a,) = _verify(pack, prompt, _ans(answer="Voted spend was 40.", citations=[R0], asks=_asks(cl)))
+    assert a["status"] != "answered"
+    assert any("period missing (the column header 'Voted' occurs 2 times" in f for f in a["flags"]), a["flags"]
+
+
+@pytest.mark.parametrize("text,flagged", [
+    ("Expenditure fell by £1,912m.", False),
+    ("Expenditure changed by -£1,912m, a decrease of £1,912m.", False),
+    ("Expenditure was down £1,912m.", False),
+    ("Expenditure changed by £1,912m.", True),                 # no sign, no direction word
+    ("Expenditure rose by £1,912m.", True),
+    ("an increase of £1,912m", True),
+])
+def test_a_decrease_written_in_words_agrees_with_a_negative_result(text, flagged):
+    pack, prompt = _pack([_chunk("c1", "2031 36,533 2030 38,445", kind="table_row",
+                                 meta={"table_key": "t1", "unit_raw": "£m", "row_label": "Net expenditure"})])
+    calc = _calc("difference", _op("a", "36,533"), _op("b", "38,445"), result="-1,912", description="change")
+    out = _verify(pack, prompt, _ans(answer=text, citations=["C1"], calculations=[calc]))[0]
+    assert out["calculations"][0]["python_result"] == "-1,912"
+    assert any("sign differs" in f for f in out["flags"]) == flagged, out["flags"]
+
+
 def test_answer_is_answered_only_when_every_ask_is_supported():
     q = [{"qid": "Q1", "message": "M1", "position": 1,
           "quote": "Q1. What is the total? Report the 2031 total, the change from 2030 and explain note 4.",

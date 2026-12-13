@@ -102,6 +102,18 @@ def _dec(s: str) -> Decimal | None:
         return None
 
 
+# A positive amount written right after one of these states a fall in words
+# ("a decrease of 92"), so it agrees with a negative result.
+_DECREASE_BEFORE = re.compile(
+    r"\b(?:decrease[sd]?|declined?|declines|fell|fall(?:en|s)?|drop(?:ped|s)?|reduc(?:ed|tion)|"
+    r"lower|down|less|shrank|contracted)\s+(?:of|by|to\s+a\s+lesser\s+extent\s+by)?\s*[£$€]?\s*$",
+    re.I)
+
+
+def states_decrease_before(text: str, start: int) -> bool:
+    return bool(_DECREASE_BEFORE.search(text[max(0, start - 40):start]))
+
+
 def numbers_in(text: str) -> list[dict]:
     """Every number in text: raw token, absolute Decimal value, sign, suffix.
     Year ranges ("2024-25") are one token and not split into numbers."""
@@ -119,7 +131,7 @@ def numbers_in(text: str) -> list[dict]:
         neg = bool(m.group("neg2")) or (bool(m.group("neg")) and m.group("neg") != "(") or \
             (m.group("neg") == "(" and bool(m.group("close")))
         out.append({"raw": m.group(0).strip(), "value": v.normalize(), "neg": neg,
-                    "suffix": (m.group("suf") or "").lower(), "num_raw": m.group("num")})
+                    "suffix": (m.group("suf") or "").lower(), "num_raw": m.group("num"), "start": m.start()})
     return out
 
 
@@ -552,7 +564,10 @@ def _check_cell(cl: dict, ch: dict, ctx: _Ctx, value_raw: str, rec: dict) -> Non
     """A1b/A3: a value from a table names its cell; Python finds the cell in
     the stored table record and compares label, column, period and value."""
     p = rec["problems"]
-    missing = [k for k in ("row_label", "column_header", "period") if not cl[k].strip()]
+    # The period is needed only to tell apart columns with the same header
+    # (checked below); a table whose column header already says the period
+    # ("Q3 current") has no separate period to name.
+    missing = [k for k in ("row_label", "column_header") if not cl[k].strip()]
     if missing:
         p.append(f"a value from table {ch['meta']['table_key'] if 'table_key' in ch['meta'] else '?'} "
                  f"must name its cell: {', '.join(missing)} missing")
@@ -585,12 +600,21 @@ def _check_cell(cl: dict, ch: dict, ctx: _Ctx, value_raw: str, rec: dict) -> Non
                  f"{A.clean(row['meta']['row_label'] or '')!r} (columns: "
                  + "; ".join(x["column"] for x in _cells(row)) + ")")
         return
+    m = ch["meta"]
+    if not cl["period"].strip():
+        if len(cells) > 1:
+            p.append(f"a value from table {m['table_key'] if 'table_key' in m else '?'} must name its cell: "
+                     f"period missing (the column header {cl['column_header']!r} occurs {len(cells)} times in "
+                     f"row {A.clean(row['meta']['row_label'] or '')!r})")
+            return
+        rec["notes"] = (rec["notes"] if "notes" in rec else []) + [
+            f"no period given: the cell was identified by its row and its column {cells[0]['column']!r}, "
+            "which occurs once in the row"]
     cell = cells[0]
     rec["cell"].update(column=cell["column"], stored=cell["raw"])
-    m = ch["meta"]
     where = " ".join(norm_label(x) for x in (cell["column"], m["title"] if "title" in m and m["title"] else "",
                                               m["unit_raw"] if "unit_raw" in m and m["unit_raw"] else ""))
-    if not norm_label(cl["period"]) or f" {norm_label(cl['period'])} " not in f" {where} ":
+    if cl["period"].strip() and f" {norm_label(cl['period'])} " not in f" {where} ":
         p.append(f"period {cl['period']!r} is not in the column header {cell['column']!r} or the table title")
     if is_dash(cell["raw"]):
         rec["dash_cell"] = True
@@ -724,6 +748,8 @@ def check_claim(cl: dict, ctx: _Ctx, computed: list) -> dict:
             for k in ("cell", "dash_cell"):
                 if k in crec:
                     rec[k] = crec[k]
+            if "notes" in crec:
+                rec["notes"] += crec["notes"]
             p += cp
             cell_ok = not cp and "cell" in rec and "column" in rec["cell"]
             if cell_ok and rec["cell"]["stored"] is not None and not is_dash(rec["cell"]["stored"]):
@@ -732,7 +758,7 @@ def check_claim(cl: dict, ctx: _Ctx, computed: list) -> dict:
                         qkeys.add(("num", n["value"]))
                         qvals.append(n["value"])
     if qp and cell_ok:
-        rec["notes"] = qp + ["accepted on the stored cell (row, column, period and value checked)"]
+        rec["notes"] += qp + ["accepted on the stored cell (row, column, period and value checked)"]
     else:
         p += qp
     # numbers the claim states must be in its own quote (or the checked cell,
@@ -1014,9 +1040,12 @@ def verify_answers(obj: dict, pack: A.Pack, prompt: str, *, reduced: set, fallba
                 if rec["matches_model"] is False:
                     flags.append(f"calculation {k + 1}: model result {calc['result']!r} differs from "
                                  f"Python {rec['python_result']}; Python's result is shown")
-                for n in numbers_in(mask_non_quantities(a["answer"])[0]):
+                masked = mask_non_quantities(a["answer"])[0]
+                for n in numbers_in(masked):
                     if n["value"] is None:
                         continue
+                    if r < 0 and not n["neg"] and states_decrease_before(masked, n["start"]):
+                        continue                    # "a decrease of 92" agrees with -92
                     places = _places_of(n["num_raw"])
                     if abs(r).quantize(Decimal(1).scaleb(-places), rounding=ROUND_HALF_EVEN) == n["value"] \
                             and r != 0 and n["neg"] != (r < 0):

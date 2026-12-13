@@ -327,6 +327,12 @@ MUTATIONS_5E += [
      "    if row[0] != email_sha:", "    if False:"),
     ("P3", "replay-only still reads the key", LLM,
      "        if self.replay_only:\n            return out\n", ""),
+    # task 7 review fixes (Route Review email, 13 Dec)
+    ("V9", "a repeated column header is accepted without a period", VERIFY,
+     "        if len(cells) > 1:", "        if False:"),
+    ("V10", "any positive amount is taken to agree with a negative result", VERIFY,
+     "                    if r < 0 and not n[\"neg\"] and states_decrease_before(masked, n[\"start\"]):",
+     "                    if r < 0 and not n[\"neg\"]:"),
 ]
 TESTS_5E = TESTS_5D + ["tests/test_figure_geometry.py", "tests/test_chunk_hygiene.py", "tests/test_rag_db.py",
                          "tests/test_reread.py"]
