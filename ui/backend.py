@@ -144,9 +144,11 @@ def cmd_board(args) -> dict:
 
 
 class AskRetriever:
-    """The ticket's sealed-build retriever, with the asked question added to the
-    thread as one more message. Retrieval, evidence and everything after are
-    the unchanged answer path."""
+    """The ticket's sealed-build retriever, with the asked question added as the
+    latest message (thread_position 0, shifting existing messages +1 so
+    select_questions keeps the asked question rather than dropping it as an
+    earlier message). Retrieval, evidence and everything after are the
+    unchanged answer path."""
 
     def __init__(self, inner, extra: dict):
         self._inner = inner
@@ -157,9 +159,12 @@ class AskRetriever:
         return self._inner.build_id
 
     def chunks(self):
-        d = dict(self._inner.chunks())
-        positions = [c["meta"]["thread_position"] for c in d.values() if c["kind"] == "email_message"]
-        self._extra["meta"]["thread_position"] = (max(positions) + 1) if positions else 0
+        d = {}
+        for cid, c in self._inner.chunks().items():
+            if c["kind"] == "email_message":
+                c = {**c, "meta": {**c["meta"], "thread_position": c["meta"]["thread_position"] + 1}}
+            d[cid] = c
+        self._extra["meta"]["thread_position"] = 0
         d[self._extra["chunk_id"]] = self._extra
         return d
 

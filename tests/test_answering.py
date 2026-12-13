@@ -1778,3 +1778,47 @@ def test_a_figure_named_by_the_question_is_added():
     assert answering.named_figures("What were total assets?", ch, []) == []
     assert answering.named_figures("Figure 2 again", ch, ["f2"]) == []            # already in the evidence
     assert answering.named_figures("Figure 21", ch, []) == []
+
+
+def test_ask_retriever_places_asked_question_first_so_select_questions_keeps_it():
+    ui_dir = os.path.join(PROJECT_ROOT, "ui")
+    if ui_dir not in sys.path:
+        sys.path.insert(0, ui_dir)
+    import backend as B
+
+    def msg(cid, pos, text):
+        return {"chunk_id": cid, "kind": "email_message", "message_ref": f"ref-{cid}",
+                "text_sha256": f"sha-{cid}",
+                "meta": {"thread_position": pos, "header_from": "a@example.test",
+                         "header_date_raw": "Mon, 1 Jan 2031", "source": "mime",
+                         "header_message_id": f"<{cid}@example.test>", "own_text": text}}
+
+    class Inner:
+        build_id = "b1"
+
+        def __init__(self):
+            self._c = {"orig0": msg("orig0", 0, "What is revenue?"),
+                       "orig1": msg("orig1", 1, "Earlier question?"),
+                       "doc1": _chunk("doc1", "Revenue was £10m.")}
+
+        def chunks(self):
+            return self._c
+
+    inner = Inner()
+    extra = msg("ask1", 0, "What about the PDF attachment?")
+    rt = B.AskRetriever(inner, extra)
+    merged = rt.chunks()
+    assert merged["ask1"]["meta"]["thread_position"] == 0
+    assert merged["orig0"]["meta"]["thread_position"] == 1
+    assert merged["orig1"]["meta"]["thread_position"] == 2
+    assert inner.chunks()["orig0"]["meta"]["thread_position"] == 0   # inner chunks untouched
+
+    thread = A.thread_from_chunks([c for c in merged.values() if c["kind"] == "email_message"])
+    assert [m["chunk_id"] for m in thread] == ["ask1", "orig0", "orig1"]
+    assert [m["id"] for m in thread] == ["M1", "M2", "M3"]
+
+    qs = [{"qid": "Q1", "message": "M2", "position": 1, "quote": "What is revenue?"},
+          {"qid": "Q2", "message": "M1", "position": 1, "quote": "What about the PDF attachment?"}]
+    kept, earlier = A.select_questions(qs, thread)
+    assert [q["qid"] for q in kept] == ["Q2"]
+    assert [q["qid"] for q in earlier] == ["Q1"]

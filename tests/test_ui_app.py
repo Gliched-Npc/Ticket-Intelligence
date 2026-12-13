@@ -335,6 +335,22 @@ def test_upload_to_answer_end_to_end_with_the_fake_provider(env, monkeypatch):
     assert any(q == t for t in r["text"]), r["text"][:20]        # only the asked question is shown
     assert PAYLOAD not in "\n".join(r["text"])
 
+    q2 = "What were the staff costs in 2031?"
+    ask2 = C.start_ask_job(fin["ticket"], q2, "fake", "hash")
+    assert C.wait_job(ask2, 900) == 0, C.job_log(ask2)[-2000:]
+    events2 = [e["event"] for e in C.parse_progress(C.job_log(ask2))["events"]]
+    assert any(e.startswith("answering: call 1 done (1 questions,") for e in events2), events2
+    at.session_state["ask_job"] = ask2
+    at.session_state["page"] = "Ask"
+    at.run()
+    r = rendered(at)
+    assert not at.exception
+    assert any(q2 == t for t in r["text"]), r["text"][:20]
+    assert "Call 1 did not extract" not in "\n".join(r["info"] if "info" in r else [])
+    open_run(at, fin["ticket"], fin["run"])
+    run_texts = "\n".join(rendered(at)["text"])
+    assert q in run_texts and q2 not in run_texts               # Run view still holds only the ticket's own run
+
 
 # --- duplicate uploads (task 7 review fixes) -------------------------------------------
 
