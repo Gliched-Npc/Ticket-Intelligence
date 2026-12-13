@@ -25,6 +25,11 @@ Each item below states what the records show.
    printed total and its rows, which is what the check is for.
 3. **Table header hierarchy is partial.** The build records
    `headers_complete` true for the shown reading of 140 of 153 tables.
+   Stage 2 reads nested headers ("Outturn" over Voted / Non-Voted / Total).
+   Stage 1 places header words by position only, so since 13 Dec a table
+   with spanning or repeated header labels is sent to stage 2 (11 more of
+   the 153 tables would have been). The frozen run was not re-extracted.
+   Text-layer PDFs have no stage 2.
 4. **Frozen extraction, no deskew.** The OCR output is frozen and pinned by
    hash. It is not re-run or improved per ticket.
 5. **Reading order on infographic pages is row-major.** Figure text is
@@ -44,14 +49,23 @@ Each item below states what the records show.
    claims: each quote is verbatim in its cited source, and each number is in
    the quote or the cited table cell. This does not prove that the model
    chose the right evidence, or that it covered every ask.
-9. **Python cannot detect a source conflict the model does not report.**
-   Q2: the infographic shows GDP per capita growth 0.4%, the paragraph 0.2%;
-   the answer gives 0.2% without a flag.
+9. **Python detects only some conflicts the model does not report.** Since
+   13 Dec, a flag is raised when two prose items give the same measure
+   (the same lead words) with different numbers. It does not catch Q2's
+   case: the infographic shows GDP per capita growth 0.4%, the paragraph
+   0.2%. On page 18 the infographic's label and numbers were extracted into
+   separate chunks, so nothing links "0.4%" to the measure. The answer
+   gives 0.2% without a flag.
 10. **Calculation asks answered only by a Python-checked calculation count as
     partly.** Q4 is correct but shows "partly" for this reason.
-11. **Retrieval misses.** Q3: footnote 72 on page 143 was not retrieved (the
-    table on the same page was). Q7: the audit opinion on page 126 was not
-    retrieved. The model sees only the top-ranked chunks per question.
+11. **Retrieval misses.** In the submitted run: Q3's footnote 72 (page 143)
+    and Q7's audit opinion (page 126) were not retrieved. Since 13 Dec each
+    ask of a multi-part question is searched too, and a retrieved table
+    brings its marked footnotes. Rebuilding the evidence without model
+    calls, 10 of 14 gold items reach the model instead of 8; footnote 72
+    now does. Q7's opinion still does not: its chunk is a fragment ("give a
+    true and fair view …") split from "In my opinion, the financial
+    statements:". The model sees only the top-ranked chunks per question.
 12. **Quoted messages carried the container message's date (fixed in code
     after this run).** In the submitted answers, Q1's source line for the
     quoted 1 Dec message shows the 3 Dec date of the message that contains
