@@ -767,3 +767,47 @@ Tests:
 
 Mutations V15 and V16: 2/2 killed. Full suite 709 passed, 4 skipped. UI
 68 passed, 1 skipped.
+
+### Fix M: an answer-accuracy report with denominators
+
+Prakash, point 7 ("record … accuracy"), and the plan's module 13.
+`scripts/accuracy_report.py` scores a run's `answers.json` against an
+answer key (`docs/answer_keys/`, format in the script's docstring):
+- **Number fields** match when the answer's number, rounded to the key's
+  decimal places, has the key's value. `"sign": "negative"` also requires a
+  negative sign or a decrease word.
+- **Text fields** match when any of the listed phrases is in the answer.
+- **`must_not` fields** match when none of the phrases is in it.
+- Abstained and missing answers stay in the denominator.
+- Exact-field accuracy = correct / all required fields.
+- Precision, recall and F1: TP = number fields found; FN = not found,
+  abstained or missing; FP = unverified numeric claims that match nothing.
+  Verified extra facts are reported but not counted. An abstained answer
+  predicts nothing.
+- The report prints who wrote the key and whether it is independent.
+
+Two scoring mistakes were found while checking the first output and fixed
+before committing:
+- claims of an abstained answer were counted as predictions;
+- "-0.8776950963556573%" did not match a key of "-0.88%" (now compared at
+  the key's precision).
+
+Tests: `tests/test_accuracy_report.py` (13). Full suite: 722 passed, 4
+skipped.
+
+The sample key `docs/answer_keys/route_review_pdf.key.json` is **not
+independent**: I wrote it after seeing the answers, and it says so. Results
+with it, as a demonstration only:
+
+| Run | Model | Exact-field accuracy | Number fields P / R |
+|---|---|---|---|
+| `20261212T215932Z-91a2e8` (before Fix G) | gemini-3.6-flash | 20/24 = 83.3% (Q2's 4 fields abstained) | 100% / 50% |
+| `20261213T043415Z-2975b9` (same calls, replayed after Fix G) | gemini-3.6-flash | 24/24 | 100% / 100% |
+| `20261213T051414Z-3de83a` | gemini-3.5-flash-lite | 24/24 | 100% / 100% |
+
+These numbers do not show the system is accurate. The ticket is a small
+synthetic one, and the key is mine. The flash-lite run is also marked
+"partly" on Q3 for real model errors (a made-up column name; reading the
+dash as "no change") that this key does not test. A real measurement needs
+keys written independently, before the runs: the unseen-ticket set,
+deferred by the user.
