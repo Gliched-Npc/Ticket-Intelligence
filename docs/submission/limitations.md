@@ -4,11 +4,16 @@ Each item below states what the records show.
 
 ## Reading the document
 
-1. **Charts and infographics are not interpreted.** Only their printed text
-   is read, as OCR words in no guaranteed order. An optional vision path
-   exists (`--read-charts`, capped at 5 calls per ticket). It is off by
-   default and has never been run on the real ticket. Q5 (Figure 2) is
-   affected.
+1. **Charts and infographics are not interpreted by default.** Only their
+   printed text is read, as OCR words in no guaranteed order. Chart
+   reading with a Gemini vision model is optional (`--read-charts` or the
+   dashboard switch, at most 5 calls per ticket). Since 13 Dec it reads a
+   chart in a question's top 3 evidence, or one the question names
+   ("Figure 2"). The submitted answers did not use it. In one later trial
+   run on the real ticket it read the page-7 graphic (Q2) and Figure 2
+   (Q5). Readings are labelled approximate. A graphic whose label and
+   values were extracted as plain text, not as a chart region (page 18,
+   GDP per capita 0.4%), is never sent for reading.
 2. **Table quality labels.** The build records 37 of 153 tables as `failed`
    and 37 as `unresolved` (the others: agreed 26, stage1_only 33,
    stage1_selected 3, stage2_selected 17). Numbers from `failed` or

@@ -811,3 +811,57 @@ synthetic one, and the key is mine. The flash-lite run is also marked
 dash as "no change") that this key does not test. A real measurement needs
 keys written independently, before the runs: the unseen-ticket set,
 deferred by the user.
+
+### Fix N: chart reading with the Gemini vision model actually triggers
+
+The user's question: "how about we use Google vision only for charts?"
+That already exists as `--read-charts`. A chart image is sent to a Gemini
+model with vision (all three configured Gemini models have it), at most 5
+per ticket. The reading is stored as a separate chunk labelled
+"approximate, model-read". (Google Cloud Vision only does OCR; it does not
+interpret charts.)
+
+It had never run on a real document, and when tried, it read nothing:
+- it only read a chart that was a question's **rank-1** evidence, and on
+  the real ticket none was ("charts: none at the top", run
+  `20261213T054729Z-a812e5`, flash-lite);
+- Q2's "at a glance" graphic (page 7: GDP 1.3%, CPI 2.4%, scrambled OCR
+  words) was at rank 3;
+- Q5 names "Figure 2", whose chart chunk (page 49, caption "Figure 2: HM
+  Treasury Group Assets…") was not in Q5's evidence at all.
+
+Fix:
+- a chart in a question's **top 3** evidence is read (mode
+  `question+asks`; `question` keeps rank 1 for replays);
+- `named_figures`: a chart whose caption starts with a figure or chart the
+  question names ("Figure 2", "Fig. 2", "Chart 3") is added to the
+  evidence, first;
+- dashboard: a switch under Advanced ("Read charts with the Gemini vision
+  model"). The default is from `ui/defaults.json`, now `"read_charts":
+  false`, because it sends images to Google. It is passed on retries, and
+  only for Gemini.
+
+Trial on the real ticket (flash-lite, run `20261213T055330Z-fe7cb2`; 2
+vision calls + 1 answering call; extraction replayed):
+- 2 charts read. Before / after with the same model: 4 answered / 3 partly
+  / 2 abstain → 4 / 5 / 0.
+- **Q2 answered:** GDP growth 1.3%, CPI 2.4%, total managed expenditure
+  £65bn, from the page-7 reading. It is flagged approximate, and the
+  author's review lists the same values as right.
+- **Q5** compares Figure 2 (£28.9bn / £30.2bn) with the statements
+  (£28,873m / £30,169m) and gives rounding as the reason, which is the
+  right comparison. It stays partly for real model errors: one quote is
+  not in its cited chunk, and the model's own £bn conversions are in no
+  source.
+- Not fixed: page 18's GDP-per-capita graphic was extracted as plain text,
+  not as a chart region, so it is never sent. The 0.4% vs 0.2% conflict is
+  still not seen.
+
+Tests:
+- `named_figures` (Figure / Fig. / Chart, Figure 21 is not Figure 2,
+  already present);
+- a chart at rank 3 is read in the new mode and not in the old;
+- the UI switch: in the command, kept on retry, off by default, Gemini only.
+
+Full suite 725 passed, 4 skipped. UI 70 passed, 1 skipped.
+`docs/submission/ai_disclosure.md` and limitation #1 are updated.

@@ -129,7 +129,7 @@ def all_text(at) -> str:
 def test_defaults_come_from_the_json_file():
     with open(os.path.join(UI, "defaults.json"), encoding="utf-8") as fh:
         raw = json.load(fh)
-    assert raw == {"provider": "gemini", "model": "gemini-3.8-flash", "embedder": "worker"}
+    assert raw == {"provider": "gemini", "model": "gemini-3.8-flash", "embedder": "worker", "read_charts": False}
     assert C.load_defaults() == raw
 
 
@@ -416,3 +416,29 @@ def test_elapsed_end_falls_back_to_the_pack_written_event(env):
     e1 = C.job_elapsed(job)
     time.sleep(1.1)
     assert C.job_elapsed(job) == e1
+
+
+# --- chart reading switch (task 7 review fixes) -----------------------------------------
+
+def test_chart_reading_switch_reaches_the_command_and_survives_a_retry(env, monkeypatch):
+    started = []
+    monkeypatch.setattr(C, "_start", lambda kind, cmd, meta: started.append((cmd, meta)) or dict(meta, job_id=f"j{len(started)}", kind=kind))
+    monkeypatch.setattr(C, "gemini_key_present", lambda: True)
+    sha = C.save_eml(b"From: a@example.test\r\nSubject: s\r\n\r\nbody")
+    job = C.start_answer_job(sha, "gemini", "hash", model="gemini-3.8-flash", read_charts=True)
+    assert "--read-charts" in started[-1][0] and job["read_charts"] is True
+    monkeypatch.setattr(C, "load_job", lambda job_id: None)
+    monkeypatch.setattr(C, "save_job", lambda rec: None)
+    C.retry_job(job)
+    assert "--read-charts" in started[-1][0]
+    C.start_answer_job(sha, "gemini", "hash", model="gemini-3.8-flash")            # default: off
+    assert "--read-charts" not in started[-1][0]
+    C.start_answer_job(sha, "fake", "hash", read_charts=True)                       # only for Gemini
+    assert "--read-charts" not in started[-1][0]
+
+
+def test_chart_reading_switch_is_in_advanced_and_off_by_default(env):
+    at = goto(login(app()), "Upload")
+    assert not at.exception
+    (cb,) = [c for c in at.checkbox if c.key == "up_read_charts"]
+    assert cb.value is False and "Gemini vision" in cb.label

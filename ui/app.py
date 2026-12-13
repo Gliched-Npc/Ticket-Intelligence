@@ -270,9 +270,10 @@ def _pref_select(label: str, options, prefix: str, name: str, default, **kw):
     return v
 
 
-def _advanced(prefix: str, embedder_help: str) -> tuple[str, str | None, str]:
+def _advanced(prefix: str, embedder_help: str, with_charts: bool = False) -> tuple[str, str | None, str]:
     """Provider, model and embedder inside a closed 'Advanced' expander; defaults
-    from ui/defaults.json."""
+    from ui/defaults.json. with_charts: also the chart-reading switch (its value
+    in st.session_state[prefix + "_read_charts"])."""
     d = C.load_defaults()
     with st.expander("Advanced", expanded=False):
         provider = _pref_select("Model provider", C.provider_options(), prefix, "provider",
@@ -283,6 +284,12 @@ def _advanced(prefix: str, embedder_help: str) -> tuple[str, str | None, str]:
                                  d["model"] if "model" in d else None)
         embedder = _pref_select("Embedder", C.embedder_options(), prefix, "embedder",
                                 d["embedder"] if "embedder" in d else None, help=embedder_help)
+        if with_charts:
+            st.checkbox("Read charts with the Gemini vision model", key=f"{prefix}_read_charts",
+                        value=d["read_charts"] if "read_charts" in d else False, disabled=provider != "gemini",
+                        help="A chart in a question's top 3 evidence, or one the question names (\"Figure 2\"), "
+                             "is sent as an image to Gemini; at most 5 per ticket. The reading is labelled "
+                             "approximate, model-read. Off: charts are used only as the OCR words found in them.")
     if provider == "gemini":
         st.caption(C.FREE_TIER_NOTE)
     return provider, model, embedder
@@ -304,7 +311,8 @@ def page_upload() -> None:
         return
     limit = C.max_eml_bytes()
     up = st.file_uploader(f"Email file (.eml, at most {limit // (1024 * 1024)} MB)", type=["eml"], key="eml")
-    provider, model, embedder = _advanced("up", "worker: bge-m3 on the GPU")
+    provider, model, embedder = _advanced("up", "worker: bge-m3 on the GPU", with_charts=True)
+    read_charts = bool(st.session_state["up_read_charts"]) if "up_read_charts" in st.session_state else False
     key_ok = _key_ok(provider)
     job = C.current_job(st.session_state["job"]) if "job" in st.session_state else None
     if up is None and job is not None and job["kind"] == "answer":
@@ -317,7 +325,7 @@ def page_upload() -> None:
     def start(sha: str, name: str, size: int) -> bool:
         try:
             st.session_state["job"] = C.start_answer_job(sha, provider, embedder, model=model,
-                                                         file_name=name, size=size)
+                                                         file_name=name, size=size, read_charts=read_charts)
             return True
         except ValueError as exc:
             st.error(C.scrub(str(exc)))

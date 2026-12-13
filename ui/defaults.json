@@ -1,5 +1,6 @@
 {
  "provider": "gemini",
  "model": "gemini-3.8-flash",
- "embedder": "worker"
+ "embedder": "worker",
+ "read_charts": false
 }

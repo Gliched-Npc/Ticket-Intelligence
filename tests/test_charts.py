@@ -320,3 +320,35 @@ def test_answer_from_a_chart_reading_is_approximate_and_cites_chart_and_image(ap
     assert kinds[CH.KIND]["chart_image"]["image_sha256"] == PNG_SHA
     assert kinds[CH.KIND]["chart_image"]["page_physical"] == 1
     assert all(d["readback"] == "ok" for d in a["citation_details"])
+
+
+class _ChartAt(_ChartFirst):
+    """The chart hit moved to rank 3 (task 7 review fixes: a chart is read when
+    it is in the top 3 of a question's evidence, not only at rank 1)."""
+
+    def retrieve(self, query):
+        r = self.inner.retrieve(query)
+        others = [h for h in r["hits"] if h["kind"] != "chart"]
+        chart = [h for h in r["hits"] if h["kind"] == "chart"]
+        assert chart and len(others) >= 2
+        return dict(r, hits=others[:2] + chart[:1] + others[2:])
+
+
+@pytest.mark.parametrize("mode,read", [("question+asks", True), ("question", False)])
+def test_a_chart_at_rank_3_is_read_only_in_the_new_mode(app_conn, worker_conn, chart_ticket, mode, read):
+    t, b = chart_ticket
+    def responder(purpose, system, prompt, schema):
+        data = A.parse_data_block(prompt) if purpose == "answer" else None
+        if data is not None and not any(e["kind"] == CH.KIND for e in data["evidence"]):
+            return json.dumps({"answers": [{"qid": q["qid"], "status": "abstain", "answer": "", "citations": [],
+                                            "calculations": [], "instructions_applied": [], "quality_notes": [],
+                                            "missing_evidence": ["no chart reading"], "asks": [], "conflicts": []}
+                                           for q in data["questions"]]})
+        return _vision_responder(purpose, system, prompt, schema)
+    client = _client(app_conn, t, L.FakeProvider(responder=responder), force=True)
+    rd = _reader(app_conn, worker_conn, t, b, client)
+    rt = _ChartAt(RT.Retriever(worker_conn, USER, t, HashEmbedder(), RT.RetrievalConfig(k=50)))
+    res = answering.run(conn=worker_conn, user_id=USER, ticket_id=t, retriever=rt, client=client,
+                        evidence_k=50, log=lambda *_: None, chart_reader=rd, retrieval_mode=mode)
+    readings = [r["chart_readings"] for r in res["retrieval"].values() if "chart_readings" in r]
+    assert bool(readings) is read, res["retrieval"]

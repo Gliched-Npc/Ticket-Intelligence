@@ -165,11 +165,14 @@ def flash_lite_model() -> str:
 
 
 def load_defaults() -> dict:
-    """Preselected provider, model and embedder, from ui/defaults.json."""
+    """Preselected provider, model, embedder and chart reading, from ui/defaults.json."""
     d = load_json(DEFAULTS_PATH)
     if not isinstance(d, dict):
         raise ValueError("ui/defaults.json is missing or not an object")
-    return {k: d[k] for k in ("provider", "model", "embedder") if k in d}
+    out = {k: d[k] for k in ("provider", "model", "embedder") if k in d}
+    if "read_charts" in d:
+        out["read_charts"] = d["read_charts"] is True
+    return out
 
 
 def gemini_key_present() -> bool:
@@ -775,7 +778,8 @@ def _check_provider(provider: str, embedder: str, model) -> str | None:
 
 
 def start_answer_job(sha: str, provider: str, embedder: str, model: str | None = None,
-                     file_name: str | None = None, size: int | None = None, attempts: list | None = None) -> dict:
+                     file_name: str | None = None, size: int | None = None, attempts: list | None = None,
+                     read_charts: bool = False) -> dict:
     profile = _check_provider(provider, embedder, model)
     cmd = [PIPELINE_PY, "-I", ANSWER_SCRIPT, "--eml", _vault_eml(sha), "--provider", provider,
            "--questions", "auto", "--user", ui_user(), "--embedder", embedder, "--out-root", out_root()]
@@ -783,10 +787,13 @@ def start_answer_job(sha: str, provider: str, embedder: str, model: str | None =
         cmd += ["--profile", profile, "--no-fallback"]
     if ui_database():
         cmd += ["--database", ui_database()]
+    if read_charts and provider == "gemini":
+        cmd += ["--read-charts"]                 # chart images go to the Gemini vision model
     name = os.path.basename(str(file_name))[:120] if file_name else f"{sha[:12]}.eml"
     meta = {"sha": sha, "provider": provider, "model": model if provider == "gemini" else provider,
             "embedder": embedder, "file_name": name, "size": int(size) if size is not None else None,
-            "cmd_profile": profile, "no_fallback": profile is not None, "attempts": attempts or []}
+            "cmd_profile": profile, "no_fallback": profile is not None, "attempts": attempts or [],
+            "read_charts": bool(read_charts and provider == "gemini")}
     return _start("answer", cmd, meta)
 
 
@@ -815,7 +822,7 @@ def retry_job(job: dict) -> dict:
     rec = load_job(job["job_id"]) or job
     new = start_answer_job(rec["sha"], "gemini", rec["embedder"], model=flash_lite_model(),
                            file_name=_f(rec, "file_name"), size=_f(rec, "size"),
-                           attempts=list(_f(rec, "attempts", [])))
+                           attempts=list(_f(rec, "attempts", [])), read_charts=bool(_f(rec, "read_charts", False)))
     rec["retried_by"] = new["job_id"]
     save_job(rec)
     return new

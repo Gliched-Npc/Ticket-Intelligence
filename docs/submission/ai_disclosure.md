@@ -33,8 +33,13 @@ sent 0). Each replay row in `tg.llm_calls` names its original call
 **What was sent.** For the real email: the text of the assessment email
 thread (call 1, and as evidence in call 2) and text chunks of the attached HM
 Treasury Annual Report and Accounts 2024-25, a public document (call 2). For
-the synthetic tickets: synthetic email text and synthetic document text. No
-images were sent (chart reading is off by default and was never run). The
+the synthetic tickets: synthetic email text and synthetic document text. For the
+submitted answers no images were sent. Chart reading was off; it is still
+off by default (`--read-charts`, or the dashboard switch under Advanced).
+On 13 Dec 2026 it was tried once on the real ticket after the submission.
+Two chart crops of the public report (the page-7 "at a glance" graphic and
+Figure 2 on page 49) were sent to gemini-3.5-flash-lite: run
+`20261213T055330Z-fe7cb2`. The
 API key is never placed in a prompt; a prompt that contains it is refused.
 
 **Cost.** 0. Free tier, no billing account.

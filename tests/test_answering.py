@@ -1763,3 +1763,18 @@ def test_footnotes_of_a_retrieved_table_are_added():
 def test_retrieval_mode_is_checked():
     with pytest.raises(ValueError, match="retrieval_mode"):
         answering.run(conn=None, user_id="u", ticket_id="t", retriever=None, client=None, retrieval_mode="asks")
+
+
+def test_a_figure_named_by_the_question_is_added():
+    """Real ticket: Q5 names Figure 2; its chart (page 49, caption 'Figure 2: HM
+    Treasury Group Assets...') was not in Q5's evidence."""
+    def chart(cid, caption):
+        return {"chunk_id": cid, "kind": "chart", "page_physical": 49, "part_id": "p",
+                "text": f"Section: x\nChart or image on page 49: not read.\nNearby caption: {caption}\nOCR text ..."}
+    ch = {c["chunk_id"]: c for c in [chart("f2", "Figure 2: Group assets (£bn)"), chart("f12", "Figure 12: Other"),
+                                     chart("c3", "Chart 3 - Debt"), chart("none", "none found")]}
+    assert answering.named_figures("Compare the total shown in Figure 2 with the statements.", ch, []) == ["f2"]
+    assert answering.named_figures("See fig. 2 and Chart 3.", ch, []) == ["f2", "c3"]
+    assert answering.named_figures("What were total assets?", ch, []) == []
+    assert answering.named_figures("Figure 2 again", ch, ["f2"]) == []            # already in the evidence
+    assert answering.named_figures("Figure 21", ch, []) == []

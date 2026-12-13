@@ -114,6 +114,32 @@ def footnotes_for(ids: list[str], chunks: dict, limit: int = 3) -> list[str]:
     return out
 
 
+_FIGURE_REF = re.compile(r"\b(figure|fig\.?|chart|graph|exhibit)\s*(\d{1,3}[a-z]?)\b", re.I)
+_CAPTION = re.compile(r"^Nearby caption:\s*(.*)$", re.M)
+CHART_TOP_N = 3      # a chart this high in a question's evidence is read (when chart reading is on)
+
+
+def named_figures(text: str, chunks: dict, ids: list[str]) -> list[str]:
+    """Chart chunks whose caption starts with a figure the text names
+    ("Compare ... shown in Figure 2" -> the chart captioned "Figure 2: ...").
+    Found on the real ticket: Q5 names Figure 2, whose chart chunk (page 49)
+    was not in Q5's evidence."""
+    want = {(("figure" if k.lower().startswith("fig") else k.lower()), n.lower())
+            for k, n in _FIGURE_REF.findall(text)}
+    if not want:
+        return []
+    out = []
+    for cid, c in chunks.items():
+        if c["kind"] != "chart" or cid in ids:
+            continue
+        m = _CAPTION.search(c["text"])
+        cap = _FIGURE_REF.match(m.group(1).strip()) if m else None
+        if cap and (("figure" if cap.group(1).lower().startswith("fig") else cap.group(1).lower()),
+                    cap.group(2).lower()) in want:
+            out.append(cid)
+    return out
+
+
 def run(*, conn, user_id: str, ticket_id: str, retriever, client: L.LLMClient,
         evidence_k: int = 8, log=print, after_retrieval=None, chart_reader=None,
         earlier_questions: str = "skip", retrieval_mode: str = "question+asks") -> dict:
@@ -192,9 +218,10 @@ def run(*, conn, user_id: str, ticket_id: str, retriever, client: L.LLMClient,
                 ask_recs[k["ask_id"]] = {"query": k["quote"], "top_weak": rk["top_weak"], "hits": lk}
             ids = merge_ranked(lists, evidence_k)
         notes = footnotes_for(ids, chunks) if retrieval_mode == "question+asks" else []
-        ids = ids + notes
+        figs = named_figures(q["quote"], chunks, ids + notes) if retrieval_mode == "question+asks" else []
+        ids = figs + ids + notes          # a figure the question names comes first
         ranked[q["qid"]] = ids
-        retrieval[q["qid"]] = {"mode": retrieval_mode, "evidence": ids, "asks": ask_recs, "footnotes_added": notes,
+        retrieval[q["qid"]] = {"mode": retrieval_mode, "evidence": ids, "asks": ask_recs, "footnotes_added": notes, "named_figures_added": figs,
                                "top_weak": r["top_weak"], "rounds": len(r["rounds"]),
                                "rerank": r["rerank"], "timings_ms": r["timings_ms"],
                                "round_log": [{k: v for k, v in rd.items() if k != "query"} for rd in r["rounds"]],
@@ -205,23 +232,25 @@ def run(*, conn, user_id: str, ticket_id: str, retriever, client: L.LLMClient,
     if after_retrieval is not None:
         after_retrieval()
 
-    # --- optional chart reading (top evidence is a chart) --------------------
+    # --- optional chart reading (a chart high in the evidence) ----------------
     chart_events = []
     if chart_reader is not None:
         t0 = time.perf_counter()
+        top_n = CHART_TOP_N if retrieval_mode == "question+asks" else 1   # 1: as before, for replays
         for q in ext.questions:
             ids = ranked[q["qid"]]
-            if not ids or chunks[ids[0]]["kind"] != "chart":
-                continue
-            reading = chart_reader.read(chunks[ids[0]])
-            if reading is not None:
-                chunks[reading["chunk_id"]] = reading
-                ranked[q["qid"]] = [ids[0], reading["chunk_id"]] + ids[1:]
-                retrieval[q["qid"]]["chart_reading"] = reading["chunk_id"]
+            for cid in [c for c in ids[:top_n] if chunks[c]["kind"] == "chart"]:
+                reading = chart_reader.read(chunks[cid])
+                if reading is not None:
+                    chunks[reading["chunk_id"]] = reading
+                    i = ranked[q["qid"]].index(cid)
+                    ranked[q["qid"]] = ranked[q["qid"]][:i + 1] + [reading["chunk_id"]] + ranked[q["qid"]][i + 1:]
+                    retrieval[q["qid"]].setdefault("chart_readings", []).append(reading["chunk_id"])
         chart_events = list(chart_reader.events)
         tick("chart_reading", t0)
-        log(f"charts: {len(chart_events)} chart(s) at the top of a question's evidence: "
-            + "; ".join(e["event"] for e in chart_events) if chart_events else "charts: none at the top")
+        log(f"charts: {len(chart_events)} chart event(s) in the top {top_n} of a question's evidence: "
+            + "; ".join(e["event"] for e in chart_events) if chart_events else
+            f"charts: none in the top {top_n} of any question's evidence")
 
     # --- call 2: one consolidated answering call -----------------------------
     t0 = time.perf_counter()
