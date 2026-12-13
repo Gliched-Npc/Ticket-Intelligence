@@ -59,11 +59,16 @@ def _restore(pack: A.Pack, meta: dict) -> str:
 
 
 def run(*, conn, user_id: str, ticket_id: str, retriever, client: L.LLMClient,
-        evidence_k: int = 8, log=print, after_retrieval=None, chart_reader=None) -> dict:
+        evidence_k: int = 8, log=print, after_retrieval=None, chart_reader=None,
+        earlier_questions: str = "skip") -> dict:
     """after_retrieval(): called once retrieval is done and before call 2,
     e.g. to release GPU workers so a local model has the memory.
     chart_reader: a ticketgate.charts.ChartReader to read the chart that is a
-    question's top evidence (off when None)."""
+    question's top evidence (off when None).
+    earlier_questions: "skip" (answer.select_questions) or "answer" (every
+    question of the thread, as before task 7; for replaying older runs)."""
+    if earlier_questions not in ("skip", "answer"):
+        raise ValueError("earlier_questions must be 'skip' or 'answer'")
     t_all = time.perf_counter()
     times: dict[str, float] = {}
     calls: list[dict] = []
@@ -94,7 +99,8 @@ def run(*, conn, user_id: str, ticket_id: str, retriever, client: L.LLMClient,
         ext2, parse_problem2 = _parse_extract(res2.text, thread)
         if parse_problem2 is None and len(ext2.questions) >= len(ext.questions):
             ext, parse_problem = ext2, None
-    ext.questions, ext.earlier = A.select_questions(ext.questions, thread)
+    if earlier_questions == "skip":
+        ext.questions, ext.earlier = A.select_questions(ext.questions, thread)
     if ext.earlier:
         log(f"extraction: {len(ext.earlier)} question(s) from earlier messages not answered separately: "
             + ", ".join(q["qid"] for q in ext.earlier))

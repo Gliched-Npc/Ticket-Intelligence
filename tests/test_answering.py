@@ -1660,3 +1660,69 @@ def test_earlier_questions_are_kept_when_the_latest_message_asks_none():
     qs = [_q("Q1", "M2", "Can you confirm which year to use?")]
     kept, earlier = A.select_questions(qs, _thread3("Please use the 2031 figures."))
     assert [q["qid"] for q in kept] == ["Q1"] and earlier == []
+
+
+# --- Python's own check for a conflict the model did not report (task 7 review fixes) --
+
+def _two_sources(other_text):
+    chunks = [_chunk("p", "In 2024-25, GDP per capita growth was 0.2%, after a fall in 2023-24.", page=18),
+              _chunk("s", other_text, page=3)]
+    pack, prompt = _pack(chunks)
+    lab = {cid: k for k, cid in pack.labels.items()}
+    return pack, prompt, lab["p"], lab["s"]
+
+
+def _gdp_answer(P, S, conflicts=None):
+    claim = _claim(P, "GDP per capita growth was 0.2%", text="GDP per capita growth was 0.2%.", value="0.2%")
+    return _ans(answer=f"GDP per capita growth was 0.2% ({P}).", citations=[P, S], asks=_asks(claim),
+                conflicts=conflicts or [])
+
+
+def test_an_unreported_conflict_in_the_evidence_is_flagged_but_the_status_kept():
+    pack, prompt, P, S = _two_sources("Summary: GDP per capita growth was 0.4% for the year.")
+    (a,) = _verify(pack, prompt, _gdp_answer(P, S))
+    hits = [f for f in a["flags"] if V.FLAG_UNREPORTED_CONFLICT in f]
+    assert len(hits) == 1 and f"{P} gives 0.2%" in hits[0] and f"{S} gives 0.4%" in hits[0], a["flags"]
+    assert a["status"] == "answered"                                   # a heuristic: flag only
+
+
+@pytest.mark.parametrize("other", [
+    "Summary: GDP per capita growth was 0.2% for the year.",           # same value
+    "Summary: RHDI per capita growth was 2.9% for the year.",          # another measure
+    "Summary: GDP per capita growth was 4 places higher.",             # different unit (no %)
+    "GDP per capita growth (%)\n0.4% | -0.9%",                         # label and value apart: not linked
+])
+def test_no_conflict_flag_without_the_same_measure_and_unit(other):
+    pack, prompt, P, S = _two_sources(other)
+    (a,) = _verify(pack, prompt, _gdp_answer(P, S))
+    assert not [f for f in a["flags"] if V.FLAG_UNREPORTED_CONFLICT in f], a["flags"]
+
+
+def test_no_unreported_flag_when_the_model_reported_the_conflict():
+    pack, prompt, P, S = _two_sources("Summary: GDP per capita growth was 0.4% for the year.")
+    conf = {"measure": "GDP per capita growth", "value_a": "0.2%", "citation_a": P,
+            "quote_a": "GDP per capita growth was 0.2%", "value_b": "0.4%", "citation_b": S,
+            "quote_b": "GDP per capita growth was 0.4%"}
+    ans = _gdp_answer(P, S, [conf])
+    ans["answer"] = f"GDP per capita growth was 0.2% ({P}), but 0.4% in the summary ({S})."
+    (a,) = _verify(pack, prompt, ans)
+    assert not [f for f in a["flags"] if V.FLAG_UNREPORTED_CONFLICT in f], a["flags"]
+
+
+def test_table_text_is_not_compared_for_unreported_conflicts():
+    """Real Financial ticket (13 Dec replay): table header words repeated
+    across tables gave three false 'possible conflict' flags."""
+    chunks = _table([("Total", ("39,460,378", "1,000"))], cols=("Outturn vs Estimate saving/excess Total", "x"))
+    chunks.append(_chunk("s", "Outturn vs Estimate saving/excess Total 79,980,450", kind="table", page=5))
+    pack, prompt = _pack(chunks)
+    lab = {cid: k for k, cid in pack.labels.items()}
+    R0 = lab["r0"]
+    cl = _claim(R0, "Outturn vs Estimate saving/excess Total: 39,460,378", text="The total is 39,460,378.",
+                value="39,460,378", row_label="Total", column_header="Outturn vs Estimate saving/excess Total")
+    (a,) = _verify(pack, prompt, _ans(answer="The total is 39,460,378.", citations=[R0, lab["s"]], asks=_asks(cl)))
+    assert not [f for f in a["flags"] if V.FLAG_UNREPORTED_CONFLICT in f], a["flags"]
+
+
+def test_earlier_questions_option_is_checked():
+    with pytest.raises(ValueError, match="earlier_questions"):
+        answering.run(conn=None, user_id="u", ticket_id="t", retriever=None, client=None, earlier_questions="all")

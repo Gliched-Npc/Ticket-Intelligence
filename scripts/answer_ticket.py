@@ -331,6 +331,10 @@ def main() -> int:
     ap.add_argument("--force", action="store_true", help="send even if an identical call is recorded")
     ap.add_argument("--embedder", choices=["worker", "hash"], default="worker")
     ap.add_argument("--no-rerank", action="store_true")
+    ap.add_argument("--earlier-questions", choices=["skip", "answer"], default="skip",
+                    help="skip (default): questions of earlier messages are answered only if the latest message "
+                         "asks none or points to them; answer: every question of the thread (packs made before "
+                         "13 Dec 2026, to replay them)")
     ap.add_argument("--replay-only", action="store_true",
                     help="no network and no API key: token counts and answers only from recorded calls; "
                          "a call with no record stops the run (needs --reuse)")
@@ -478,7 +482,8 @@ def main() -> int:
             try:
                 result = answering.run(conn=conn, user_id=args.user, ticket_id=ticket, retriever=rt,
                                        client=client, evidence_k=args.evidence_k, log=log,
-                                       after_retrieval=release_workers, chart_reader=reader)
+                                       after_retrieval=release_workers, chart_reader=reader,
+                                       earlier_questions=args.earlier_questions)
             except (answering.AnsweringError, L.AllModelsFailed) as exc:
                 _, _, stop = RC.stop_run(args.out_root, ticket, "answering", client.scrub(str(exc)), run=run,
                                          extra={"ticket": ticket, "build_id": build_id,
@@ -542,7 +547,7 @@ def main() -> int:
                     f"{args.provider}" + (f" --profile {profile}" if args.provider == "gemini" else "")
                     + f" --questions auto --user {args.user}"
                     + (" --no-fallback" if args.no_fallback else "")
-
+                    + f" --earlier-questions {args.earlier_questions}"
                     + (" --read-charts" if args.read_charts else ""))
         meta = {
             "email": {"path": args.eml, "sha256": email_sha, "bytes": email_size,

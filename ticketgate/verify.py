@@ -59,6 +59,7 @@ FLAG_ASKS = "not every ask is supported: status downgraded from answered to part
 FLAG_NO_CLAIM = "no claim could be verified against its quote: downgraded to abstain"
 FLAG_DASH = "a cell printed as a dash or left empty is stated as a number or zero"
 FLAG_CONFLICT = "source conflict reported"
+FLAG_UNREPORTED_CONFLICT = "possible source conflict not reported by the model"
 WITHHELD = "[withheld: it contained internal system details]"
 KIND_CHART_READING = "chart_reading"
 
@@ -954,6 +955,71 @@ def check_conflicts(a: dict, ctx: _Ctx) -> tuple[list[dict], list[str], list[str
     return out, flags, cites
 
 
+_LEAD_WORD = re.compile(r"[A-Za-z0-9][A-Za-z0-9'\-]*")
+
+
+def _lead_before(text: str, start: int) -> list[str]:
+    """The words right before position start, back to the start of the
+    sentence or line (at most 6). Empty if another number is in between."""
+    before = re.split(r"[.;:!?](?=\s)|[|\n]", text[:start])[-1]
+    words = _LEAD_WORD.findall(before.casefold())
+    if any(re.fullmatch(r"[\d.,]+", w) for w in words[-6:]):
+        return []
+    return words[-6:]
+
+
+def unreported_conflicts(a: dict, ctx: _Ctx) -> list[str]:
+    """Python's own check for a conflict the model did not report. A verified
+    claim states "<lead words> N"; another item of the evidence sent to the
+    model states the same lead words (3 to 6, back to the start of the
+    sentence) followed by a different number with the same unit. It only
+    flags (heuristic); the status is not changed. It cannot link a label and
+    a value that sit in different items (for example an infographic whose
+    label and number were read as separate chunks)."""
+    reported = set()
+    for cf in a["conflicts"] if "conflicts" in a and isinstance(a["conflicts"], list) else []:
+        for side in ("a", "b"):
+            for n in _quantities(cf[f"value_{side}"] if f"value_{side}" in cf else ""):
+                reported.add(n["value"])
+    flags, seen = [], set()
+
+    def prose(label: str) -> bool:
+        # Table text is left out: repeated header words ("Outturn vs Estimate
+        # Total") are not a measure, and table values are checked cell by cell.
+        ch = ctx.chunk_of(label)
+        return ch is None or ch["kind"] not in ("table", "table_row")
+    others = [k for k in sorted(ctx.in_prompt) if ctx.text_of(k) and prose(k)]
+    for k in a["asks"] if "asks" in a else []:
+        for r in k["claims"]:
+            cl = r["claim"]
+            if not r["verified"] or not prose(cl["citation"]):
+                continue
+            q = norm_quote(cl["quote"])
+            for n in numbers_in(q):
+                if n["value"] is None or n["value"] in reported:
+                    continue
+                lead = _lead_before(q, n["start"])
+                if len(lead) < 3:
+                    continue
+                pat = re.compile(r"(?<![\w])" + r"[^\w%]+".join(re.escape(w) for w in lead) + r"[^\w%]{1,4}"
+                                 r"(?P<v>[-\u2212(]?\s*[£$€]?\s*\d[\d,]*(?:\.\d+)?\s*\)?\s*(?:%|per\s*cent)?)",
+                                 re.I)
+                for other in others:
+                    if other == cl["citation"]:
+                        continue
+                    for m in pat.finditer(norm_quote(ctx.text_of(other))):
+                        (o,) = _quantities(m.group("v")) or [None]
+                        if o is None or o["value"] == n["value"] or (o["suffix"] == "%") != (n["suffix"] == "%"):
+                            continue
+                        key = (cl["citation"], n["value"], other, o["value"])
+                        if key in seen:
+                            continue
+                        seen.add(key)
+                        flags.append(f"{FLAG_UNREPORTED_CONFLICT}: {cl['citation']} gives {n['raw']} after "
+                                     f"'{' '.join(lead)}', {other} gives {m.group('v').strip()}")
+    return flags
+
+
 def dash_violations(answer: str, cited: dict, ctx: _Ctx) -> list[str]:
     """A3 over the answer text: a sentence that names the row of a cited dash
     or empty cell and states 0, zero or nil for it."""
@@ -1078,6 +1144,7 @@ def verify_answers(obj: dict, pack: A.Pack, prompt: str, *, reduced: set, fallba
         flags += ask_flags
         a["conflicts"], conf_flags, _ = check_conflicts(a, ctx)
         flags += conf_flags
+        flags += unreported_conflicts(a, ctx)
         n_verified = sum(1 for k in a["asks"] for r in k["claims"] if r["verified"])
         # 3. status integrity
         if a["status"] != "abstain" and not cites:

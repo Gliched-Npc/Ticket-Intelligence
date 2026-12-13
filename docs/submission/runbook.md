@@ -100,8 +100,17 @@ One command runs everything, from the raw email to the answer pack:
 ## 4. Replay the recorded answers (no network, no API key)
 
 ```sh
-.venv/Scripts/python -I scripts/answer_ticket.py --eml "test_email/Financial_Review_Incoming_Email.eml" --provider gemini --profile live_alt --questions auto --user answer-cli --no-fallback --reuse --ticket 592db799-d251-47b1-b3d1-6d2cc904fbd4 --replay-only
+.venv/Scripts/python -I scripts/answer_ticket.py --eml "test_email/Financial_Review_Incoming_Email.eml" --provider gemini --profile live_alt --questions auto --user answer-cli --no-fallback --earlier-questions answer --reuse --ticket 592db799-d251-47b1-b3d1-6d2cc904fbd4 --replay-only
 ```
+
+`--earlier-questions answer` is needed for this pack. It was made before
+13 Dec 2026, when a question quoted from an earlier message (its Q10) was
+still answered as a ticket question. Without the option, the answering
+prompt differs and nothing can be replayed. Packs made since then write
+the option into their own reproduce line. The checks have changed since
+the pack was made, so a replay can differ in its flags. On 13 Dec the only
+difference was that one false sign flag on Q3 ("a decrease of £1,912m")
+was gone.
 
 This is the reproduce line the final run wrote (`answers/answers.md`,
 "Reproduce"). The short form `python scripts/answer_ticket.py --replay-only

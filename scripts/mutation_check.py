@@ -338,6 +338,10 @@ MUTATIONS_5E += [
     ("V12", "a period spelled out (Quarter 3) is not matched to Q3", VERIFY,
      "    if cl[\"period\"].strip() and f\" {norm_period(cl['period'])} \" not in f\" {where} \":",
      "    if cl[\"period\"].strip() and f\" {norm_label(cl['period'])} \" not in f\" {where} \":"),
+    ("V13", "table header words are compared for unreported conflicts", VERIFY,
+     "        return ch is None or ch[\"kind\"] not in (\"table\", \"table_row\")", "        return True"),
+    ("V14", "an unreported conflict in the evidence is not flagged", VERIFY,
+     "        flags += unreported_conflicts(a, ctx)\n", ""),
 ]
 TESTS_5E = TESTS_5D + ["tests/test_figure_geometry.py", "tests/test_chunk_hygiene.py", "tests/test_rag_db.py",
                          "tests/test_reread.py"]

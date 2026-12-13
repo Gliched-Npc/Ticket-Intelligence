@@ -608,3 +608,55 @@ Real run, old vs new code over 153 tables: **no status changed.** Page 31
 is still FAIL on one other check: a row-across sum in its "Of which" row
 against a column whose header OCR read as "Total 611", a real reading
 problem that stays flagged.
+
+### Fix J: Python flags a source conflict the model did not report; replay of old packs restored
+
+**Conflicts.** The model reports conflicts itself, and Python only checks
+the ones it reports, so an unreported one went unseen (limitation #9).
+
+New `verify.unreported_conflicts`:
+- for a verified claim stating "<lead words> N", it looks for another item
+  of the evidence sent to the model with the same lead words (3 to 6, back
+  to the start of the sentence) and a different number in the same unit;
+- it adds the flag "possible source conflict not reported by the model:
+  C1 gives …, C7 gives …";
+- the status is not changed, because this is a heuristic;
+- it compares prose only (paragraphs, figure text, charts, emails). Table
+  text is left out: its header words repeat across tables, and table values
+  are already checked cell by cell.
+
+Honest limit: the real example (GDP per capita growth, 0.4% in the
+infographic vs 0.2% in the paragraph) is **not** caught. On page 18 the
+infographic's label "GDP per capita growth (%)" and its numbers "0.4% |
+-0.9%" were read into separate chunks, so nothing links the label to 0.4%.
+Only reading the graphic as a whole (charts with a vision model) can fix
+that.
+
+Debugging on real data: replaying the submitted Financial run found three
+false flags in Q6, all from table header words ("Outturn vs Estimate
+saving/excess Total"). That is why table text is now left out. After that
+change: no conflict flags on the Financial or the Route replay.
+
+**Replay of the submitted pack (regression from Fix H, found and fixed).**
+The runbook's replay line no longer worked. The submitted run answered a
+quoted Q10 as a ticket question; Fix H sets it aside, so the answering
+prompt changed and nothing could be replayed.
+- New option `--earlier-questions {skip,answer}`, default `skip`.
+  `answering.run(earlier_questions=...)`.
+- Every new pack writes the option into its reproduce line.
+- The runbook's line for the submitted pack now has
+  `--earlier-questions answer`.
+
+Replay of the submitted pack with it: 0 calls sent, **5 answered / 5
+partly, the same as the submitted run**. The only difference in flags: the
+false sign flag on Q3 ("a decrease of £1,912m (−£1,912m)") is gone (Fix G).
+(Earlier notes quoting 6/4 for the final run referred to a different run;
+the submitted run `c346d9` is 5/5.)
+
+Tests:
+- 4 for conflicts: same value, another measure, another unit, label and
+  value apart; model reported; table text;
+- the option value is checked.
+
+Mutations V13 and V14: 2/2 killed. Full suite 702 passed, 4 skipped. UI
+68 passed, 1 skipped.
