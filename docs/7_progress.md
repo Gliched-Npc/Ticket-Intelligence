@@ -660,3 +660,47 @@ Tests:
 
 Mutations V13 and V14: 2/2 killed. Full suite 702 passed, 4 skipped. UI
 68 passed, 1 skipped.
+
+### Fix K: nested table headers go to the structure reader
+
+Prakash, point 3: "column positions alone cannot establish hierarchical
+table relationships."
+
+Debugged on the real page 109:
+- Stage 1, which goes by word positions, gave columns like "Voted |
+  Outturn Non- Voted | Total | Voted | Estimate Non- Voted | Total". The
+  group header "Outturn" sits centred over its middle column, so position
+  put it on that one column.
+- Stage 2 (PaddleOCR-VL, OTSL) read the nesting correctly ("Outturn" spans
+  3 cells above Voted / Non-Voted / Total). The stored chunk already uses
+  it: "Outturn Voted | Outturn Non-Voted | Outturn Total | Estimate Voted
+  …".
+- So the hierarchy works where stage 2 runs. The gap was tables accepted
+  by stage 1 alone: stage 1 collects spanning header words but never uses
+  them.
+- Page 109 itself stays `failed`. In the model's own output, the header
+  rows do not line up with the data columns (3 leaves under "Outturn vs
+  Estimate", 2 data columns). That is a reading problem, correctly flagged.
+
+Fix: a new stage-1 escalation rule, `header_hierarchy`
+(`extraction/tables_rebuild.escalation`, copy and live, manifest updated).
+A table whose header has spanning words, or whose value columns repeat a
+label, is sent to stage 2 instead of being guessed from positions.
+
+Cost, measured on the real run (offline, read-only): the rule fires on 39
+of 153 tables. 28 were escalated anyway, so 11 are new stage-2 reads, about
+15 s each (under 3 minutes on the 254-page document). The new ones are real
+nested headers, for example "Departmental Group" under two year columns
+(pages 156, 157, 181) and "Heritage NRAM / Total" groups (pages 232, 235,
+237).
+
+The frozen run is not re-analysed; this applies to new extractions.
+
+Not covered: text-layer PDFs (NativeTextAdapter) have no stage 2, and their
+header nesting was not changed. Where labels repeat there, a table claim
+must still name the period (Fix G), so an ambiguous column cannot be
+verified by mistake.
+
+Tests in `tests/test_table_arithmetic.py`: a flat header stays with stage
+1; repeated leaves, the same label (case and spacing aside), and a spanning
+header each go to stage 2. Full suite: 706 passed, 4 skipped.

@@ -61,9 +61,9 @@
  },
  {
   "file": "tables_rebuild.py",
-  "work_extract_sha256": "a2eee46aea65710484740ac4fd0355d7354da2660ff91fbc5456a9278203bb24",
+  "work_extract_sha256": "13c1857f5e80b5dc5c850a92435c63b99a37cda40185d5b621fb4d0974ecc60f",
   "crlf_converted": true,
-  "copy_sha256": "ab66ffcd6f9a51f085da36aaf8ec52d74664444a5d19ee8cc2e9dc799270142c"
+  "copy_sha256": "ad498b56d5ee2575366c295dcb8c447743f29b2cf0732aeb5f07de9a35b51bfd"
  },
  {
   "file": "test_report.py",

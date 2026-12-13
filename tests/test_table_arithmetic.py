@@ -167,3 +167,27 @@ def test_text_layer_check_skips_of_which_rows():
     bad = copy.deepcopy(SPEND)
     bad[3] = ("Total spend:", ["213", "395"])
     assert D.check_total_rows(_reading(bad, ["Q3", "Q4"])) == "FAIL"
+
+
+# --- nested headers go to the structure reader, not guessed from positions ----------
+
+def _tb(labels, spanning=()):
+    return {"rows": [], "header_columns_total": len(labels) + 1, "table_model_columns": None,
+            "columns_from_x_total": len(labels) + 1, "arithmetic": {"status": "PASS", "n_pass": 1, "n_counted": 1},
+            "min_line_score": 0.99, "unread_marks_total": 0, "glued_numbers_split": [], "unparsed_value_tokens": [],
+            "column_header_labels": list(labels), "header_spanning_labels": list(spanning)}
+
+
+def test_a_flat_header_stays_with_stage_1():
+    e = T.escalation(_tb(["2031-32", "2030-31"]), 0.5)
+    assert e["stage2"] is False and "header_hierarchy" not in e["triggered"]
+
+
+@pytest.mark.parametrize("labels,spanning", [
+    (["Voted", "Non-Voted", "Total", "Voted", "Non-Voted", "Total"], []),   # leaves repeat under two groups
+    (["Departmental Group", "departmental  group"], []),                   # same label, spacing/case aside
+    (["Voted", "Total"], ["Outturn"]),                                     # a header over two columns
+])
+def test_nested_headers_go_to_stage_2(labels, spanning):
+    e = T.escalation(_tb(labels, spanning), 0.5)
+    assert e["stage2"] is True and e["triggered"] == ["header_hierarchy"], e

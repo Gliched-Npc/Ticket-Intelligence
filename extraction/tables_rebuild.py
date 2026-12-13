@@ -607,6 +607,13 @@ def escalation(tb, low_conf):
              f"min value-line OCR score {tb['min_line_score']}; printed marks in empty slots not read by OCR: {um}")
         mp = tb["glued_numbers_split"] + tb["unparsed_value_tokens"]
         rule("merged_number_pattern", mp, mp[:8])
+        # Nested headers ("Outturn" over Voted / Non-Voted / Total): word positions
+        # alone cannot say which leaf columns a group header covers, so such a
+        # table goes to the structure reader (stage 2) instead of being guessed.
+        labs = [" ".join(x.casefold().split()) for x in tb["column_header_labels"] if x and x.strip()]
+        dup = sorted({x for x in labs if labs.count(x) > 1})
+        span = tb["header_spanning_labels"] if "header_spanning_labels" in tb else []
+        rule("header_hierarchy", span or dup, {"spanning": span[:6], "repeated_column_labels": dup[:6]})
     hit = [r["rule"] for r in rules if r["triggered"]]
     return {"stage2": bool(hit), "rules": rules, "triggered": hit,
             "decision": ("escalate: " + ", ".join(hit)) if hit else "stage 1 accepted, rules passed"}
