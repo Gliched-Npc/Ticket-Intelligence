@@ -126,3 +126,44 @@ def test_ferry_change_percent_table_is_no_longer_failed():
     for t in pct:
         assert t.quality_class != "failed"
         assert all(r.arithmetic == "PASS" for r in t.readings.values())
+
+
+# --- "Of which" rows are part of the row above, not addends (task 7 review fixes) -----
+
+SPEND = [  # the real page-31 layout: Pay, its "of which" line, Non-Pay, total
+    ("Spend: Pay", ["202", "393"]),
+    ("Of which for Chair", ["9", "74"]),
+    ("Non-Pay", ["1", "2"]),
+    ("Total spend:", ["203", "395"]),
+]
+
+
+@pytest.mark.parametrize("sub", ["Of which for Chair", "of which: staff", "Of whom contractors",
+                                 "Including agency staff", "Includes VAT", "incl. bonuses"])
+def test_of_which_rows_are_not_addends(sub):
+    rows = copy.deepcopy(SPEND)
+    rows[1] = (sub, rows[1][1])
+    a = T.arithmetic(_rows(rows), ["Q3", "Q4"])
+    assert a["status"] == "PASS", a
+    assert all([1, c] not in [x[:2] for x in chk["addend_cells"]] for chk in a["checks"] for c in (0, 1))
+
+
+def test_a_merged_label_that_ends_in_of_which_still_counts():
+    """'Non-Pay Of which for Chair' is the Non-Pay row with its sub-line merged in;
+    its numbers are Non-Pay's and must stay in the sum."""
+    rows = [("Spend: Pay", ["202"]), ("Non-Pay Of which for Chair", ["1"]), ("Total spend:", ["203"])]
+    assert T.arithmetic(_rows(rows), ["Q3"])["status"] == "PASS"
+
+
+def test_a_wrong_total_still_fails_with_of_which_rows_present():
+    rows = copy.deepcopy(SPEND)
+    rows[3] = ("Total spend:", ["213", "395"])                      # 202 + 1 != 213
+    a = T.arithmetic(_rows(rows), ["Q3", "Q4"])
+    assert a["status"] == "FAIL" and [(c["col"], c["total"]) for c in a["checks"] if not c["pass"]] == [(0, 213.0)]
+
+
+def test_text_layer_check_skips_of_which_rows():
+    assert D.check_total_rows(_reading(SPEND, ["Q3", "Q4"])) == "PASS"
+    bad = copy.deepcopy(SPEND)
+    bad[3] = ("Total spend:", ["213", "395"])
+    assert D.check_total_rows(_reading(bad, ["Q3", "Q4"])) == "FAIL"

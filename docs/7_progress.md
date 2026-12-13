@@ -578,3 +578,33 @@ Live checks (Route ticket b9cb5a15…, reused build):
 - Replayed with the fix (`20261213T045550Z-22628b`, 0 calls sent): 6
   answered / 1 partly (Q3) / 0 abstain. Q2's values checked by hand:
   correct.
+
+### Fix I: "Of which" rows are not addends of a total
+
+Debugged on the real frozen run (read-only):
+- **Page 31.** "Of which for Chair" breaks down the Pay row. It was summed
+  as a separate row, so all three block checks of "Total spend" failed.
+  Without it they check exactly: 202+1=203, 393+2=395, 595+3=598.
+- **Page 222.** Its "Of which" rows come after the total and play no part.
+  Its two failures come from cells the OCR read as blank or "一", so they
+  are not this defect and were not changed.
+
+Rule (`extraction/tables_rebuild.py` copy and live, manifest updated;
+`docmodel.check_total_rows`): a row whose label **starts** with "of
+which", "of whom", "including", "includes" or "incl." is never an addend.
+A merged label such as "Non-Pay Of which for Chair" still counts, because
+its numbers are Non-Pay's.
+
+Tests in `tests/test_table_arithmetic.py`:
+- six sub-row spellings;
+- the merged label still counts;
+- a wrong total still fails;
+- the text-layer copy of the check.
+
+These tests found that "incl." did not match (`\b` after a full stop),
+which was fixed. Full suite: 694 passed, 4 skipped.
+
+Real run, old vs new code over 153 tables: **no status changed.** Page 31
+is still FAIL on one other check: a row-across sum in its "Of which" row
+against a column whose header OCR read as "Total 611", a real reading
+problem that stays flagged.

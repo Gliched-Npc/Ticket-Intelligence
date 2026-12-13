@@ -408,6 +408,9 @@ def _close(total, parts, dec):
 
 
 RATIO_HEADER = re.compile(r"%|\bper\s*cent\b|\bpercent(?:age)?\b", re.I)
+# A row that breaks down the row above ("Of which: staff costs") is part of
+# that row, not another addend of the total.
+SUB_ROW = re.compile(r"^\W*(?:(?:of\s+which|of\s+whom|including|includes)\b|incl\.)", re.I)
 
 
 def ratio_columns(rows, col_labels):
@@ -436,6 +439,7 @@ def arithmetic(rows, col_labels):
              for j, c in enumerate(r["reading_by_x"])] for r in rows]
     has_num = [any(v is not None for v in vr) for vr in vals]
     is_total = [bool(re.search(r"\btotal", r["label"] or "", re.I)) for r in rows]
+    is_sub = [bool(SUB_ROW.search(r["label"] or "")) for r in rows]
     ncol = max((len(v) for v in vals), default=0)
     checks = []
     for i in range(len(rows)):
@@ -448,7 +452,7 @@ def arithmetic(rows, col_labels):
             cands = []
             block, k = [], i - 1
             while k >= 0 and not is_total[k] and has_num[k]:
-                if vals[k][j] is not None:
+                if vals[k][j] is not None and not is_sub[k]:
                     block.append((k, vals[k][j]))
                 k -= 1
             if len(block) >= 2:

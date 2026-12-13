@@ -312,6 +312,8 @@ def find_unit(texts: list[str]) -> tuple[str | None, str | None]:
 
 
 RATIO_HEADER = re.compile(r"%|\bper\s*cent\b|\bpercent(?:age)?\b", re.I)
+# A row that breaks down the row above ("Of which: staff costs") is not an addend.
+SUB_ROW = re.compile(r"^\W*(?:(?:of\s+which|of\s+whom|including|includes)\b|incl\.)", re.I)
 
 
 def ratio_columns(reading: Reading) -> set[int]:
@@ -342,7 +344,7 @@ def check_total_rows(reading: Reading) -> str:
     for i, row in enumerate(reading.rows):
         if not clean_text(row.label).lower().startswith("total"):
             continue
-        above = reading.rows[start:i]
+        above = [r for r in reading.rows[start:i] if not SUB_ROW.search(clean_text(r.label))]
         start = i + 1
         if not above:
             continue
