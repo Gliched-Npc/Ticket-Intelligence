@@ -13,7 +13,11 @@ Each item below states what the records show.
    run on the real ticket it read the page-7 graphic (Q2) and Figure 2
    (Q5). Readings are labelled approximate. A graphic whose label and
    values were extracted as plain text, not as a chart region (page 18,
-   GDP per capita 0.4%), is never sent for reading.
+   GDP per capita 0.4%), is never sent for reading. Similarly, digital
+   text-layer PDFs (`NativeTextAdapter`) extract selectable text only, so
+   embedded images/diagrams inside them (e.g. the `"A practical RAG
+   system"` diagram on ticket `7c55bf4e…`) produce no `chart` chunks and
+   are not sent to Gemini Vision.
 2. **Table quality labels.** The build records 37 of 153 tables as `failed`
    and 37 as `unresolved` (the others: agreed 26, stage1_only 33,
    stage1_selected 3, stage2_selected 17). Numbers from `failed` or
@@ -139,13 +143,20 @@ Each item below states what the records show.
 
 27. During development the real ticket's answers were used to find defects.
     Each fix was first reproduced on synthetic data.
-28. **Evidence of generalisation is thin.** Besides the assessment email,
-    the call record (`tg.llm_calls`, main database) shows 4 synthetic
-    tickets, from 4 different synthetic emails, answered by a live model: 2
-    with Gemini Flash-Lite (a jailbreak ticket and an unseen ferry-report
-    ticket) and 2 with the local `qwen2.5:7b` (Ollama). No other synthetic
-    ticket in the main database had a live model call; the test suite uses
-    the fake provider.
+28. **Evidence of generalisation is still limited (updated 13 Dec).** By the
+    12 Dec submission pack, the main database (`tg.llm_calls`) held 4 synthetic
+    tickets answered by a live model (2 Flash-Lite: jailbreak and unseen
+    ferry report; 2 Ollama `qwen2.5:7b`). On 13 Dec, 3 additional synthetic
+    tickets were run live through the pipeline and dashboard (all `GREEN`,
+    `readback_ok: true`): `Synthetic_Route_Review_WORD.eml` (`8530c289…`,
+    `7 answered` on `gemini-3.8-flash`), an independent ChatGPT-generated
+    case `fictional_llm_eval.eml` (`58157ecf…`, `10 answered` on
+    `gemini-3.8-flash` — **9/10 matched** the independent reference, with Q7
+    missing one layout detail outside `evidence_k=8`), and
+    `RAG_Techniques_Two_Message_Conversation.eml` (`7c55bf4e…`, `1 answered`
+    on `gemini-3.5-flash-lite`, plus 3 Ask follow-ups verifying single-question
+    isolation, table lookup, and clean `abstain`). All 3 new cases used
+    digital text-layer PDFs rather than scanned OCR.
 
 ## Found while building this pack
 

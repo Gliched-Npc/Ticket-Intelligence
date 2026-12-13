@@ -865,3 +865,34 @@ Tests:
 
 Full suite 725 passed, 4 skipped. UI 70 passed, 1 skipped.
 `docs/submission/ai_disclosure.md` and limitation #1 are updated.
+
+### Ask ordering, UI labels, and unseen synthetic dashboard runs (13 Dec)
+
+Fixes (`7a8c66a`, `386b2b9`, merged to `master`):
+- `AskRetriever.chunks` (`ui/backend.py`) previously appended the dashboard
+  question at `max(positions) + 1`, so `select_questions` treated it as an
+  earlier message and dropped it while re-answering the ticket's original
+  questions. It now sets `thread_position = 0` (`M1`) and shifts existing
+  `email_message` chunks `+1` without mutating the cached chunks.
+- `ui/app.py` now maps progress table headers (`at_s` → `Seconds elapsed`,
+  `event` → `Step`) and internal labels (`answering: call 1 done (...)` →
+  `Question extraction done (...)`) to plain-English labels, adds a `?`
+  tooltip on the Ask box, and explains unextracted non-question inputs clearly.
+
+Tests after merge (`master` `386b2b9`, `CLAMD_TESTS=1`):
+- Backend/DB/ClamAV suite (`.venv`): **691 passed, 1 skipped** (`RUN_SLOW=1`).
+- UI suite (`ui/.venv`): **71 passed** (`test_ui_core.py` 36, `test_ui_app.py` 14,
+  `test_ui_jobs.py` 21).
+
+Live unseen synthetic runs through the dashboard (real ClamAV, GPU `bge-m3` +
+`bge-reranker-v2-m3`, live Gemini, `readback_ok: true`):
+
+| Ticket / Email | Run | Model | Result | Notes |
+|---|---|---|---|---|
+| `Synthetic_Route_Review_WORD.eml` (`8530c289…`) | `20261213T080340Z-ad0160` | `gemini-3.8-flash` | `7 answered` | All 7 questions answered and verified |
+| `fictional_llm_eval.eml` (`58157ecf…`, 3-page native PDF) | `20261213T104113Z-fd0e0c` | `gemini-3.8-flash` | `10 answered` (`249.1 s` total; Call 2 `155.3 s`, Verify `0.11 s`) | Independent ChatGPT-generated case; cross-checked against ChatGPT reference: **9/10 fully matched** (Q5 Python `sum` = `155` matched `$155`; Q4 math `$385+$60=$445` correct, intermediate products `$385`/`$60` flagged as not printed in `C14`; Q7 missed `"north aisle must remain at least 8 feet wide"` because page-1 chunk `eb85beae` ranked outside Q7's `evidence_k=8`) |
+| `RAG_Techniques_Two_Message_Conversation.eml` (`7c55bf4e…`, native PDF) | `20261213T110141Z-ab7c98` | `gemini-3.5-flash-lite` | `1 answered` (`104.4 s`) | 2-message chronology fallback (latest message asked none, answered earlier request); `--read-charts` on, `0` chart calls sent |
+| Ask on `7c55bf4e…` (email summary) | `20261213T110830Z-fe6c0a` | `gemini-3.8-flash` | `1 answered` | Answered only the Ask question (`M1`) from Sam's message |
+| Ask on `7c55bf4e…` (metrics & tables) | `20261213T111703Z-a87ef9` | `gemini-3.8-flash` | `1 partly` (`94.5 s`) | All 6 page-8 metrics + page-12 table found; downgraded to `partly` because claim text stated section numbers `7` and `10` not inside those two quotes |
+| Ask on `7c55bf4e…` (absent hosting cost) | `20261213T111949Z-3c218a` | `gemini-3.5-flash-lite` (fallback) | `1 abstain` | Correctly refused to guess an unstated dollar cost |
+| Ask on `7c55bf4e…` (`"A practical RAG system"` diagram) | `20261213T114319Z-606750` | `gemini-3.5-flash-lite` (fallback) | `1 abstain` | Diagram is an embedded image in a digital text-layer PDF (`NativeTextAdapter` extracts text only, no `chart` chunks); model cleanly abstained instead of guessing |
