@@ -398,6 +398,7 @@ class LLMClient:
         self.params = dict(self.cfg["params"])
         self.disclosure = Disclosure()
         self._count_cache: dict[str, int] = {}
+        self._exhausted_models: set[str] = set()
 
     # --- configuration -----------------------------------------------------
     def chain(self) -> list[ModelSpec]:
@@ -605,6 +606,9 @@ class LLMClient:
                 raise AllModelsFailed(reasons + ["replay-only: no recorded call for this request; nothing sent"])
         # 2. send
         for i, spec in enumerate(chain):
+            if spec.key in self._exhausted_models:
+                reasons.append(f"{spec.key}: daily quota exhausted earlier in this run")
+                continue
             if not self.force:
                 _, prompt, meta, req = built[i]
             else:
@@ -639,12 +643,18 @@ class LLMClient:
                 except (RateLimited, TransientError) as exc:
                     ms = int((time.perf_counter() - t0) * 1000)
                     kind = "rate_limited" if isinstance(exc, RateLimited) else "error"
+                    err_txt = self.scrub(str(exc))
                     self._record(params=params, spec=spec, purpose=purpose, system=system, prompt=prompt, schema=schema,
                                  req=req, outcome=kind, sent=False, attempt=attempt, counted=counted,
                                  latency_ms=ms, fallback=fb, fallback_reason=fb_reason,
-                                 error=self.scrub(str(exc)))
+                                 error=err_txt)
                     self.disclosure.calls_failed += 1
                     self._account_sent(spec, system, prompt, meta, images=images)
+                    daily_exhausted = isinstance(exc, RateLimited) and "exceeded your current quota" in str(exc).lower()
+                    if daily_exhausted:
+                        self._exhausted_models.add(spec.key)
+                        reasons.append(f"{spec.key}: rate_limited (daily quota exhausted: {err_txt})")
+                        break
                     if attempt <= max_retries:
                         waits = self.cfg["retry"]["backoff_seconds"]
                         base_w = waits[min(attempt - 1, len(waits) - 1)]

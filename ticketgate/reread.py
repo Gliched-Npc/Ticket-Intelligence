@@ -459,6 +459,17 @@ def _effect(a: dict, t: dict, rec: dict, *, job: dict | None = None, tiebreaker_
                 )
                 return False
             if c_matches_b and b_vals:
+                ans_norm = re.sub(r"\s+", "", (a["answer"] or "").lower())
+                v_norm = _key(kind, v)
+                b_in_ans = any(_key(kind, y) in ans_norm for y in b_vals)
+                if t["claim"] is not None and b_in_ans and v_norm not in ans_norm:
+                    rec["outcome"] = "agree_tiebreak"
+                    chosen = next((y for y in b_vals if _key(kind, y) in ans_norm), b_vals[0])
+                    a["flags"].append(
+                        f"OCR identifier, 2-of-3 readers agree (Stage-2 + tiebreaker): {chosen} "
+                        f"(overriding Stage-1 OCR typo {v!r})"
+                    )
+                    return False
                 tb_note = f"; tiebreaker agreed with reading B ({', '.join(c_vals)})"
             else:
                 tb_note = f"; tiebreaker read {tb_text!r}"

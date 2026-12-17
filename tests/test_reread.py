@@ -268,3 +268,25 @@ def test_unsupported_asks_and_suffix_updated_when_reread_downgrades():
     RR.apply([a], FakePages(LINES), FakeReader(text="Mail: info.desk@example.test"))
     assert [u["ask_id"] for u in a["unsupported_asks"]] == ["A1", "A2"]
     assert a["answer"].endswith("Not supported by the cited evidence: A1 give address (only partly); A2 old (only partly).")
+
+
+def test_2_of_3_overrides_stage1_quote_typo_when_answer_uses_consensus():
+    lines = [{"text": "Email:help.deskk@example.test", "box": [10, 40, 300, 60]}]
+    a = _answer("help.deskk@example.test", answer_text="Contact help.desk@example.test on page 7.", page=7)
+    a["asks"][0]["claims"][0]["claim"]["quote"] = "Email:help.deskk@example.test"
+    a["unsupported_asks"] = []
+    recs = RR.apply([a], FakePages(lines), FakeReader(text="Email: help.desk@example.test"),
+                    tiebreaker_fn=lambda job: {"text": "help.desk@example.test", "model": "vision-tb"})
+    assert recs and all(r["outcome"] == "agree_tiebreak" for r in recs)
+    assert a["status"] == "answered"
+    assert a["asks"][0]["claims"][0]["verified"] is True
+    assert "neither is chosen" not in a["answer"]
+
+    # Fail-closed check: if answer itself repeated the typo while 2-of-3 disagreed, still downgrade
+    a_bad = _answer("help.deskk@example.test", answer_text="Contact help.deskk@example.test on page 7.", page=7)
+    a_bad["asks"][0]["claims"][0]["claim"]["quote"] = "Email:help.deskk@example.test"
+    a_bad["unsupported_asks"] = []
+    recs_bad = RR.apply([a_bad], FakePages(lines), FakeReader(text="Email: help.desk@example.test"),
+                        tiebreaker_fn=lambda job: {"text": "help.desk@example.test", "model": "vision-tb"})
+    assert recs_bad and recs_bad[0]["outcome"] == "differ"
+    assert a_bad["status"] == "partly"

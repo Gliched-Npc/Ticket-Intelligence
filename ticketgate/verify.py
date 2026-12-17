@@ -1518,6 +1518,15 @@ def unreported_conflicts(a: dict, ctx: _Ctx) -> list[str]:
     def _is_prose_item(ch: dict | None) -> bool:
         return ch is None or ch["kind"] not in ("table", "table_row")
 
+    def _chart_root_id(ch: dict | None) -> str | None:
+        if ch is None:
+            return None
+        if ch["kind"] == "chart":
+            return ch["chunk_id"]
+        if ch["kind"] in (KIND_CHART_READING, "figure_text") and "source_chunk_id" in ch["meta"]:
+            return ch["meta"]["source_chunk_id"]
+        return None
+
     for k in a["asks"] if "asks" in a else []:
         for r in k["claims"]:
             if not r["verified"]:
@@ -1610,13 +1619,8 @@ def unreported_conflicts(a: dict, ctx: _Ctx) -> list[str]:
                     continue
                 if _same_table(src_ch, other_ch):
                     continue
-                if src_ch is not None and src_ch["kind"] == KIND_CHART_READING \
-                        and "source_chunk_id" in src_ch["meta"] \
-                        and src_ch["meta"]["source_chunk_id"] == other_ch["chunk_id"]:
-                    continue
-                if other_ch["kind"] == KIND_CHART_READING \
-                        and src_ch is not None and "source_chunk_id" in other_ch["meta"] \
-                        and other_ch["meta"]["source_chunk_id"] == src_ch["chunk_id"]:
+                src_chart_root = _chart_root_id(src_ch)
+                if src_chart_root is not None and src_chart_root == _chart_root_id(other_ch):
                     continue
                 other_page = (other_ch["part_id"] if "part_id" in other_ch else None, other_ch["page_physical"])
                 same_page = (src_page[1] is not None and src_page == other_page)

@@ -790,3 +790,24 @@ def test_lazy_worker_warm_initializes_once():
     assert calls == ["init"]
     lw.release()
     assert calls == ["init", "close"]
+
+
+def test_daily_quota_429_fast_skips_exhausted_model_on_subsequent_calls():
+    conn = FakeConn()
+    tid = str(uuid.uuid4())
+    cfg = _cfg(
+        fk_a={"provider": "fake", "model_id": "fk-day-a", "daily_cap": 10, "prompt_token_budget": 1000},
+        fk_b={"provider": "fake", "model_id": "fk-day-b", "daily_cap": 10, "prompt_token_budget": 1000},
+    )
+    fake = L.FakeProvider(script=[
+        L.RateLimited("HTTP 429: You exceeded your current quota, please check your plan"),
+        '{"ok": "b1"}',
+        '{"ok": "b2"}',
+    ])
+    c = L.LLMClient(conn, user_id="u", ticket_id=tid, profile="t", config=cfg,
+                    providers={"fake": fake}, sleep=lambda s: None, force=True)
+    r1 = c.call("probe", "sys", {"type": "object"}, _simple())
+    assert r1.model == "fk-day-b" and len(fake.sent) == 2
+    r2 = c.call("probe", "sys", {"type": "object"}, _simple())
+    # Skipped fk-day-a immediately without re-calling or sleeping
+    assert r2.model == "fk-day-b" and len(fake.sent) == 3

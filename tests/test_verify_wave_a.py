@@ -536,3 +536,23 @@ def test_render_pdf_pages_fast_and_rotated(tmp_path):
     w = int.from_bytes(raw[16:20], "big")
     h = int.from_bytes(raw[20:24], "big")
     assert (w, h) == (100, 200)
+
+
+def test_unreported_conflicts_skips_same_chart_figure_text_pair():
+    chart_id = "c-chart-1"
+    ch_chart = _chunk(chart_id, "1.3% Metric Alpha\n2.4% Metric Beta\n16.3% Metric Gamma",
+                      kind="chart", page=7)
+    ch_fig = _chunk("c-fig-1", "1.3%: Metric Alpha", kind="figure_text", page=7,
+                    meta={"source_chunk_id": chart_id})
+    pack, prompt = _pack(
+        [ch_fig, ch_chart],
+        questions=[{"qid": "Q1", "message": "M1", "position": 1, "quote": "What is Metric Alpha?"}],
+    )
+    ans = _ans(
+        citations=["C1", "C2"],
+        answer="Metric Alpha was 1.3%.",
+        asks=[{"ask_id": "A1", "status": "supported",
+               "claims": [_claim("C1", "1.3%: Metric Alpha", value="1.3%")]}],
+    )
+    res = V.verify_answers({"answers": [ans]}, pack, prompt, reduced=set(), fallback=False)
+    assert not any(f.startswith(V.FLAG_UNREPORTED_CONFLICT) for f in res[0]["flags"])
