@@ -9,6 +9,8 @@ stdout (last line): {"results": {key: {"text", "seconds", "gpu_peak_mb"} | {"err
 "load_seconds", "gpu_peak_mb", "model", "prompt"}.
 Usage: work/.venv/Scripts/python.exe -I scripts/reread_worker.py < jobs.json
 """
+import base64
+import io
 import json
 import pathlib
 import sys
@@ -38,14 +40,19 @@ def main() -> int:
         try:
             torch.cuda.reset_peak_memory_stats()
             ta = time.perf_counter()
-            with Image.open(j["image"]) as im:
-                img = im.convert("RGB")
-            x0, y0, x1, y1 = j["box"]
-            p = j["pad_px"]
-            crop = img.crop((max(0, int(x0 - p)), max(0, int(y0 - p)),
-                             min(img.width, int(x1 + p)), min(img.height, int(y1 + p))))
-            s = float(j["scale"])
-            crop = crop.resize((max(1, round(crop.width * s)), max(1, round(crop.height * s))), Image.LANCZOS)
+            if "crop_png_b64" in j and j["crop_png_b64"]:
+                raw = base64.b64decode(j["crop_png_b64"])
+                with Image.open(io.BytesIO(raw)) as im:
+                    crop = im.convert("RGB")
+            else:
+                with Image.open(j["image"]) as im:
+                    img = im.convert("RGB")
+                x0, y0, x1, y1 = j["box"]
+                p = j["pad_px"]
+                crop = img.crop((max(0, int(x0 - p)), max(0, int(y0 - p)),
+                                 min(img.width, int(x1 + p)), min(img.height, int(y1 + p))))
+                s = float(j["scale"])
+                crop = crop.resize((max(1, round(crop.width * s)), max(1, round(crop.height * s))), Image.LANCZOS)
             msgs = [{"role": "user", "content": [{"type": "image"}, {"type": "text", "text": PROMPT}]}]
             text = proc.apply_chat_template(msgs, add_generation_prompt=True)
             inputs = proc(text=[text], images=[crop], return_tensors="pt").to("cuda")

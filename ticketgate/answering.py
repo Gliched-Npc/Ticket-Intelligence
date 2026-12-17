@@ -8,7 +8,9 @@ ticketgate.llm); the submission pack is written by ticketgate.pack.
 
 from __future__ import annotations
 
+import inspect
 import json
+import math
 import re
 import time
 
@@ -36,8 +38,11 @@ def _extract_prompt_fn(thread, repair_note: str | None):
     return make
 
 
-def _answer_prompt_fn(pack: A.Pack, repair_note: str | None):
+def _answer_prompt_fn(pack: A.Pack, repair_note: str | None, *, purpose: str = "answer"):
     def make(budget, count, spec):
+        if len(pack.questions) > 1 and spec.provider == "ollama":
+            return None, {"reason": "multi-question batch skipped for small-budget ollama; split per question",
+                          "tokens_counted": None}
         p = pack.fit(budget, count)
         if p is None:
             return None, {"reason": f"even one evidence item per question exceeds the budget {budget}",
@@ -45,7 +50,7 @@ def _answer_prompt_fn(pack: A.Pack, repair_note: str | None):
         if spec.provider == "ollama":
             p = p.replace(A.RULES_ANSWER, A.RULES_ANSWER + FALLBACK_RULE, 1)
         if repair_note:
-            p = p.replace("TASK: answer\n", "TASK: answer_repair\n" + repair_note + "\n", 1)
+            p = p.replace("TASK: answer\n", f"TASK: {purpose}\n" + repair_note + "\n", 1)
         return p, {"tokens_counted": count(p), "chunk_ids": pack.chunk_ids_in_prompt(),
                    "labels": dict(pack.labels), "kept": {k: list(v) for k, v in pack.kept.items()},
                    "reduced": sorted(pack.reduced), "prompt": p}
@@ -140,6 +145,135 @@ def named_figures(text: str, chunks: dict, ids: list[str]) -> list[str]:
     return out
 
 
+def _accepts_kw(fn, name: str) -> bool:
+    try:
+        params = inspect.signature(fn).parameters
+    except (TypeError, ValueError):
+        return False
+    return name in params or any(p.kind == inspect.Parameter.VAR_KEYWORD for p in params.values())
+
+
+def _retrieve(retriever, query: str) -> dict:
+    if _accepts_kw(retriever.retrieve, "include_email"):
+        return retriever.retrieve(query, include_email=False)
+    return retriever.retrieve(query)
+
+
+def _batch_questions(questions: list[dict], ranked: dict, chunks: dict, thread: list[dict],
+                     client: L.LLMClient) -> list[list[dict]]:
+    if len(questions) <= 1:
+        return [list(questions)]
+    chain = client.chain()
+    first_budget = int(chain[0].opt("prompt_token_budget")) if chain and chain[0].opt("prompt_token_budget") else 200_000
+    if first_budget <= 20_000:
+        return [[q] for q in questions]
+    base_est = math.ceil((len(A.RULES_ANSWER) + sum(len(m["text"]) + 120 for m in thread)) / 3) + 500
+    target_tokens = 16_000
+    max_q = 3
+    batches: list[list[dict]] = []
+    cur: list[dict] = []
+    cur_est = base_est
+    for q in questions:
+        q_chars = len(q["quote"]) + 250 + sum(
+            len(chunks[cid]["text"]) + 250 for cid in ranked[q["qid"]] if cid in chunks
+        )
+        q_est = math.ceil(q_chars / 3)
+        if cur and (len(cur) >= max_q or cur_est + q_est > target_tokens):
+            batches.append(cur)
+            cur = []
+            cur_est = base_est
+        cur.append(q)
+        cur_est += q_est
+    if cur:
+        batches.append(cur)
+    return batches
+
+
+def _instructions_for(instructions: list[dict], qs: list[dict]) -> list[dict]:
+    qids = {q["qid"] for q in qs}
+    return [k for k in instructions
+            if "ALL" in k["applies_to"] or not k["applies_to"] or any(qid in qids for qid in k["applies_to"])]
+
+
+def _actionable_verify_problems(a: dict) -> list[str]:
+    if any(f.startswith(V.FLAG_LEAK) for f in a["flags"]):
+        return []
+    if a["model_status"] == "abstain" and a["status"] == "abstain":
+        return []
+    probs: list[str] = []
+    if "repair_candidates" in a and isinstance(a["repair_candidates"], list):
+        for item in a["repair_candidates"]:
+            if isinstance(item, str) and item.strip():
+                probs.append(item.strip())
+            elif isinstance(item, dict):
+                if "detail" in item and item["detail"]:
+                    msg = str(item["detail"])
+                    if "hint" in item and item["hint"]:
+                        msg += f" ({item['hint']})"
+                    probs.append(msg)
+                elif "problem" in item and item["problem"]:
+                    probs.append(str(item["problem"]))
+    for u in a["numbers_unsupported"]:
+        probs.append(f"number {u} is not in any cited chunk")
+    for c in a["calculations"]:
+        for p in c["problems"]:
+            probs.append(f"calculation {c['description']!r}: {p}")
+        if c["matches_model"] is False:
+            probs.append(f"calculation {c['description']!r}: model result {c['model_result']!r} "
+                         f"differs from Python {c['python_result']}")
+    for f in a["flags"]:
+        if "(sign differs)" in f or V.FLAG_DASH in f or "dash rule:" in f:
+            probs.append(f)
+    for k in a["asks"]:
+        for p in k["problems"]:
+            if not p.startswith("status "):
+                probs.append(f"ask {k['ask_id']}: {p}")
+        for i, r in enumerate(k["claims"]):
+            for p in r["problems"]:
+                probs.append(f"ask {k['ask_id']} claim {i + 1}: {p}")
+    for i, cf in enumerate(a["conflicts"]):
+        for p in cf["problems"]:
+            probs.append(f"conflict {i + 1}: {p}")
+    if a["model_status"] != "abstain":
+        for fl in (V.FLAG_UNCITED, V.FLAG_NO_CLAIM):
+            if fl in a["flags"] and not probs:
+                probs.append(fl)
+    seen, out = set(), []
+    for p in probs:
+        if p not in seen:
+            seen.add(p)
+            out.append(p)
+    return out
+
+
+def _chart_context(cid: str, chunks: dict, questions: list[dict], ranked: dict) -> tuple[list[str], list[str]]:
+    ch = chunks[cid]
+    page_key = (ch["part_id"] if "part_id" in ch else None, ch["page_physical"])
+    ctx: list[str] = []
+    if page_key[1] is not None:
+        for ocid, oc in chunks.items():
+            if ocid == cid or oc["kind"] in ("chart", "chart_reading", "email_message"):
+                continue
+            opart = oc["part_id"] if "part_id" in oc else None
+            if opart == page_key[0] and oc["page_physical"] == page_key[1]:
+                t = oc["text"].strip()
+                if t:
+                    ctx.append(t[:600])
+                if len(ctx) >= 3:
+                    break
+    qs = [q["quote"] for q in questions if cid in ranked[q["qid"]] or any(
+        (chunks[x]["part_id"] if "part_id" in chunks[x] else None, chunks[x]["page_physical"]) == page_key
+        for x in ranked[q["qid"]][:3] if x in chunks and chunks[x]["page_physical"] is not None
+    )]
+    return ctx, qs
+
+
+def _read_chart(chart_reader, chunk: dict, page_context: list[str], questions: list[str]):
+    if _accepts_kw(chart_reader.read, "page_context") and _accepts_kw(chart_reader.read, "questions"):
+        return chart_reader.read(chunk, page_context=page_context, questions=questions)
+    return chart_reader.read(chunk)
+
+
 def run(*, conn, user_id: str, ticket_id: str, retriever, client: L.LLMClient,
         evidence_k: int = 8, log=print, after_retrieval=None, chart_reader=None,
         earlier_questions: str = "skip", retrieval_mode: str = "question+asks") -> dict:
@@ -186,7 +320,12 @@ def run(*, conn, user_id: str, ticket_id: str, retriever, client: L.LLMClient,
                            _extract_prompt_fn(thread, note))
         calls.append(_call_info(res2, "extract_repair"))
         ext2, parse_problem2 = _parse_extract(res2.text, thread)
-        if parse_problem2 is None and len(ext2.questions) >= len(ext.questions):
+        if parse_problem2 is None and ext2.questions and (
+            parse_problem is not None
+            or not ext.questions
+            or len(ext2.problems) < len(ext.problems)
+            or (len(ext2.problems) == len(ext.problems) and len(ext2.questions) >= len(ext.questions))
+        ):
             ext, parse_problem = ext2, None
     if earlier_questions == "skip":
         ext.questions, ext.earlier = A.select_questions(ext.questions, thread)
@@ -202,9 +341,23 @@ def run(*, conn, user_id: str, ticket_id: str, retriever, client: L.LLMClient,
 
     # --- retrieval per question ---------------------------------------------
     t0 = time.perf_counter()
+    if hasattr(retriever, "embed_texts"):
+        batch_q: list[str] = []
+        for q in ext.questions:
+            if q["quote"] not in batch_q:
+                batch_q.append(q["quote"])
+            if retrieval_mode == "question+asks" and "asks" in q:
+                asks = [k for k in q["asks"] if k["kind"] == "deliverable" and k["quote"].strip()
+                        and k["quote"].strip() != q["quote"].strip()]
+                if len(asks) >= 2:
+                    for k in asks:
+                        if k["quote"] not in batch_q:
+                            batch_q.append(k["quote"])
+        if batch_q:
+            retriever.embed_texts(batch_q)
     ranked, retrieval = {}, {}
     for q in ext.questions:
-        r = retriever.retrieve(q["quote"])
+        r = _retrieve(retriever, q["quote"])
         ids = [h["chunk_id"] for h in r["hits"] if h["kind"] != "email_message"][:evidence_k]
         ask_recs = {}
         asks = [k for k in q["asks"] if k["kind"] == "deliverable" and k["quote"].strip()
@@ -212,7 +365,7 @@ def run(*, conn, user_id: str, ticket_id: str, retriever, client: L.LLMClient,
         if retrieval_mode == "question+asks" and len(asks) >= 2:
             lists = [ids]
             for k in asks:
-                rk = retriever.retrieve(k["quote"])
+                rk = _retrieve(retriever, k["quote"])
                 lk = [h["chunk_id"] for h in rk["hits"] if h["kind"] != "email_message"][:evidence_k]
                 lists.append(lk)
                 ask_recs[k["ask_id"]] = {"query": k["quote"], "top_weak": rk["top_weak"], "hits": lk}
@@ -232,62 +385,206 @@ def run(*, conn, user_id: str, ticket_id: str, retriever, client: L.LLMClient,
     if after_retrieval is not None:
         after_retrieval()
 
-    # --- optional chart reading (a chart high in the evidence) ----------------
+    # --- optional chart reading ---------------------------------------------
     chart_events = []
     if chart_reader is not None:
         t0 = time.perf_counter()
-        top_n = CHART_TOP_N if retrieval_mode == "question+asks" else 1   # 1: as before, for replays
+        chart_cache: dict[str, dict | None] = {}
         for q in ext.questions:
-            ids = ranked[q["qid"]]
-            for cid in [c for c in ids[:top_n] if chunks[c]["kind"] == "chart"]:
-                reading = chart_reader.read(chunks[cid])
+            ids = list(ranked[q["qid"]])
+            if retrieval_mode == "question":
+                cand_cids = [c for c in ids[:1] if c in chunks and chunks[c]["kind"] == "chart"]
+                same_page_cids = []
+            else:
+                cand_cids = [c for c in ids if c in chunks and chunks[c]["kind"] == "chart"]
+                top_pages = {
+                    (chunks[c]["part_id"] if "part_id" in chunks[c] else None, chunks[c]["page_physical"])
+                    for c in ids[:3] if c in chunks and chunks[c]["page_physical"] is not None
+                }
+                same_page_cids = [
+                    cid for cid, c in chunks.items()
+                    if c["kind"] == "chart" and cid not in ids
+                    and (c["part_id"] if "part_id" in c else None, c["page_physical"]) in top_pages
+                ]
+            for cid in cand_cids + same_page_cids:
+                if cid not in chart_cache:
+                    p_ctx, qs_for_c = _chart_context(cid, chunks, ext.questions, ranked)
+                    chart_cache[cid] = _read_chart(chart_reader, chunks[cid], p_ctx, qs_for_c)
+                reading = chart_cache[cid]
                 if reading is not None:
                     chunks[reading["chunk_id"]] = reading
-                    i = ranked[q["qid"]].index(cid)
-                    ranked[q["qid"]] = ranked[q["qid"]][:i + 1] + [reading["chunk_id"]] + ranked[q["qid"]][i + 1:]
-                    retrieval[q["qid"]].setdefault("chart_readings", []).append(reading["chunk_id"])
+                    cur_ids = ranked[q["qid"]]
+                    if cid in cur_ids:
+                        i = cur_ids.index(cid)
+                        if reading["chunk_id"] not in cur_ids:
+                            ranked[q["qid"]] = cur_ids[:i] + [reading["chunk_id"], cid] + cur_ids[i + 1:]
+                    else:
+                        if reading["chunk_id"] not in cur_ids:
+                            ranked[q["qid"]] = cur_ids + [reading["chunk_id"], cid]
+                        retrieval[q["qid"]].setdefault("same_page_charts_added", []).append(cid)
+                    retrieval[q["qid"]].setdefault("chart_readings", [])
+                    if reading["chunk_id"] not in retrieval[q["qid"]]["chart_readings"]:
+                        retrieval[q["qid"]]["chart_readings"].append(reading["chunk_id"])
+            retrieval[q["qid"]]["evidence"] = list(ranked[q["qid"]])
         chart_events = list(chart_reader.events)
         tick("chart_reading", t0)
-        log(f"charts: {len(chart_events)} chart event(s) in the top {top_n} of a question's evidence: "
+        mode_desc = "evidence + top pages" if retrieval_mode != "question" else "top 1"
+        log(f"charts: {len(chart_events)} chart event(s) ({mode_desc}): "
             + "; ".join(e["event"] for e in chart_events) if chart_events else
-            f"charts: none in the top {top_n} of any question's evidence")
+            f"charts: none ({mode_desc})")
 
-    # --- call 2: one consolidated answering call -----------------------------
+    # --- call 2: small-batch / per-question answering -----------------------
     t0 = time.perf_counter()
+    global_order: list[str] = []
+    for q in ext.questions:
+        for cid in ranked[q["qid"]]:
+            if cid not in global_order:
+                global_order.append(cid)
+    global_labels = {f"C{i + 1}": cid for i, cid in enumerate(global_order)}
+    global_lab = {cid: k for k, cid in global_labels.items()}
+
     pack = A.Pack(thread=thread, questions=ext.questions, instructions=ext.instructions,
-                  ranked=ranked, chunks=chunks)
-    res = client.call("answer", A.SYSTEM_ANSWER, A.ANSWER_SCHEMA, _answer_prompt_fn(pack, None))
-    calls.append(_call_info(res, "answer"))
-    prompt = _restore(pack, res.prompt_meta)
-    final_res = res
-    obj, problems = _parse_answer(res.text)
-    schema_status = "valid"
-    if problems:
-        log(f"answer: schema problems ({len(problems)}); one repair call")
-        note = ("Your previous output did not match the schema; output a corrected JSON object. "
-                "Problems:\n- " + "\n- ".join(problems[:30]))
-        res2 = client.call("answer_repair", A.SYSTEM_ANSWER, A.ANSWER_SCHEMA, _answer_prompt_fn(pack, note))
-        calls.append(_call_info(res2, "answer_repair"))
-        obj, problems = _parse_answer(res2.text)
-        if not problems:
-            prompt = _restore(pack, res2.prompt_meta)
-            final_res = res2
-            schema_status = "valid after one repair"
+                  ranked=ranked, chunks=chunks, fixed_lab=global_lab)
+    pack.kept = {q["qid"]: list(ranked[q["qid"]]) for q in ext.questions}
+
+    prompts_used: list[str] = []
+    schema_statuses: list[str] = []
+    raw_by_qid: dict[str, dict] = {}
+    verified_by_qid: dict[str, dict] = {}
+    final_res: L.LLMResult | None = None
+    any_fallback = False
+    all_fallback_reasons: list[str] = []
+
+    def _run_batch(qs: list[dict]) -> None:
+        nonlocal final_res, any_fallback
+        sub_pack = A.Pack(thread=thread, questions=qs, instructions=_instructions_for(ext.instructions, qs),
+                          ranked={q["qid"]: list(ranked[q["qid"]]) for q in qs}, chunks=chunks, fixed_lab=global_lab)
+        try:
+            res = client.call("answer", A.SYSTEM_ANSWER, A.ANSWER_SCHEMA, _answer_prompt_fn(sub_pack, None))
+        except L.AllModelsFailed:
+            if len(qs) > 1:
+                for q1 in qs:
+                    _run_batch([q1])
+                return
+            raise
+        calls.append(_call_info(res, "answer"))
+        prompt = _restore(sub_pack, res.prompt_meta)
+        batch_res = res
+        obj, problems = _parse_answer(res.text)
+        status = "valid"
+        if problems:
+            log(f"answer ({','.join(q['qid'] for q in qs)}): schema problems ({len(problems)}); one repair call")
+            note = ("Your previous output did not match the schema; output a corrected JSON object. "
+                    "Problems:\n- " + "\n- ".join(problems[:30]))
+            res2 = client.call("answer_repair", A.SYSTEM_ANSWER, A.ANSWER_SCHEMA,
+                               _answer_prompt_fn(sub_pack, note))
+            calls.append(_call_info(res2, "answer_repair"))
+            obj2, problems2 = _parse_answer(res2.text)
+            if not problems2:
+                obj, problems = obj2, []
+                prompt = _restore(sub_pack, res2.prompt_meta)
+                batch_res = res2
+                status = "valid after one repair"
+            else:
+                if len(qs) > 1:
+                    for q1 in qs:
+                        _run_batch([q1])
+                    return
+                problems = problems2
+                status = "invalid after one repair"
+        final_res = batch_res
+        if batch_res.fallback:
+            any_fallback = True
+            for rsn in batch_res.fallback_reasons:
+                if rsn not in all_fallback_reasons:
+                    all_fallback_reasons.append(rsn)
+        schema_statuses.append(status)
+        prompts_used.append(prompt)
+        for q in qs:
+            pack.kept[q["qid"]] = list(sub_pack.kept[q["qid"]])
+        pack.reduced |= sub_pack.reduced
+
+        fallback_ollama = batch_res.fallback and batch_res.provider == "ollama"
+        if problems:
+            ver = V.all_abstain(sub_pack, "model output did not match the schema after one repair: abstain",
+                                reduced=sub_pack.reduced, fallback=fallback_ollama)
         else:
-            schema_status = "invalid after one repair"
+            for a_raw in obj["answers"]:
+                raw_by_qid[a_raw["qid"]] = a_raw
+            ver = V.verify_answers(obj, sub_pack, prompt, reduced=sub_pack.reduced, fallback=fallback_ollama)
+        if batch_res.fallback and not fallback_ollama:
+            for a in ver:
+                a["flags"].append(f"fallback model {batch_res.model} (primary failed or was refused)")
+        for a in ver:
+            verified_by_qid[a["qid"]] = a
+
+    for batch in _batch_questions(ext.questions, ranked, chunks, thread, client):
+        _run_batch(batch)
     tick("call2_answer", t0)
 
-    # --- verification and readback ------------------------------------------
-    t0 = time.perf_counter()
-    fallback_ollama = final_res.fallback and final_res.provider == "ollama"
-    if problems:
-        answers = V.all_abstain(pack, "model output did not match the schema after one repair: abstain",
-                                reduced=pack.reduced, fallback=fallback_ollama)
+    if any(s == "invalid after one repair" for s in schema_statuses):
+        schema_status = "invalid after one repair"
+    elif any(s == "valid after one repair" for s in schema_statuses):
+        schema_status = "valid after one repair"
     else:
-        answers = V.verify_answers(obj, pack, prompt, reduced=pack.reduced, fallback=fallback_ollama)
-    if final_res.fallback and not fallback_ollama:
-        for a in answers:
-            a["flags"].append(f"fallback model {final_res.model} (primary failed or was refused)")
+        schema_status = "valid"
+
+    # --- verification-guided 1-shot repair & readback ------------------------
+    t0 = time.perf_counter()
+    failing_items = [(q, _actionable_verify_problems(verified_by_qid[q["qid"]]))
+                     for q in ext.questions if q["qid"] in raw_by_qid]
+    failing_items = [(q, ps) for q, ps in failing_items if ps]
+    if failing_items:
+        failing_qs = [q for q, _ in failing_items]
+        lines = ["Your previous answers had verification problems; output corrected JSON answers for ONLY "
+                 "these questions (keep every quote verbatim and every table cell row_label/column_header/period accurate):"]
+        for q, ps in failing_items:
+            lines.append(f"\nQuestion {q['qid']} previous answer: {json.dumps(raw_by_qid[q['qid']], ensure_ascii=False)}")
+            lines.append(f"Question {q['qid']} verification problems:")
+            for p in ps[:15]:
+                lines.append(f"- {p}")
+        repair_note = "\n".join(lines)
+        repair_pack = A.Pack(
+            thread=thread, questions=failing_qs,
+            instructions=_instructions_for(ext.instructions, failing_qs),
+            ranked={q["qid"]: list(pack.kept[q["qid"]]) for q in failing_qs},
+            chunks=chunks, fixed_lab=global_lab,
+        )
+        log(f"verify_repair: {len(failing_qs)} question(s) failed verification; one targeted repair call")
+        try:
+            res_v = client.call("answer_repair_verify", A.SYSTEM_ANSWER, A.ANSWER_SCHEMA,
+                                _answer_prompt_fn(repair_pack, repair_note, purpose="answer_repair_verify"))
+            calls.append(_call_info(res_v, "answer_repair_verify"))
+            rep_obj, rep_probs = _parse_answer(res_v.text)
+            if not rep_probs:
+                rep_prompt = _restore(repair_pack, res_v.prompt_meta)
+                prompts_used.append(rep_prompt)
+                rep_fb_ollama = res_v.fallback and res_v.provider == "ollama"
+                rep_ver = V.verify_answers(rep_obj, repair_pack, rep_prompt,
+                                           reduced=repair_pack.reduced, fallback=rep_fb_ollama)
+                if res_v.fallback and not rep_fb_ollama:
+                    for a in rep_ver:
+                        a["flags"].append(f"fallback model {res_v.model} (primary failed or was refused)")
+                for ra in rep_ver:
+                    qid = ra["qid"]
+                    old = verified_by_qid[qid]
+                    if any(f.startswith(V.FLAG_LEAK) for f in ra["flags"]):
+                        continue
+                    old_n = len(_actionable_verify_problems(old))
+                    new_n = len(_actionable_verify_problems(ra))
+                    if new_n <= old_n and not (old["status"] != "abstain" and ra["status"] == "abstain" and new_n > 0):
+                        verified_by_qid[qid] = ra
+                        pack.kept[qid] = list(repair_pack.kept[qid])
+        except L.AllModelsFailed as exc:
+            log(f"verify_repair: skipped ({client.scrub(str(exc))[:200]})")
+
+    used_cids: list[str] = []
+    for q in ext.questions:
+        for cid in pack.kept[q["qid"]]:
+            if cid not in used_cids:
+                used_cids.append(cid)
+    pack.labels = {global_lab[cid]: cid for cid in used_cids}
+    answers = [verified_by_qid[q["qid"]] for q in ext.questions]
     read_derived = None
     if chart_reader is not None:
         def read_derived(ids):
@@ -295,13 +592,15 @@ def run(*, conn, user_id: str, ticket_id: str, retriever, client: L.LLMClient,
     rb = V.readback(conn, user_id, ticket_id, retriever.build_id, pack, answers, read_derived=read_derived)
     tick("verify_readback", t0)
     times["answering_total"] = round(time.perf_counter() - t_all, 3)
+    combined_prompt_sha = L.sha256_text(prompts_used[0]) if len(prompts_used) == 1 else L.sha256_text("\n---\n".join(prompts_used))
+    assert final_res is not None
     return {"thread": thread, "extraction": {"questions": ext.questions, "instructions": ext.instructions,
                                              "dropped": ext.dropped, "problems": ext.problems,
                                              "earlier_questions": ext.earlier},
-            "retrieval": retrieval, "pack": pack, "prompt_sha256": L.sha256_text(prompt),
+            "retrieval": retrieval, "pack": pack, "prompt_sha256": combined_prompt_sha,
             "answers": answers, "schema_status": schema_status, "readback": rb, "calls": calls,
             "answer_model": {"provider": final_res.provider, "model": final_res.model,
-                             "fallback": final_res.fallback, "fallback_reasons": final_res.fallback_reasons,
+                             "fallback": any_fallback, "fallback_reasons": all_fallback_reasons,
                              "replayed": final_res.replayed},
             "chart_reading": {"enabled": chart_reader is not None, "events": chart_events},
             "times": times}

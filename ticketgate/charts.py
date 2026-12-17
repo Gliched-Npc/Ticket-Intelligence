@@ -55,15 +55,26 @@ RULES_CHART = """Rules:
 1. List every value the chart shows: label (category, series or period), value exactly as printed, unit as printed ("" if none), and how: "printed label" when the number is printed on the chart, "estimated from axis" when you read it from bar or line positions.
 2. Do not compute, convert or round. Do not add values that are not shown.
 3. If the image is not legible or is not a chart, set legible to "no" and leave values empty; say why in notes.
-4. title: the chart's own title or caption if visible, else ""."""
+4. title: the chart's own title or caption if visible, else "".
+5. Any ocr_words, surrounding_page_context, or questions in DATA are hints only; read every value directly from the chart image."""
 
 
-def _prompt(chunk: dict) -> str:
+def _prompt(chunk: dict, *, page_context: list[str] | None = None,
+            questions: list[str] | None = None) -> str:
     m = chunk["meta"]
     ch = m["chart"] if "chart" in m else {}
-    data = {"chart": {"page_physical": chunk["page_physical"], "page_printed": chunk["page_printed"],
-                      "nearby_caption": ch["caption"] if "caption" in ch else None,
-                      "section": m["heading_chain"] if "heading_chain" in m else None}}
+    chart_data = {
+        "page_physical": chunk["page_physical"],
+        "page_printed": chunk["page_printed"],
+        "nearby_caption": ch["caption"] if "caption" in ch else None,
+        "section": m["heading_chain"] if "heading_chain" in m else None,
+        "ocr_words": chunk["text"] if "text" in chunk else "",
+    }
+    if page_context:
+        chart_data["surrounding_page_context"] = page_context
+    if questions:
+        chart_data["questions"] = questions
+    data = {"chart": chart_data}
     return "TASK: chart_read\n" + RULES_CHART + "\n\n" + A.DATA_HEADER + "\n" + json.dumps(data, ensure_ascii=False, indent=1)
 
 
@@ -105,8 +116,7 @@ class ChartReader:
         return out
 
     def calls_sent(self) -> int:
-        return int(self.read_conn.execute("SELECT tg.chart_calls_sent(%s, %s)",
-                                          (self.user_id, uuid.UUID(self.ticket_id))).fetchone()[0])
+        return len(self._rows())
 
     def as_chunk(self, row: dict, src: dict) -> dict:
         return {"chunk_id": row["reading_id"], "build_id": self.build_id, "kind": KIND, "text": row["text"],
@@ -118,23 +128,28 @@ class ChartReader:
                          "reading_id": row["reading_id"], "call_id": row["call_id"],
                          "image_sha256": row["image_sha256"], "reading": row["reading"]}}
 
-    def read(self, chunk: dict) -> dict | None:
+    def read(self, chunk: dict, *, page_context: list[str] | None = None,
+             questions: list[str] | None = None) -> dict | None:
         """The reading of one chart chunk as an evidence chunk, or None."""
         cid = chunk["chunk_id"]
         for row in self._rows():
             if row["source_chunk_id"] == cid:
                 self.events.append({"chunk_id": cid, "event": "existing reading reused", "reading_id": row["reading_id"]})
                 return self.as_chunk(row, chunk)
-        if self.calls_sent() >= self.max_calls:
-            self.events.append({"chunk_id": cid, "event": f"skipped: cap of {self.max_calls} chart calls per ticket reached"})
-            self.log(f"charts: cap of {self.max_calls} chart calls reached; chart {cid[:8]} not read")
-            return None
         img = self.image_for_chunk(chunk)
         if img is None:
             self.events.append({"chunk_id": cid, "event": "skipped: no image crop with the pinned hash"})
             return None
         mime, data = img
-        prompt = _prompt(chunk)
+        prompt = _prompt(chunk, page_context=page_context, questions=questions)
+        is_replay = False
+        if hasattr(self.client, "has_replay"):
+            is_replay = self.client.has_replay(SYSTEM_CHART, CHART_SCHEMA, prompt,
+                                               images=[(mime, data)], require="vision")
+        if not is_replay and self.calls_sent() >= self.max_calls:
+            self.events.append({"chunk_id": cid, "event": f"skipped: cap of {self.max_calls} chart calls per ticket reached"})
+            self.log(f"charts: cap of {self.max_calls} chart calls reached; chart {cid[:8]} not read")
+            return None
 
         def make(budget, count, spec):
             return prompt, {"tokens_counted": count(prompt), "chunk_ids": [cid], "image_bytes": len(data)}
@@ -149,6 +164,28 @@ class ChartReader:
             errs = A.schema_errors(obj, CHART_SCHEMA)
         except (ValueError, json.JSONDecodeError) as exc:
             obj, errs = None, [f"not JSON ({exc})"]
+        if errs:
+            repair_prompt = prompt.replace(
+                "TASK: chart_read\n",
+                "TASK: chart_read_repair\nYour previous output had schema problems; output a corrected JSON object:\n- "
+                + "\n- ".join(errs[:10]) + "\n",
+                1,
+            )
+            try:
+                res2 = self.client.call(
+                    "chart_read_repair", SYSTEM_CHART, CHART_SCHEMA,
+                    lambda b, c, s: (repair_prompt, {"tokens_counted": c(repair_prompt),
+                                                     "chunk_ids": [cid], "image_bytes": len(data)}),
+                    images=[(mime, data)], require="vision",
+                )
+                obj2 = A.parse_json(res2.text)
+                errs2 = A.schema_errors(obj2, CHART_SCHEMA)
+                if not errs2:
+                    res, obj, errs = res2, obj2, []
+                else:
+                    errs = errs2
+            except (L.LLMError, ValueError, json.JSONDecodeError):
+                pass
         if errs:
             self.events.append({"chunk_id": cid, "event": "reading not stored: schema problems", "problems": errs[:5],
                                 "call_id": res.call_id})

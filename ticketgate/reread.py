@@ -25,17 +25,22 @@ seconds); `write_receipts` puts them in the run folder without paths.
 """
 from __future__ import annotations
 
+import base64
 import json
 import os
 import re
+import struct
 import subprocess
 import time
+import zlib
+
+from ticketgate import docmodel as D
 
 AGREE_FLAG = "OCR identifier, two readers agree (agreement is not proof)"
 SINGLE_FLAG = "single OCR reading, not re-read"
 SOURCE_DPI = 150          # frozen page images (page150_upright.png)
-READ_DPI = 200            # the crop is resampled to this before the second read
-PAD_PX = 4                # around the OCR line box, at SOURCE_DPI
+READ_DPI = 300            # crop DPI for the second read (PDF or resampled image)
+PAD_PX = 10               # around the OCR line box, at SOURCE_DPI (>= 8 px)
 
 _EMAIL = re.compile(r"[A-Za-z0-9._%+-]+@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)*\.[A-Za-z]{2,}")
 _URL = re.compile(r"(?:https?://|www\.)[^\s<>()\"']+", re.I)
@@ -73,10 +78,24 @@ def _key(kind: str, v: str) -> str:
     return v.casefold() if kind in ("email", "url") else v
 
 
+def _confusable_key(kind: str, v: str) -> str:
+    """Confusable-normalized key (handles OCR q/g, l/I/1, o/O/0) as a
+    fallback for finding the OCR line an identifier came from."""
+    if hasattr(D, "search_norm_ocr"):
+        n = D.search_norm_ocr(v)
+    else:
+        n = re.sub(r"(?<=[^\W\d_])q(?=[^\W\d_])", "g", D.search_norm(v))
+    return _key(kind, n)
+
+
 def _find_line(lines: list[dict], kind: str, value: str) -> dict | None:
     want = _key(kind, value)
     for ln in lines:
         if want in _key(kind, ln["text"]):
+            return ln
+    want_conf = _confusable_key(kind, value)
+    for ln in lines:
+        if want_conf in _confusable_key(kind, ln["text"]):
             return ln
     return None
 
@@ -86,6 +105,83 @@ def _crop_box(box: list) -> list[int]:
     x0, y0, x1, y1 = (float(v) for v in box)
     return [int(max(0.0, x0 - PAD_PX) * s), int(max(0.0, y0 - PAD_PX) * s),
             int((x1 + PAD_PX) * s), int((y1 + PAD_PX) * s)]
+
+
+def _png_bytes(width: int, height: int, rgb: bytes) -> bytes:
+    def chunk(tag: bytes, data: bytes) -> bytes:
+        return struct.pack(">I", len(data)) + tag + data + struct.pack(">I", zlib.crc32(tag + data) & 0xFFFFFFFF)
+    stride = width * 3
+    raw = b"".join(b"\x00" + rgb[y * stride:(y + 1) * stride] for y in range(height))
+    return (b"\x89PNG\r\n\x1a\n"
+            + chunk(b"IHDR", struct.pack(">IIBBBBB", width, height, 8, 2, 0, 0, 0))
+            + chunk(b"IDAT", zlib.compress(raw, 6))
+            + chunk(b"IEND", b""))
+
+
+def _transpose_code(transpose) -> int:
+    if transpose in (90, "ROTATE_90", "90"):
+        return 90
+    if transpose in (180, "ROTATE_180", "180"):
+        return 180
+    if transpose in (270, "ROTATE_270", "270"):
+        return 270
+    return 0
+
+
+def _render_pdf_crop_b64(pdf_bytes: bytes, page_physical: int, box: list,
+                         pad_px: int, source_dpi: int, read_dpi: int,
+                         transpose=None) -> str | None:
+    """Render an identifier crop directly from PDF bytes at read_dpi."""
+    try:
+        import numpy as np
+        import pypdfium2 as pdfium
+    except ImportError:
+        return None
+    doc = pdfium.PdfDocument(pdf_bytes)
+    try:
+        if not (1 <= page_physical <= len(doc)):
+            return None
+        bm = doc[page_physical - 1].render(scale=read_dpi / 72, rev_byteorder=True)
+        w_raw, h_raw = bm.width, bm.height
+        buf = bytes(bm.buffer)
+        n = len(buf) // (w_raw * h_raw) if w_raw and h_raw else 3
+        stride = bm.stride
+        arr = np.frombuffer(buf, dtype=np.uint8).reshape(h_raw, stride)[:, :w_raw * n].reshape(h_raw, w_raw, n)[:, :, :3]
+        s = read_dpi / source_dpi
+        x0, y0, x1, y1 = (float(v) * s for v in box)
+        rot = _transpose_code(transpose)
+        if rot == 90:
+            rx0, rx1 = w_raw - y1, w_raw - y0
+            ry0, ry1 = x0, x1
+        elif rot == 180:
+            rx0, rx1 = w_raw - x1, w_raw - x0
+            ry0, ry1 = h_raw - y1, h_raw - y0
+        elif rot == 270:
+            rx0, rx1 = y0, y1
+            ry0, ry1 = h_raw - x1, h_raw - x0
+        else:
+            rx0, rx1, ry0, ry1 = x0, x1, y0, y1
+        pad = pad_px * s
+        cx0 = max(0, int(rx0 - pad))
+        cy0 = max(0, int(ry0 - pad))
+        cx1 = min(w_raw, int(rx1 + pad))
+        cy1 = min(h_raw, int(ry1 + pad))
+        if cx1 <= cx0 or cy1 <= cy0:
+            return None
+        crop = arr[cy0:cy1, cx0:cx1]
+        if rot == 90:
+            crop = np.rot90(crop, 1)
+        elif rot == 180:
+            crop = np.rot90(crop, 2)
+        elif rot == 270:
+            crop = np.rot90(crop, 3)
+        ch, cw = crop.shape[:2]
+        png = _png_bytes(cw, ch, np.ascontiguousarray(crop).tobytes())
+        return base64.b64encode(png).decode("ascii")
+    except Exception:  # noqa: BLE001 - fall back to frozen page image on render error
+        return None
+    finally:
+        doc.close()
 
 
 def _targets(a: dict, pages) -> list[dict]:
@@ -133,35 +229,109 @@ def _targets(a: dict, pages) -> list[dict]:
     return out
 
 
-def apply(answers: list[dict], pages, reader) -> list[dict]:
+def apply(answers: list[dict], pages, reader, *, pdf_bytes_fn=None, page_image_fn=None,
+          tiebreaker_fn=None, cited_texts_fn=None) -> list[dict]:
     """Re-read OCR identifiers in place; returns the receipts. Never raises
     for a missing crop or a reader failure."""
     jobs, plan = [], []
+    pdf_cache: dict[str, bytes | None] = {}
     for a in answers:
         if a["status"] == "abstain":
             continue
-        for t in _targets(a, pages):
+        targets = _targets(a, pages)
+        seen_target_keys = {(_key(t["kind"], t["value"]), t["kind"]) for t in targets}
+        for t in targets:
             c, ln = t["citation"], t["line"]
-            img = pages.image_for(c["part_id"], c["page_physical"])
+            pid, pg = c["part_id"], c["page_physical"]
             key = f"{a['qid']}:{len(plan)}"
+            box = [float(v) for v in ln["box"]]
             rec = {"qid": a["qid"], "ask_id": t["ask"]["ask_id"] if t["ask"] else None,
                    "identifier_kind": t["kind"], "identifier": t["value"],
-                   "page_physical": c["page_physical"], "reading_a": ln["text"], "reading_b": None,
+                   "page_physical": pg, "reading_a": ln["text"], "reading_b": None,
                    "crop_box": _crop_box(ln["box"]), "crop_dpi": READ_DPI, "source_image_dpi": SOURCE_DPI,
+                   "crop_source": "page150_upright",
                    "seconds": None, "gpu_peak_mb": None, "outcome": None, "reason": None}
-            plan.append((a, t, rec, key))
-            if img is None:
-                rec.update(outcome="not re-read", reason="no frozen page image for the crop")
-                continue
-            jobs.append({"key": key, "image": img, "box": [float(v) for v in ln["box"]], "pad_px": PAD_PX,
-                         "scale": READ_DPI / SOURCE_DPI})
+            job = None
+            # 1. Optional custom page_image_fn
+            if page_image_fn is not None:
+                try:
+                    custom = page_image_fn(pid, pg)
+                except Exception:  # noqa: BLE001 - fall back to PDF / frozen image
+                    custom = None
+                if isinstance(custom, str):
+                    job = {"key": key, "image": custom, "box": box, "pad_px": PAD_PX,
+                           "scale": READ_DPI / SOURCE_DPI}
+                    rec["crop_source"] = "page_image_fn"
+                elif isinstance(custom, dict) and "image" in custom:
+                    src_dpi = float(custom["dpi"]) if "dpi" in custom and custom["dpi"] else SOURCE_DPI
+                    ratio = src_dpi / SOURCE_DPI
+                    job = {"key": key, "image": custom["image"],
+                           "box": [v * ratio for v in box], "pad_px": int(round(PAD_PX * ratio)),
+                           "scale": READ_DPI / src_dpi}
+                    rec["source_image_dpi"] = int(src_dpi)
+                    rec["crop_source"] = "page_image_fn"
+            # 2. Optional direct PDF render at READ_DPI (300 DPI)
+            if job is None and pdf_bytes_fn is not None and pid is not None and pg is not None:
+                if pid not in pdf_cache:
+                    try:
+                        pdf_cache[pid] = pdf_bytes_fn(pid)
+                    except Exception:  # noqa: BLE001 - fall back to frozen image
+                        pdf_cache[pid] = None
+                pdf_data = pdf_cache[pid]
+                if pdf_data is not None:
+                    rot = pages.orientation_for(pid, pg) if hasattr(pages, "orientation_for") else None
+                    b64 = _render_pdf_crop_b64(pdf_data, int(pg), box, PAD_PX, SOURCE_DPI, READ_DPI, rot)
+                    if b64 is not None:
+                        job = {"key": key, "crop_png_b64": b64, "box": box, "pad_px": PAD_PX,
+                               "scale": READ_DPI / SOURCE_DPI}
+                        rec["source_image_dpi"] = READ_DPI
+                        rec["crop_source"] = "pdf"
+            # 3. Default fallback: frozen page150_upright.png
+            if job is None:
+                img = pages.image_for(pid, pg)
+                if img is None:
+                    rec.update(outcome="not re-read", reason="no frozen page image for the crop")
+                    plan.append((a, t, rec, key, None))
+                    continue
+                job = {"key": key, "image": img, "box": box, "pad_px": PAD_PX, "scale": READ_DPI / SOURCE_DPI}
+            plan.append((a, t, rec, key, job))
+            jobs.append(job)
+
+        # Optional verbatim identifier check against cited chunk text (closes non-OCR or confusable drift)
+        if cited_texts_fn is not None:
+            try:
+                ctexts = cited_texts_fn(a) or []
+            except Exception:  # noqa: BLE001
+                ctexts = []
+            if ctexts:
+                for kind, v in identifiers(a["answer"] or ""):
+                    if (_key(kind, v), kind) in seen_target_keys:
+                        continue
+                    want = _key(kind, v)
+                    if not any(want in _key(kind, txt) for txt in ctexts):
+                        why = f"identifier {kind} {v!r} in answer does not appear verbatim in cited chunk text"
+                        a["flags"].append(why)
+                        for k_ask in a["asks"]:
+                            for r in k_ask["claims"]:
+                                cl_v = r["claim"]["value"] if "value" in r["claim"] and r["claim"]["value"] else ""
+                                if want in _key(kind, cl_v) or want in _key(kind, r["claim"]["text"]):
+                                    r["verified"] = False
+                                    r["problems"].append(why)
+                                    if k_ask["status"] == "supported":
+                                        k_ask["status"] = "partly"
+                                        k_ask["problems"].append(why)
+                        if a["status"] == "answered":
+                            a["status"] = "partly"
+                        _sync_unsupported_asks(a)
+
     results, failure = {}, None
     if jobs:
         try:
             results = reader(jobs)
         except Exception as exc:  # noqa: BLE001 - a failed second read never fails the run
             failure = f"{type(exc).__name__}: {str(exc)[:200]}"
-    for a, t, rec, key in plan:
+    by_ans: dict[int, tuple[dict, bool]] = {}
+    for a, t, rec, key, job in plan:
         if rec["outcome"] is None:
             res = results[key] if key in results else None
             if res is None or "error" in res:
@@ -170,41 +340,154 @@ def apply(answers: list[dict], pages, reader) -> list[dict]:
             else:
                 rec.update(reading_b=res["text"], seconds=res["seconds"],
                            gpu_peak_mb=res["gpu_peak_mb"] if "gpu_peak_mb" in res else None)
-        _effect(a, t, rec)
-    return [r for _, _, r, _ in plan]
+        downgraded = _effect(a, t, rec, job=job, tiebreaker_fn=tiebreaker_fn)
+        aid = id(a)
+        prev = by_ans[aid][1] if aid in by_ans else False
+        by_ans[aid] = (a, prev or downgraded)
+    for a, downgraded in by_ans.values():
+        if downgraded:
+            _sync_unsupported_asks(a)
+    return [r for _, _, r, _, _ in plan]
 
 
-def _effect(a: dict, t: dict, rec: dict) -> None:
+def _sync_unsupported_asks(a: dict) -> None:
+    if "asks" not in a or not isinstance(a["asks"], list):
+        return
+    had_ua = "unsupported_asks" in a
+    ua = [{"ask_id": k["ask_id"], "ask": k["ask"] if "ask" in k else k["ask_id"], "status": k["status"]}
+          for k in a["asks"] if k["status"] != "supported"]
+    if had_ua:
+        a["unsupported_asks"] = ua
+    if a["answer"] and ua and a["status"] != "abstain" and (
+            had_ua or "\n\nNot supported by the cited evidence:" in a["answer"]):
+        base = re.sub(r"\n\nNot supported by the cited evidence:.*$", "", a["answer"], flags=re.S)
+        a["answer"] = base + "\n\nNot supported by the cited evidence: " + "; ".join(
+            f"{k['ask_id']} {k['ask']}" + (" (only partly)" if k["status"] == "partly" else "")
+            for k in ua) + "."
+
+
+def _run_tiebreaker(tiebreaker_fn, t: dict, rec: dict, job: dict | None) -> tuple[str | None, str | None, str | None]:
+    payload = {
+        "qid": rec["qid"],
+        "kind": t["kind"],
+        "identifier": t["value"],
+        "reading_a": rec["reading_a"],
+        "reading_b": rec["reading_b"],
+        "page_physical": rec["page_physical"],
+        "crop_box": rec["crop_box"],
+        "crop_dpi": rec["crop_dpi"],
+    }
+    if job is not None:
+        for k in ("image", "crop_png_b64", "box", "pad_px", "scale"):
+            if k in job:
+                payload[k] = job[k]
+        if "crop_png_b64" in job and job["crop_png_b64"]:
+            payload["crop_bytes"] = base64.b64decode(job["crop_png_b64"])
+        elif "image" in job and isinstance(job["image"], str) and os.path.isfile(job["image"]) and "box" in job:
+            try:
+                from PIL import Image
+                with Image.open(job["image"]) as im:
+                    rgb = im.convert("RGB")
+                    x0, y0, x1, y1 = (float(v) for v in job["box"])
+                    pad = float(job["pad_px"]) if "pad_px" in job else float(PAD_PX)
+                    cx0 = max(0, int(x0 - pad))
+                    cy0 = max(0, int(y0 - pad))
+                    cx1 = min(rgb.width, int(x1 + pad))
+                    cy1 = min(rgb.height, int(y1 + pad))
+                    if cx1 > cx0 and cy1 > cy0:
+                        crop = rgb.crop((cx0, cy0, cx1, cy1))
+                        sc = float(job["scale"]) if "scale" in job else 1.0
+                        if sc > 1.01:
+                            crop = crop.resize((max(1, int(round(crop.width * sc))),
+                                                max(1, int(round(crop.height * sc)))), Image.Resampling.LANCZOS)
+                        payload["crop_bytes"] = _png_bytes(crop.width, crop.height, crop.tobytes())
+            except Exception:  # noqa: BLE001 - fall back to image path
+                pass
+    try:
+        out = tiebreaker_fn(payload)
+    except Exception as exc:  # noqa: BLE001
+        return None, None, f"{type(exc).__name__}: {str(exc)[:200]}"
+    if isinstance(out, str):
+        return out, None, None
+    if isinstance(out, dict):
+        if "error" in out and out["error"]:
+            return None, None, str(out["error"])[:200]
+        txt = out["text"] if "text" in out else None
+        mdl = out["model"] if "model" in out else None
+        return txt, mdl, None
+    return None, None, "tiebreaker returned nothing"
+
+
+def _effect(a: dict, t: dict, rec: dict, *, job: dict | None = None, tiebreaker_fn=None) -> bool:
+    """Apply re-read outcome to answer/ask/claim. Returns True if an ask was downgraded."""
     v, kind = t["value"], t["kind"]
     if rec["outcome"] == "not re-read":
         a["flags"].append(f"{SINGLE_FLAG}: {v} ({rec['reason']})")
-        return
+        return False
+    a_vals = [x for k, x in identifiers(rec["reading_a"] or "") if k == kind]
     b_vals = [x for k, x in identifiers(rec["reading_b"] or "") if k == kind]
-    if any(_key(kind, x) == _key(kind, v) for x in b_vals):
+    a_matches_v = any(_key(kind, x) == _key(kind, v) for x in a_vals)
+    b_matches_v = any(_key(kind, x) == _key(kind, v) for x in b_vals)
+    if a_matches_v and b_matches_v:
         rec["outcome"] = "agree"
         a["flags"].append(f"{AGREE_FLAG}: {v}")
-        return
+        return False
+
+    # Stage-1 and Stage-2 (or answer identifier vs Stage-1) disagree: try optional tiebreaker
+    tb_note = ""
+    if tiebreaker_fn is not None:
+        tb_text, tb_model, tb_err = _run_tiebreaker(tiebreaker_fn, t, rec, job)
+        rec["reading_c"] = tb_text
+        if tb_model:
+            rec["tiebreaker_model"] = tb_model
+        if tb_err:
+            rec["tiebreaker_error"] = tb_err
+            tb_note = f"; tiebreaker failed ({tb_err})"
+        elif tb_text is not None:
+            c_vals = [x for k, x in identifiers(tb_text) if k == kind]
+            c_matches_v = any(_key(kind, x) == _key(kind, v) for x in c_vals)
+            c_matches_b = any(_key(kind, x) == _key(kind, y) for x in c_vals for y in b_vals)
+            if c_matches_v and a_matches_v:
+                rec["outcome"] = "agree_tiebreak"
+                a["flags"].append(f"OCR identifier, 2-of-3 readers agree (Stage-1 + tiebreaker): {v}")
+                return False
+            if c_matches_v and b_matches_v and not a_matches_v:
+                rec["outcome"] = "agree_tiebreak"
+                a["flags"].append(
+                    f"OCR identifier, 2-of-3 readers agree (Stage-2 + tiebreaker): {v} "
+                    f"(Stage-1 OCR read {', '.join(a_vals) or rec['reading_a']!r})"
+                )
+                return False
+            if c_matches_b and b_vals:
+                tb_note = f"; tiebreaker agreed with reading B ({', '.join(c_vals)})"
+            else:
+                tb_note = f"; tiebreaker read {tb_text!r}"
+
     rec["outcome"] = "differ"
     shown_b = b_vals or [(rec["reading_b"] or "").strip() or "(empty reading)"]
     why = (f"two OCR readers differ on {kind} {v!r}: reading A (stage-1 OCR line) {rec['reading_a']!r}, "
-           f"reading B (second reader, {READ_DPI} DPI crop) {rec['reading_b']!r}; neither is chosen")
+           f"reading B (second reader, {READ_DPI} DPI crop) {rec['reading_b']!r}{tb_note}; neither is chosen")
     a["flags"].append(why)
     if "identifier_readings" not in a:
         a["identifier_readings"] = []
     a["identifier_readings"].append({"identifier_kind": kind, "reading_a_value": v, "reading_b_values": shown_b,
                                      "reading_a_line": rec["reading_a"], "reading_b_line": rec["reading_b"],
+                                     "reading_c_line": rec["reading_c"] if "reading_c" in rec else None,
                                      "page_physical": rec["page_physical"], "reason": why})
     if t["claim"] is not None:
         t["claim"]["verified"] = False
         t["claim"]["problems"].append(why)
+    ask_downgraded = False
     if t["ask"] is not None and t["ask"]["status"] == "supported":
         t["ask"]["status"] = "partly"
         t["ask"]["problems"].append(why)
+        ask_downgraded = True
     if a["status"] == "answered":
         a["status"] = "partly"
     a["answer"] = (a["answer"] or "") + (
         f" Note: {v} was read differently by a second OCR reader as {', '.join(shown_b)}; "
         "both readings are shown and neither is chosen.")
+    return ask_downgraded
 
 
 def write_receipts(out_dir: str, recs: list[dict]) -> str:
@@ -250,6 +533,24 @@ class FrozenOcrPages:
             return None
         p = os.path.join(d, "page150_upright.png")
         return p if os.path.isfile(p) else None
+
+    def orientation_for(self, part_id, page):
+        d = self._page_dir(part_id, page)
+        if d is None:
+            return None
+        rp = os.path.join(d, "result.json")
+        if not os.path.isfile(rp):
+            return None
+        try:
+            with open(rp, encoding="utf-8") as fh:
+                res = json.load(fh)
+            if "ocr" in res and isinstance(res["ocr"], dict) and "orientation" in res["ocr"]:
+                ori = res["ocr"]["orientation"]
+                if isinstance(ori, dict) and "applied_transpose" in ori:
+                    return ori["applied_transpose"]
+        except (OSError, ValueError):
+            return None
+        return None
 
 
 class WorkerReader:

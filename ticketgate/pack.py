@@ -15,6 +15,7 @@ import json
 import os
 import secrets
 import struct
+import time
 import zlib
 
 from ticketgate import answer as A
@@ -48,35 +49,66 @@ def _png(path: str, width: int, height: int, rgb: bytes) -> None:
                  + chunk(b"IDAT", zlib.compress(raw, 6)) + chunk(b"IEND", b""))
 
 
+def _rotation_deg(val) -> int:
+    if val in (90, "ROTATE_90", "90"):
+        return 90
+    if val in (180, "ROTATE_180", "180"):
+        return 180
+    if val in (270, "ROTATE_270", "270"):
+        return 270
+    return 0
+
+
 def render_pages(conn, user_id: str, ticket_id: str, part_id: str, pages: list[int], out_dir: str,
-                 dpi: int = 110) -> dict[int, str]:
+                 dpi: int = 110, rotations: dict[int, int | str] | None = None) -> dict[int, str]:
     """Page images of a released PDF, rendered in an isolated worker with a
     deadline (`ticketgate.isolated`). Raises isolated.IsolatedFailure."""
     from ticketgate import isolated
     data = store.fetch_released_part(conn, user_id, ticket_id, part_id)
+    if rotations:
+        return isolated.call(render_pdf_pages, (data, pages, out_dir, part_id[:8], dpi, rotations), "page images")
     return isolated.render_pages(data, pages, out_dir, part_id[:8], dpi)
 
 
-def render_pdf_pages(data: bytes, pages: list[int], out_dir: str, prefix: str, dpi: int) -> dict[int, str]:
+def render_pdf_pages(data: bytes, pages: list[int], out_dir: str, prefix: str, dpi: int,
+                     rotations: dict[int, int | str] | None = None) -> dict[int, str]:
     """Runs inside the isolated worker."""
+    import numpy as np
     import pypdfium2 as pdfium
     doc = pdfium.PdfDocument(data)
     out = {}
+    rots = rotations or {}
     try:
         for p in sorted(set(pages)):
             if not (1 <= p <= len(doc)):
                 continue
             bm = doc[p - 1].render(scale=dpi / 72, rev_byteorder=True)
             w, h = bm.width, bm.height
-            buf = bytes(bm.buffer)
-            n = len(buf) // (w * h) if w and h else 3
-            stride = bm.stride
-            rows = []
-            for y in range(h):
-                row = buf[y * stride:y * stride + w * n]
-                rows.append(row if n == 3 else bytes(b for i in range(0, len(row), n) for b in row[i:i + 3]))
+            rot = _rotation_deg(rots[p] if p in rots else 0)
             name = os.path.join(out_dir, f"{prefix}_p{p:03d}.png")
-            _png(name, w, h, b"".join(rows))
+            try:
+                from PIL import Image
+                im = bm.to_pil().convert("RGB")
+                if rot == 90:
+                    im = im.transpose(Image.Transpose.ROTATE_90)
+                elif rot == 180:
+                    im = im.transpose(Image.Transpose.ROTATE_180)
+                elif rot == 270:
+                    im = im.transpose(Image.Transpose.ROTATE_270)
+                im.save(name)
+            except ImportError:
+                buf = bytes(bm.buffer)
+                n = len(buf) // (w * h) if w and h else 3
+                stride = bm.stride
+                arr = np.frombuffer(buf, dtype=np.uint8).reshape(h, stride)[:, :w * n].reshape(h, w, n)[:, :, :3]
+                if rot == 90:
+                    arr = np.rot90(arr, 1)
+                elif rot == 180:
+                    arr = np.rot90(arr, 2)
+                elif rot == 270:
+                    arr = np.rot90(arr, 3)
+                rh, rw = arr.shape[:2]
+                _png(name, rw, rh, np.ascontiguousarray(arr).tobytes())
             out[p] = name
     finally:
         doc.close()
@@ -135,16 +167,61 @@ def cited_message(c: dict, part: dict | None, msgs: dict) -> dict | None:
     return None
 
 
+def _collect_rotations(meta: dict, pack: A.Pack) -> dict[str, dict[int, int | str]]:
+    """Collect per-part physical-page OCR rotations from meta or chunks."""
+    rots: dict[str, dict[int, int | str]] = {}
+    if "page_rotations" in meta and isinstance(meta["page_rotations"], dict):
+        for pid, pmap in meta["page_rotations"].items():
+            if isinstance(pmap, dict):
+                rots[pid] = dict(pmap)
+    if "extraction_routes" in meta and isinstance(meta["extraction_routes"], dict):
+        for pid, rinfo in meta["extraction_routes"].items():
+            if not isinstance(rinfo, dict) or "run" not in rinfo or not rinfo["run"]:
+                continue
+            run_dir = rinfo["run"]
+            if not os.path.isdir(run_dir):
+                continue
+            pages_dir = os.path.join(run_dir, "pages")
+            if not os.path.isdir(pages_dir):
+                continue
+            for entry in os.listdir(pages_dir):
+                if not entry.startswith("p") or not entry[1:].isdigit():
+                    continue
+                pg = int(entry[1:])
+                rp = os.path.join(pages_dir, entry, "result.json")
+                if not os.path.isfile(rp):
+                    continue
+                try:
+                    with open(rp, encoding="utf-8") as fh:
+                        res = json.load(fh)
+                    if "ocr" in res and isinstance(res["ocr"], dict) and "orientation" in res["ocr"]:
+                        ori = res["ocr"]["orientation"]
+                        if isinstance(ori, dict) and "applied_transpose" in ori and _rotation_deg(ori["applied_transpose"]):
+                            rots.setdefault(pid, {})[pg] = ori["applied_transpose"]
+                except (OSError, ValueError):
+                    continue
+    for ch in pack.chunks.values():
+        pid, pg = ch["part_id"] if "part_id" in ch else None, ch["page_physical"] if "page_physical" in ch else None
+        if pid and pg is not None and "meta" in ch and isinstance(ch["meta"], dict) and "orientation" in ch["meta"]:
+            ori = ch["meta"]["orientation"]
+            val = ori["applied_transpose"] if isinstance(ori, dict) and "applied_transpose" in ori else ori
+            if _rotation_deg(val):
+                rots.setdefault(pid, {})[int(pg)] = val
+    return rots
+
+
 def write(out_dir: str, result: dict, meta: dict, *, conn, user_id: str, ticket_id: str) -> dict:
     """result: ticketgate.answering.run(); meta: everything else for the pack
     (ticket, email, parts, messages, disclosure, build report, run record,
     frozen-run hashes, commands, timings)."""
+    t_pack = time.perf_counter()
     os.makedirs(out_dir, exist_ok=True)
     img_dir = os.path.join(out_dir, "pages")
     os.makedirs(img_dir, exist_ok=True)
     pack: A.Pack = result["pack"]
     parts = {p["part_id"]: p for p in meta["parts"]}
     msgs = {m["message_ref"]: m for m in meta["messages"]}
+    rots_by_part = _collect_rotations(meta, pack)
     # cited pages per part, rendered once
     want: dict[str, list[int]] = {}
     for a in result["answers"]:
@@ -156,7 +233,8 @@ def write(out_dir: str, result: dict, meta: dict, *, conn, user_id: str, ticket_
     image_failures: dict[str, str] = {}
     for pid, pages in want.items():
         try:
-            rendered = render_pages(conn, user_id, ticket_id, pid, pages, img_dir)
+            part_rots = rots_by_part[pid] if pid in rots_by_part else None
+            rendered = render_pages(conn, user_id, ticket_id, pid, pages, img_dir, rotations=part_rots)
         except isolated.IsolatedFailure as e:
             image_failures[pid] = str(e)        # citations keep their page numbers, without an image
             continue
@@ -199,10 +277,15 @@ def write(out_dir: str, result: dict, meta: dict, *, conn, user_id: str, ticket_
                             "identifier_readings": a["identifier_readings"] if "identifier_readings" in a else [],
                             "model_answer_withheld": a["model_answer_withheld"] if "model_answer_withheld" in a else None})
     # regions not read that matter to the answers: charts in the evidence sent or on cited pages
+    # (excluding charts that already have a chart_reading)
+    read_chart_ids = {
+        ch["meta"]["source_chunk_id"] for ch in pack.chunks.values()
+        if ch["kind"] == "chart_reading" and "source_chunk_id" in ch["meta"]
+    }
     cited_pages = {(c["part_id"], c["page_physical"]) for a in answers_out for c in a["citations"]}
     not_read = []
     for cid, ch in pack.chunks.items():
-        if ch["kind"] != "chart":
+        if ch["kind"] != "chart" or cid in read_chart_ids:
             continue
         if cid in pack.labels.values() or (ch["part_id"], ch["page_physical"]) in cited_pages:
             not_read.append({"chunk_id": cid, "page_physical": ch["page_physical"],
@@ -220,7 +303,14 @@ def write(out_dir: str, result: dict, meta: dict, *, conn, user_id: str, ticket_
     if result["answer_model"]["fallback"]:
         limitations.append(f"The answer came from a fallback model ({result['answer_model']['model']}): "
                            + "; ".join(result["answer_model"]["fallback_reasons"]))
-    weak = [q for q, r in result["retrieval"].items() if r["top_weak"]]
+    weak = []
+    for q, r in result["retrieval"].items():
+        if r["top_weak"]:
+            weak.append(q)
+        if "asks" in r and isinstance(r["asks"], dict):
+            for aid, ar in r["asks"].items():
+                if isinstance(ar, dict) and "top_weak" in ar and ar["top_weak"]:
+                    weak.append(f"{q}.{aid}")
     if weak:
         limitations.append(f"Retrieval's top hit was weak for {weak} (low similarity, no exact match).")
     earlier = result["extraction"]["earlier_questions"] if "earlier_questions" in result["extraction"] else []
@@ -230,6 +320,9 @@ def write(out_dir: str, result: dict, meta: dict, *, conn, user_id: str, ticket_
     if result["extraction"]["dropped"]:
         limitations.append(f"{len(result['extraction']['dropped'])} extracted items failed validation and were "
                            "dropped (see extraction.dropped).")
+    stage_seconds = dict(meta["stage_seconds"]) if "stage_seconds" in meta and isinstance(meta["stage_seconds"], dict) else {}
+    if "pack" not in stage_seconds:
+        stage_seconds["pack"] = round(time.perf_counter() - t_pack, 3)
     doc = {
         "generated_at": dt.datetime.now(dt.timezone.utc).isoformat(),
         "ticket_id": ticket_id, "email": meta["email"], "build_id": meta["build_id"],
@@ -243,9 +336,17 @@ def write(out_dir: str, result: dict, meta: dict, *, conn, user_id: str, ticket_
         "disclosure": meta["disclosure"], "readback": result["readback"],
         "retrieval": result["retrieval"], "evidence_sent": {k: v for k, v in pack.labels.items()},
         "evidence_reduced_for": sorted(pack.reduced), "prompt_sha256": result["prompt_sha256"],
-        "conservation": meta["conservation"], "stage_seconds": meta["stage_seconds"],
+        "conservation": meta["conservation"], "stage_seconds": stage_seconds,
         "models": meta["models"], "run_record": meta["run_record"], "frozen_runs": meta["frozen_runs"],
         "limitations": limitations, "not_read_regions": not_read, "reproduce": meta["reproduce"]}
+    if "run_id" in meta:
+        doc["run_id"] = meta["run_id"]
+    if "chart_reading" in meta:
+        doc["chart_reading"] = meta["chart_reading"]
+    elif "chart_reading" in result:
+        doc["chart_reading"] = result["chart_reading"]
+    if "extraction_routes" in meta:
+        doc["extraction_routes"] = meta["extraction_routes"]
     with open(os.path.join(out_dir, "answers.json"), "w", encoding="utf-8", newline="\n") as fh:
         json.dump(doc, fh, ensure_ascii=False, indent=1, default=str)
     with open(os.path.join(out_dir, "answers.md"), "w", encoding="utf-8", newline="\n") as fh:

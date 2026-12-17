@@ -32,9 +32,11 @@ from GEMINI_API_KEY (environment or .env) and is never printed.
 from __future__ import annotations
 
 import argparse
+from concurrent.futures import ThreadPoolExecutor
 import datetime as dt
 import glob
 import hashlib
+import inspect
 import json
 import os
 import subprocess
@@ -299,6 +301,10 @@ class LazyWorker:
             self._obj = self._factory()
         return getattr(self._obj, name)
 
+    def warm(self) -> None:
+        if self._obj is None:
+            self._obj = self._factory()
+
     def release(self) -> None:
         if self._obj is None:
             return
@@ -458,6 +464,13 @@ def main() -> int:
             emb.release()
             if rer is not None:
                 rer.release()
+        if args.embedder == "worker":
+            with ThreadPoolExecutor(max_workers=2) as pool:
+                futs = [pool.submit(emb.warm)]
+                if rer is not None:
+                    futs.append(pool.submit(rer.warm))
+                for fut in futs:
+                    fut.result()
         client = L.LLMClient(app, user_id=args.user, ticket_id=ticket, profile=profile, force=args.force,
                              no_fallback=args.no_fallback, replay_only=args.replay_only)
         try:
@@ -513,8 +526,69 @@ def main() -> int:
         t0 = time.perf_counter()
         from ticketgate import reread as RR
         rr_runs = {pid: os.path.join(PROJECT_ROOT, r["run"]) for pid, r in routes.items() if "run" in r}
+        pdf_cache: dict[str, bytes | None] = {}
+
+        def pdf_bytes_for(part_id: str) -> bytes | None:
+            if part_id not in pdf_cache:
+                if part_id in tk["part_release"] and tk["part_release"][part_id] is not None:
+                    pdf_cache[part_id] = store.fetch_released_part(conn, args.user, ticket, part_id)
+                else:
+                    pdf_cache[part_id] = None
+            return pdf_cache[part_id]
+
+        def tiebreak_vision(info: dict) -> dict | None:
+            if args.provider == "fake" or args.replay_only:
+                return None
+            img_bytes = None
+            for bk in ("image_bytes", "crop_bytes", "png_bytes"):
+                if bk in info and info[bk]:
+                    img_bytes = info[bk]
+                    break
+            if not img_bytes and "image" in info and isinstance(info["image"], str) and os.path.isfile(info["image"]):
+                with open(info["image"], "rb") as fh:
+                    img_bytes = fh.read()
+            if not img_bytes:
+                return None
+            schema = {
+                "type": "object",
+                "properties": {"reading": {"type": "string"}, "notes": {"type": "string"}},
+                "required": ["reading", "notes"],
+            }
+            system = ("You read one cropped line image containing an identifier. Output only one JSON object "
+                      "matching the schema with the exact characters visible in the image.")
+            prompt_data = {k: info[k] for k in ("identifier_kind", "kind", "identifier", "reading_a", "reading_b")
+                           if k in info}
+            prompt = "TASK: reread_tiebreak\n" + json.dumps(prompt_data, ensure_ascii=False)
+            try:
+                res = client.call(
+                    "reread_tiebreak", system, schema,
+                    lambda b, c, s: (prompt, {"tokens_counted": c(prompt), "chunk_ids": [], "image_bytes": len(img_bytes)}),
+                    images=[("image/png", img_bytes)], require="vision",
+                )
+                from ticketgate import answer as A
+                obj = A.parse_json(res.text)
+                if not A.schema_errors(obj, schema):
+                    return {"text": obj["reading"], "model": res.model, "notes": obj["notes"], "call_id": res.call_id}
+            except (L.LLMError, ValueError, json.JSONDecodeError):
+                return None
+            return None
+
+        rr_pages_params = inspect.signature(RR.FrozenOcrPages.__init__).parameters
+        if "pdf_bytes_fn" in rr_pages_params:
+            rr_pages = RR.FrozenOcrPages(rr_runs, pdf_bytes_fn=pdf_bytes_for)
+        else:
+            rr_pages = RR.FrozenOcrPages(rr_runs)
         rr_reader = RR.WorkerReader(PROJECT_ROOT, log=log)
-        rr_recs = RR.apply(result["answers"], RR.FrozenOcrPages(rr_runs), rr_reader)
+        rr_apply_params = inspect.signature(RR.apply).parameters
+        rr_kwargs: dict = {}
+        if "pdf_bytes_fn" in rr_apply_params:
+            rr_kwargs["pdf_bytes_fn"] = pdf_bytes_for
+        if args.provider != "fake" and not args.replay_only:
+            for tb_name in ("tiebreaker_fn", "tiebreaker", "third_reader"):
+                if tb_name in rr_apply_params:
+                    rr_kwargs[tb_name] = tiebreak_vision
+                    break
+        rr_recs = RR.apply(result["answers"], rr_pages, rr_reader, **rr_kwargs)
         RR.write_receipts(out_dir, rr_recs)
         stage_s["identifier_reread"] = round(time.perf_counter() - t0, 3)
         log(f"identifier re-read: {[(r['qid'], r['identifier'], r['outcome']) for r in rr_recs]}")
@@ -555,6 +629,8 @@ def main() -> int:
                     + f" --earlier-questions {args.earlier_questions} --retrieval {args.retrieval}"
                     + (" --read-charts" if args.read_charts else ""))
         meta = {
+            "run_id": run_id,
+            "chart_reading": result["chart_reading"],
             "email": {"path": args.eml, "sha256": email_sha, "bytes": email_size,
                       "sha256_after_run": sha256_file(eml)},
             "build_id": build_id, "parts": [dict(p.__dict__) for p in tk["parts"]],
@@ -571,12 +647,15 @@ def main() -> int:
                 cmd_line + f" --reuse --ticket {ticket} --replay-only    # this ticket, recorded calls only, "
                            "no network"]}
         doc = P.write(out_dir, result, meta, conn=conn, user_id=args.user, ticket_id=ticket)
-        doc["run_id"] = run_id
-        doc["chart_reading"] = result["chart_reading"]
-        doc["extraction_routes"] = routes
         stage_s["pack"] = round(time.perf_counter() - t0, 3)
-        with open(os.path.join(out_dir, "answers.json"), "w", encoding="utf-8", newline="\n") as fh:
-            json.dump(dict(doc, stage_seconds=stage_s), fh, ensure_ascii=False, indent=1, default=str)
+        stage_s["total"] = round(time.perf_counter() - t_start, 3)
+        if "run_id" not in doc or "chart_reading" not in doc or "extraction_routes" not in doc:
+            doc["run_id"] = run_id
+            doc["chart_reading"] = result["chart_reading"]
+            doc["extraction_routes"] = routes
+            doc["stage_seconds"] = stage_s
+            with open(os.path.join(out_dir, "answers.json"), "w", encoding="utf-8", newline="\n") as fh:
+                json.dump(doc, fh, ensure_ascii=False, indent=1, default=str)
         RC.write_extraction_summary(out_dir, routes, stage_s)
         P.set_latest(ticket_root, run_id, {"status": "complete", "generated_at": doc["generated_at"],
                                            "status_counts": doc["status_counts"]})

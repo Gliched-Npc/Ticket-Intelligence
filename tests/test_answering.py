@@ -398,10 +398,13 @@ def test_429_backoff_bounded_then_fallback(app_conn, tickets):
     r = c.call("probe", "sys", {"type": "object"}, _simple())
     assert r.fallback and r.model.startswith("fake-b") and r.text == '{"ok": "b"}'
     assert len(slept) == cfg["retry"]["max_retries"]
-    assert slept == [min(max(w, 17.0), cfg["retry"]["max_wait_seconds"])
-                     for w in cfg["retry"]["backoff_seconds"][:len(slept)]]
+    for s, w in zip(slept, cfg["retry"]["backoff_seconds"]):
+        lo = min(max(0.5 * w, 17.0), cfg["retry"]["max_wait_seconds"])
+        hi = min(max(1.5 * w, 17.0), cfg["retry"]["max_wait_seconds"])
+        assert lo <= s <= hi
     d = c.disclosure_record()
     assert d["calls_sent"] == 1 and d["calls_failed_attempts"] == 4
+    assert c.sent_today(c.chain()[0]) == 0
 
 
 @pytest.mark.parametrize("code", [500, 502, 503, 504])
@@ -421,12 +424,14 @@ def test_injected_503_is_retried_with_backoff_then_the_next_model_is_tried(app_c
     c = _client(app_conn, tickets, cfg, fake, sleep=slept.append, force=True)
     r = c.call("probe", "sys", {"type": "object"}, _simple())
     assert r.fallback and r.model.startswith("fake-503b") and r.text == '{"ok": "b"}'
-    assert slept == [min(w, cfg["retry"]["max_wait_seconds"]) for w in cfg["retry"]["backoff_seconds"]]
+    for s, w in zip(slept, cfg["retry"]["backoff_seconds"]):
+        assert 0.5 * w <= s <= min(1.5 * w, cfg["retry"]["max_wait_seconds"])
     assert any("fk_a: error after 4 attempts (HTTP 503" in x for x in r.fallback_reasons), r.fallback_reasons
     d = c.disclosure_record()
     assert d["calls_sent"] == 1 and d["calls_failed_attempts"] == 4
-    # each failed attempt reached the provider, so it is recorded as sent and counts against the cap
-    assert c.sent_today(c.chain()[0]) == 4
+    # transient 503 retries do not burn internal daily_cap; only the succeeding fallback call counts
+    assert c.sent_today(c.chain()[0]) == 0
+    assert c.sent_today(c.chain()[1]) == 1
 
 
 def test_no_fallback_stops_on_the_first_model_and_reports_it(app_conn, tickets):
@@ -445,7 +450,9 @@ def test_a_503_then_success_stays_on_the_same_model(app_conn, tickets):
     cfg = _cfg(fk_a=_fake_model("fake-503c-" + uuid.uuid4().hex[:6]), fk_b=_fake_model("fake-503d-" + uuid.uuid4().hex[:6]))
     r = _client(app_conn, tickets, cfg, fake, sleep=slept.append, force=True).call(
         "probe", "sys", {"type": "object"}, _simple())
-    assert not r.fallback and r.model.startswith("fake-503c") and slept == [cfg["retry"]["backoff_seconds"][0]]
+    w0 = cfg["retry"]["backoff_seconds"][0]
+    assert not r.fallback and r.model.startswith("fake-503c") and len(slept) == 1
+    assert 0.5 * w0 <= slept[0] <= min(1.5 * w0, cfg["retry"]["max_wait_seconds"])
 
 
 def test_key_is_never_sent_or_stored(app_conn, tickets, monkeypatch):

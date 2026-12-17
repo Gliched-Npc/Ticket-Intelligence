@@ -79,11 +79,15 @@ _SN_O_DIGIT = re.compile(r"(?<=\d)[oO]|[oO](?=\d)")
 _SN_Q_WORD = re.compile(r"(?<=[^\W\d_])q(?=[^\W\d_])")
 
 
-def search_norm(s: str) -> str:
+def search_norm(s: str, *, ocr_q: bool = False) -> str:
     """Unicode NFKC, typographic quotes and dashes made plain, whitespace
-    collapsed, and the OCR confusables l/I = 1 and o/O = 0 next to a digit,
-    q = g inside a word. Applied to both sides of a comparison, so "3l March"
-    in a chunk matches "31 March" in a query or quote."""
+    collapsed, and the OCR confusables l/I = 1 and o/O = 0 next to a digit.
+    Applied to both sides of a comparison, so "3l March" in a chunk matches
+    "31 March" in a query or quote.
+
+    Note: mid-word q -> g OCR confusion is opt-in (`ocr_q=True` or
+    `search_norm_ocr`) so primary normalization never corrupts real words
+    such as "equivalents" -> "eguivalents"."""
     s = unicodedata.normalize("NFKC", s or "")
     s = "".join(_SN_QUOTES[ch] if ch in _SN_QUOTES else ("-" if ch in _SN_DASHES else ch) for ch in s)
     s = re.sub(r"\s+", " ", s).strip()
@@ -92,7 +96,15 @@ def search_norm(s: str) -> str:
         if t == s:
             break
         s = t
-    return _SN_Q_WORD.sub("g", s)
+    if ocr_q:
+        return _SN_Q_WORD.sub("g", s)
+    return s
+
+
+def search_norm_ocr(s: str) -> str:
+    """Explicit OCR-confusion fallback extending `search_norm` with mid-word
+    q -> g normalization."""
+    return search_norm(s, ocr_q=True)
 
 
 def sha256_text(text: str) -> str:

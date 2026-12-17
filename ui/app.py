@@ -249,7 +249,7 @@ def job_panel(job_key: str) -> None:
                 render_gate(gv)
             transient = C.transient_error(log) if job["provider"] == "gemini" else None
             if transient is not None:
-                _box("error", f"Stopped: {transient}. Nothing was retried.")
+                _box("error", f"Stopped: {transient}.")
                 if "retried_by" in job:
                     st.text("Already retried on Flash-Lite (see the newer job).")
                 elif st.button("Retry on Flash-Lite", key="retry_flash_lite"):

@@ -172,3 +172,99 @@ def test_real_codes_are_still_found_beside_amounts():
 def test_currency_symbol_before_a_letter_digit_token_is_not_a_code(token):
     # no unit suffix: only the currency rule can exclude these
     assert RR.identifiers(f"Paid {token} today.") == []
+
+
+def test_dpi_and_padding_meet_wave_a_floor():
+    assert 300 <= RR.READ_DPI <= 400
+    assert RR.PAD_PX >= 8
+
+
+def test_pdf_bytes_fn_renders_high_dpi_crop_and_falls_back():
+    import pdfbuild
+    pdf = pdfbuild.build_pdf({
+        1: b"<< /Type /Catalog /Pages 2 0 R >>",
+        2: pdfbuild.PAGES,
+        3: b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 600 800] /Contents 4 0 R >>",
+        4: pdfbuild.CONTENT,
+    })
+    a = _answer("info.desk@exarnple.test")
+    a["citation_details"][0]["page_physical"] = 1
+    pages = FakePages(LINES)
+    pages.lines_for = lambda pid, pg: LINES if pid == PART and pg == 1 else None
+    reader = FakeReader(text="Mail: info.desk@exarnple.test")
+    recs = RR.apply([a], pages, reader, pdf_bytes_fn=lambda pid: pdf if pid == PART else None)
+    assert recs[0]["outcome"] == "agree"
+    assert recs[0]["crop_source"] == "pdf"
+    assert recs[0]["source_image_dpi"] == RR.READ_DPI
+    assert "crop_png_b64" in reader.jobs[0] and reader.jobs[0]["crop_png_b64"]
+
+    # When pdf_bytes_fn returns None, falls back safely to frozen page150_upright.png
+    a2 = _answer("info.desk@exarnple.test")
+    reader2 = FakeReader(text="Mail: info.desk@exarnple.test")
+    recs2 = RR.apply([a2], FakePages(LINES), reader2, pdf_bytes_fn=lambda pid: None)
+    assert recs2[0]["crop_source"] == "page150_upright"
+    assert recs2[0]["source_image_dpi"] == RR.SOURCE_DPI
+
+
+def test_page_image_fn_hook():
+    a = _answer("info.desk@exarnple.test")
+    reader = FakeReader(text="Mail: info.desk@exarnple.test")
+    recs = RR.apply([a], FakePages(LINES), reader,
+                    page_image_fn=lambda pid, pg: {"image": "custom_300.png", "dpi": 300})
+    assert recs[0]["crop_source"] == "page_image_fn"
+    assert recs[0]["source_image_dpi"] == 300
+    assert reader.jobs[0]["image"] == "custom_300.png"
+    assert reader.jobs[0]["scale"] == 1.0
+
+
+def test_confusable_ocr_identifier_bypass_is_caught():
+    """Closing the q/g bypass: OCR line has public.enguiries, answer has public.enquiries."""
+    lines = [{"text": "Contact public.enguiries@example.test", "box": [10, 40, 300, 60]}]
+    a = _answer("public.enquiries@example.test")
+    a["unsupported_asks"] = []
+    # Even if second reader returns enquiries (disagreeing with Stage-1 enguiries) without tiebreaker -> differ
+    recs = RR.apply([a], FakePages(lines), FakeReader(text="Contact public.enquiries@example.test"))
+    assert recs[0]["outcome"] == "differ"
+    assert a["status"] == "partly"
+    assert a["asks"][0]["status"] == "partly"
+    assert [u["ask_id"] for u in a["unsupported_asks"]] == ["A1"]
+    assert "Not supported by the cited evidence: A1" in a["answer"]
+
+
+def test_tiebreaker_fn_resolves_2_of_3_or_reports_3_way_differ():
+    lines = [{"text": "Contact public.enguiries@example.test", "box": [10, 40, 300, 60]}]
+    # Stage-2 + tiebreaker both read enquiries -> resolved
+    a1 = _answer("public.enquiries@example.test")
+    recs1 = RR.apply([a1], FakePages(lines), FakeReader(text="Contact public.enquiries@example.test"),
+                     tiebreaker_fn=lambda job: {"text": "public.enquiries@example.test", "model": "vision-tb"})
+    assert recs1[0]["outcome"] == "agree_tiebreak"
+    assert a1["status"] == "answered"
+    assert any("2-of-3 readers agree" in f for f in a1["flags"])
+
+    # Tiebreaker disagrees too -> stays differ and downgrades
+    a2 = _answer("public.enquiries@example.test")
+    recs2 = RR.apply([a2], FakePages(lines), FakeReader(text="Contact public.enqviries@example.test"),
+                     tiebreaker_fn=lambda job: {"text": "public.enguiries@example.test", "model": "vision-tb"})
+    assert recs2[0]["outcome"] == "differ"
+    assert a2["status"] == "partly"
+    assert recs2[0]["reading_c"] == "public.enguiries@example.test"
+
+
+def test_cited_texts_fn_catches_non_verbatim_identifier_drift():
+    a = _answer("public.enquiries@example.test", cite_kind="paragraph", part=None, page=None)
+    recs = RR.apply([a], FakePages(LINES), FakeReader(text="unused"),
+                    cited_texts_fn=lambda ans: ["Contact public.enguiries@example.test for details."])
+    assert recs == []
+    assert a["status"] == "partly"
+    assert any("does not appear verbatim in cited chunk text" in f for f in a["flags"])
+
+
+def test_unsupported_asks_and_suffix_updated_when_reread_downgrades():
+    a = _answer("info.desk@exarnple.test",
+                answer_text="The address is info.desk@exarnple.test.\n\nNot supported by the cited evidence: A2 old.")
+    a["asks"].append({"ask_id": "A2", "ask": "old", "status": "partly", "problems": [], "notes": [], "claims": []})
+    a["asks"][0]["ask"] = "give address"
+    a["unsupported_asks"] = [{"ask_id": "A2", "ask": "old", "status": "partly"}]
+    RR.apply([a], FakePages(LINES), FakeReader(text="Mail: info.desk@example.test"))
+    assert [u["ask_id"] for u in a["unsupported_asks"]] == ["A1", "A2"]
+    assert a["answer"].endswith("Not supported by the cited evidence: A1 give address (only partly); A2 old (only partly).")

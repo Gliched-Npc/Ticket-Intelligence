@@ -46,8 +46,8 @@ class WorkerReranker:
     revision = MODEL_REVISION
 
     def __init__(self, *, python: str = DEFAULT_WORKER_PYTHON, model_dir: str = DEFAULT_MODEL_DIR,
-                 batch_size: int = 4, max_length: int = 1024, memory_fraction: float = 0.45,
-                 device: str = "cuda"):
+                 batch_size: int = 16, max_length: int = 1024, memory_fraction: float = 0.45,
+                 device: str = "cuda", dtype: str = "auto", attn_implementation: str = "sdpa"):
         if not os.path.isfile(python):
             raise RerankError(f"worker python not found: {python}")
         if any(not v for v in MODEL_FILES.values()):
@@ -56,7 +56,8 @@ class WorkerReranker:
         cmd = [python, "-I", WORKER_SCRIPT, "--model-dir", model_dir,
                "--expect", json.dumps(MODEL_FILES, sort_keys=True), "--revision", MODEL_REVISION,
                "--batch-size", str(batch_size), "--max-length", str(max_length),
-               "--memory-fraction", str(memory_fraction), "--device", device]
+               "--memory-fraction", str(memory_fraction), "--device", device,
+               "--dtype", dtype, "--attn-implementation", attn_implementation]
         env = dict(os.environ)
         env.update({"CUBLAS_WORKSPACE_CONFIG": ":4096:8", "PYTHONIOENCODING": "utf-8",
                     "HF_HUB_OFFLINE": "1", "TRANSFORMERS_OFFLINE": "1"})
@@ -124,6 +125,59 @@ class WorkerReranker:
 
 
 _TOK = re.compile(r"\w+")
+_ROWS_HDR = re.compile(r"^(?:Rows\s*\([^)]*\):|Columns:)")
+
+
+def slice_table_text(text: str, *, max_words: int = 550, overlap_rows: int = 3) -> list[str]:
+    """Split an oversized table chunk into overlapping row windows, keeping the
+    table header (title, section, location, unit, columns) on every slice so
+    bottom summary/total rows are never truncated away by the 1024-token cap."""
+    if not text or len(text.split()) <= max_words:
+        return [text]
+    lines = text.splitlines()
+    hdr_end = None
+    for idx, ln in enumerate(lines):
+        if ln.startswith("Rows ("):
+            hdr_end = idx + 1
+            break
+        if ln.startswith("Columns:") and hdr_end is None:
+            hdr_end = idx + 1
+    if hdr_end is None or hdr_end >= len(lines):
+        # Generic word-window fallback for non-standard table text
+        words = text.split()
+        step = max(1, max_words - max(40, overlap_rows * 15))
+        out = []
+        i = 0
+        while i < len(words):
+            out.append(" ".join(words[i:i + max_words]))
+            if i + max_words >= len(words):
+                break
+            i += step
+        return out or [text]
+
+    header = lines[:hdr_end]
+    body = [ln for ln in lines[hdr_end:] if ln.strip()]
+    if not body:
+        return [text]
+    hdr_words = sum(len(ln.split()) for ln in header)
+    row_budget = max(80, max_words - hdr_words)
+    row_wc = [max(1, len(ln.split())) for ln in body]
+
+    slices: list[str] = []
+    start = 0
+    n = len(body)
+    while start < n:
+        used = 0
+        end = start
+        while end < n and (end == start or used + row_wc[end] <= row_budget):
+            used += row_wc[end]
+            end += 1
+        slices.append("\n".join(header + body[start:end]))
+        if end >= n:
+            break
+        step = max(1, (end - start) - overlap_rows)
+        start += step
+    return slices or [text]
 
 
 class HashReranker:

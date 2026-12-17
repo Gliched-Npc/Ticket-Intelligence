@@ -37,6 +37,7 @@ import hashlib
 import json
 import math
 import os
+import random
 import time
 import urllib.error
 import urllib.request
@@ -119,17 +120,23 @@ class GeminiProvider:
         if not key:
             raise ProviderError("GEMINI_API_KEY is not set")
         from google import genai
+        from google.genai import types
         self._key = key
-        self._client = genai.Client(api_key=key)
+        self._client = genai.Client(api_key=key, http_options=types.HttpOptions(timeout=120_000))
         self.count_requests = 0
 
     def secrets(self) -> list[str]:
         return [self._key]
 
     def count_tokens(self, spec: ModelSpec, system: str, prompt: str) -> int:
+        from google.genai import types
         self.count_requests += 1
         try:
-            r = self._client.models.count_tokens(model=spec.model_id, contents=system + "\n\n" + prompt)
+            r = self._client.models.count_tokens(
+                model=spec.model_id,
+                contents=system + "\n\n" + prompt,
+                config=types.CountTokensConfig(http_options=types.HttpOptions(timeout=30_000)),
+            )
         except Exception as exc:  # noqa: BLE001
             raise _gemini_error(exc) from None
         return int(r.total_tokens)
@@ -142,7 +149,8 @@ class GeminiProvider:
             candidate_count=params["candidate_count"], seed=params["seed"],
             max_output_tokens=spec.opt("max_output_tokens"),
             response_mime_type="application/json", response_json_schema=schema, tools=None,
-            automatic_function_calling=types.AutomaticFunctionCallingConfig(disable=True))
+            automatic_function_calling=types.AutomaticFunctionCallingConfig(disable=True),
+            http_options=types.HttpOptions(timeout=120_000))
         try:
             contents = prompt
             if images:
@@ -155,7 +163,7 @@ class GeminiProvider:
         if resp.candidates:
             finish = str(resp.candidates[0].finish_reason)
         text = resp.text
-        if text is None:
+        if not text or not text.strip():
             raise ProviderError(f"empty response (finish reason {finish})")
         return {"text": text, "tokens_in": u.prompt_token_count if u else None,
                 "tokens_out": u.candidates_token_count if u else None,
@@ -482,12 +490,66 @@ class LLMClient:
 
     def _count(self, spec: ModelSpec, system: str, text: str) -> int:
         key = spec.key + ":" + sha256_text(system + "\x00" + text)
-        if key not in self._count_cache:
-            prov = self.provider(spec)
-            self._count_cache[key] = int(prov.count_tokens(spec, system, text))
+        if key in self._count_cache:
+            return self._count_cache[key]
+        if spec.provider == "gemini" and not self.replay_only:
+            if not self.force:
+                h = sha256_text(system + "\n\n" + text)
+                row = self.conn.execute(
+                    "SELECT tokens_counted FROM tg.read_llm_calls(%s, %s) WHERE prompt_sha256 = %s "
+                    "AND model = %s AND provider = %s AND outcome = 'ok' AND tokens_counted IS NOT NULL "
+                    "ORDER BY created_at LIMIT 1",
+                    (self.user_id, uuid.UUID(self.ticket_id), h, spec.model_id, spec.provider)).fetchone()
+                if row is not None:
+                    self._count_cache[key] = int(row[0])
+                    return self._count_cache[key]
+            budget = spec.opt("prompt_token_budget")
+            local_est = math.ceil(len(system + "\n\n" + text) / 3)
+            if budget is not None and local_est < 0.75 * int(budget):
+                self._count_cache[key] = local_est
+                return local_est
+        prov = self.provider(spec)
+        max_retries = int(self.cfg["retry"]["max_retries"])
+        waits = self.cfg["retry"]["backoff_seconds"]
+        max_wait = self.cfg["retry"]["max_wait_seconds"]
+        for attempt in range(1, max_retries + 2):
             if spec.provider == "gemini" and not self.replay_only:
                 self.disclosure.count_token_requests += 1
-        return self._count_cache[key]
+            try:
+                n = int(prov.count_tokens(spec, system, text))
+                self._count_cache[key] = n
+                return n
+            except (RateLimited, TransientError) as exc:
+                if attempt <= max_retries:
+                    base_w = waits[min(attempt - 1, len(waits) - 1)]
+                    w = random.uniform(0.5 * base_w, 1.5 * base_w)
+                    if isinstance(exc, RateLimited) and exc.retry_after:
+                        w = max(w, exc.retry_after)
+                    self.sleep(min(w, max_wait))
+                    continue
+                raise
+
+    def _params_for(self, images: list | None = None) -> dict:
+        params = dict(self.params)
+        if images:
+            params["images"] = [{"mime": m, "sha256": hashlib.sha256(d).hexdigest(), "bytes": len(d)}
+                                for m, d in images]
+        return params
+
+    def has_replay(self, system: str, schema: dict, prompt: str, *,
+                   images: list | None = None, require: str | None = None) -> bool:
+        if self.force:
+            return False
+        chain = [s for s in self.chain() if require is None or s.opt(require) is True]
+        params = self._params_for(images)
+        for spec in chain:
+            req = self.request_sha256(spec, system, prompt, schema, params)
+            row = self.conn.execute(
+                "SELECT call_id FROM tg.find_llm_replay(%s, %s, %s)",
+                (self.user_id, uuid.UUID(self.ticket_id), req)).fetchone()
+            if row is not None:
+                return True
+        return False
 
     # --- the call ------------------------------------------------------------
     def call(self, purpose: str, system: str, schema: dict, make_prompt, *,
@@ -502,25 +564,28 @@ class LLMClient:
         chain = [s for s in self.chain() if require is None or s.opt(require) is True]
         if not chain:
             raise AllModelsFailed([f"no model in profile {self.profile!r} has the capability {require!r}"])
-        params = dict(self.params)
-        if images:
-            params["images"] = [{"mime": m, "sha256": hashlib.sha256(d).hexdigest(), "bytes": len(d)}
-                                for m, d in images]
+        params = self._params_for(images)
         built: list[tuple[ModelSpec, str | None, dict, str | None]] = []
         reasons: list[str] = []
-        for spec in chain:
+
+        def _build_for(spec: ModelSpec):
             try:
                 prompt, meta = make_prompt(int(spec.opt("prompt_token_budget")),
                                            lambda text, _s=spec: self._count(_s, system, text), spec)
             except LLMError as exc:
                 reasons.append(f"{spec.key}: could not count tokens ({self.scrub(str(exc))})")
-                built.append((spec, None, {}, None))
-                continue
+                return None, {}, None
             req = self.request_sha256(spec, system, prompt, schema, params) if prompt is not None else None
-            built.append((spec, prompt, meta, req))
-        # 1. replay
+            if prompt is None and "reason" in meta:
+                reasons.append(f"{spec.key}: {meta['reason']}")
+                self.disclosure.calls_refused += 1
+            return prompt, meta, req
+
+        # 1. replay (in chain order; return on first hit before counting later models)
         if not self.force:
-            for i, (spec, prompt, meta, req) in enumerate(built):
+            for i, spec in enumerate(chain):
+                prompt, meta, req = _build_for(spec)
+                built.append((spec, prompt, meta, req))
                 if req is None:
                     continue
                 row = self.conn.execute(
@@ -536,22 +601,24 @@ class LLMClient:
                     self.disclosure.calls_replayed += 1
                     return self._result(row[1], cid, spec, True, i > 0, reasons, meta, prompt, system,
                                         {"tokens_in": row[2], "tokens_out": row[3], "tokens_thinking": row[4]})
+            if self.replay_only:
+                raise AllModelsFailed(reasons + ["replay-only: no recorded call for this request; nothing sent"])
         # 2. send
-        if self.replay_only:
-            raise AllModelsFailed(reasons + ["replay-only: no recorded call for this request; nothing sent"])
-        for i, (spec, prompt, meta, req) in enumerate(built):
+        for i, spec in enumerate(chain):
+            if not self.force:
+                _, prompt, meta, req = built[i]
+            else:
+                prompt, meta, req = _build_for(spec)
             fb = i > 0
             fb_reason = "; ".join(reasons) if fb else None
             if req is None:
-                if prompt is None and "reason" in meta:
-                    reasons.append(f"{spec.key}: {meta['reason']}")
-                    self.disclosure.calls_refused += 1
                 continue
             for k in self.secrets():
                 if k and k in prompt + system:
                     raise LLMError("the prompt contains the API key; refusing to send")
             counted = meta["tokens_counted"] if "tokens_counted" in meta else None
             max_retries = int(self.cfg["retry"]["max_retries"])
+            empty_retried = False
             for attempt in range(1, max_retries + 2):
                 used = self.sent_today(spec)
                 cap = int(spec.opt("daily_cap"))
@@ -573,14 +640,15 @@ class LLMClient:
                     ms = int((time.perf_counter() - t0) * 1000)
                     kind = "rate_limited" if isinstance(exc, RateLimited) else "error"
                     self._record(params=params, spec=spec, purpose=purpose, system=system, prompt=prompt, schema=schema,
-                                 req=req, outcome=kind, sent=True, attempt=attempt, counted=counted,
+                                 req=req, outcome=kind, sent=False, attempt=attempt, counted=counted,
                                  latency_ms=ms, fallback=fb, fallback_reason=fb_reason,
                                  error=self.scrub(str(exc)))
                     self.disclosure.calls_failed += 1
-                    self._account_sent(spec, system, prompt, meta)
+                    self._account_sent(spec, system, prompt, meta, images=images)
                     if attempt <= max_retries:
                         waits = self.cfg["retry"]["backoff_seconds"]
-                        w = waits[min(attempt - 1, len(waits) - 1)]
+                        base_w = waits[min(attempt - 1, len(waits) - 1)]
+                        w = random.uniform(0.5 * base_w, 1.5 * base_w)
                         if isinstance(exc, RateLimited) and exc.retry_after:
                             w = max(w, exc.retry_after)
                         self.sleep(min(w, self.cfg["retry"]["max_wait_seconds"]))
@@ -589,11 +657,20 @@ class LLMClient:
                     break
                 except ProviderError as exc:
                     ms = int((time.perf_counter() - t0) * 1000)
+                    is_empty = "empty response" in str(exc).lower()
+                    can_retry = is_empty and not empty_retried and attempt <= max_retries
                     self._record(params=params, spec=spec, purpose=purpose, system=system, prompt=prompt, schema=schema,
-                                 req=req, outcome="error", sent=True, attempt=attempt, counted=counted,
+                                 req=req, outcome="error", sent=not can_retry, attempt=attempt, counted=counted,
                                  latency_ms=ms, fallback=fb, fallback_reason=fb_reason,
                                  error=self.scrub(str(exc)))
                     self.disclosure.calls_failed += 1
+                    self._account_sent(spec, system, prompt, meta, images=images)
+                    if can_retry:
+                        empty_retried = True
+                        waits = self.cfg["retry"]["backoff_seconds"]
+                        w = random.uniform(0.5 * waits[0], 1.5 * waits[0])
+                        self.sleep(min(w, self.cfg["retry"]["max_wait_seconds"]))
+                        continue
                     reasons.append(f"{spec.key}: {self.scrub(str(exc))[:200]}")
                     break
                 ms = int((time.perf_counter() - t0) * 1000)
@@ -602,7 +679,7 @@ class LLMClient:
                                    tokens=out, counted=counted, latency_ms=ms, fallback=fb,
                                    fallback_reason=fb_reason)
                 self.disclosure.calls_sent += 1
-                self._account_sent(spec, system, prompt, meta)
+                self._account_sent(spec, system, prompt, meta, images=images)
                 for k in ("tokens_in", "tokens_out", "tokens_thinking"):
                     if out[k]:
                         setattr(self.disclosure, k, getattr(self.disclosure, k) + int(out[k]))
@@ -610,12 +687,16 @@ class LLMClient:
                                     system, out)
         raise AllModelsFailed(reasons)
 
-    def _account_sent(self, spec: ModelSpec, system: str, prompt: str, meta: dict) -> None:
+    def _account_sent(self, spec: ModelSpec, system: str, prompt: str, meta: dict,
+                      images: list | None = None) -> None:
         d = self.disclosure
         d.bytes_sent += len((system + prompt).encode("utf-8"))
         if "image_bytes" in meta:
             d.bytes_sent += int(meta["image_bytes"])
             d.images_sent += 1
+        elif images:
+            d.bytes_sent += sum(len(data) for _, data in images)
+            d.images_sent += len(images)
         key = f"{spec.provider}:{spec.model_id}"
         d.models[key] = d.models[key] + 1 if key in d.models else 1
         if "chunk_ids" in meta:

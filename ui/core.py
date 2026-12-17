@@ -779,12 +779,16 @@ def _check_provider(provider: str, embedder: str, model) -> str | None:
 
 def start_answer_job(sha: str, provider: str, embedder: str, model: str | None = None,
                      file_name: str | None = None, size: int | None = None, attempts: list | None = None,
-                     read_charts: bool = False) -> dict:
+                     read_charts: bool = False, allow_fallback: bool = True, reuse: bool = False) -> dict:
     profile = _check_provider(provider, embedder, model)
     cmd = [PIPELINE_PY, "-I", ANSWER_SCRIPT, "--eml", _vault_eml(sha), "--provider", provider,
            "--questions", "auto", "--user", ui_user(), "--embedder", embedder, "--out-root", out_root()]
     if profile is not None:
-        cmd += ["--profile", profile, "--no-fallback"]
+        cmd += ["--profile", profile]
+        if not allow_fallback:
+            cmd += ["--no-fallback"]
+    if reuse:
+        cmd += ["--reuse"]
     if ui_database():
         cmd += ["--database", ui_database()]
     if read_charts and provider == "gemini":
@@ -792,7 +796,8 @@ def start_answer_job(sha: str, provider: str, embedder: str, model: str | None =
     name = os.path.basename(str(file_name))[:120] if file_name else f"{sha[:12]}.eml"
     meta = {"sha": sha, "provider": provider, "model": model if provider == "gemini" else provider,
             "embedder": embedder, "file_name": name, "size": int(size) if size is not None else None,
-            "cmd_profile": profile, "no_fallback": profile is not None, "attempts": attempts or [],
+            "cmd_profile": profile, "no_fallback": bool(profile is not None and not allow_fallback),
+            "reuse": bool(reuse), "attempts": attempts or [],
             "read_charts": bool(read_charts and provider == "gemini")}
     return _start("answer", cmd, meta)
 
@@ -815,14 +820,14 @@ def start_ask_job(ticket: str, question: str, provider: str, embedder: str, mode
 
 
 def retry_job(job: dict) -> dict:
-    """A new answer job for the same upload on Flash-Lite (an explicit click only).
-    The new record lists every attempt and the model it used."""
+    """A new answer job for the same upload on Flash-Lite (reusing any sealed build)."""
     if _f(job, "kind") != "answer":
         raise ValueError("only an upload job can be retried")
     rec = load_job(job["job_id"]) or job
     new = start_answer_job(rec["sha"], "gemini", rec["embedder"], model=flash_lite_model(),
                            file_name=_f(rec, "file_name"), size=_f(rec, "size"),
-                           attempts=list(_f(rec, "attempts", [])), read_charts=bool(_f(rec, "read_charts", False)))
+                           attempts=list(_f(rec, "attempts", [])), read_charts=bool(_f(rec, "read_charts", False)),
+                           allow_fallback=True, reuse=True)
     rec["retried_by"] = new["job_id"]
     save_job(rec)
     return new

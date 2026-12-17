@@ -129,7 +129,7 @@ def all_text(at) -> str:
 def test_defaults_come_from_the_json_file():
     with open(os.path.join(UI, "defaults.json"), encoding="utf-8") as fh:
         raw = json.load(fh)
-    assert raw == {"provider": "gemini", "model": "gemini-3.8-flash", "embedder": "worker", "read_charts": False}
+    assert raw == {"provider": "gemini", "model": "gemini-3.6-flash", "embedder": "worker", "read_charts": False}
     assert C.load_defaults() == raw
 
 
@@ -139,7 +139,7 @@ def test_upload_form_shows_only_the_file_and_advanced_is_closed(env):
     assert [e.label for e in at.expander] == ["Advanced"]
     assert at.expander[0].proto.expanded is False
     assert at.selectbox(key="w_up_provider").value == "gemini"
-    assert at.selectbox(key="w_up_model").value == "gemini-3.8-flash"
+    assert at.selectbox(key="w_up_model").value == "gemini-3.6-flash"
     assert at.selectbox(key="w_up_embedder").value == "worker"
 
 
@@ -150,7 +150,7 @@ def test_ask_form_preselects_defaults_inside_advanced(env):
     assert not at.exception
     assert "Advanced" in [e.label for e in at.expander]
     assert at.selectbox(key="w_ask_provider").value == "gemini"
-    assert at.selectbox(key="w_ask_model").value == "gemini-3.8-flash"
+    assert at.selectbox(key="w_ask_model").value == "gemini-3.6-flash"
     assert at.selectbox(key="w_ask_embedder").value == "worker"
 
 
@@ -191,14 +191,20 @@ def test_missing_gemini_key_is_a_clear_error_and_no_fallback(env, monkeypatch):
         C.start_answer_job(sha, "gemini", "worker", model="gemini-3.8-flash")
 
 
-def test_gemini_job_passes_its_profile_and_no_fallback(env):
+def test_gemini_job_passes_its_profile_and_allows_fallback(env):
     sha = C.save_eml(b"From: a@b.test\r\n\r\nhello\r\n")
     job = C.start_answer_job(sha, "gemini", "worker", model="gemini-3.8-flash", file_name="t.eml", size=20)
     try:
         assert job["cmd_profile"] == C.gemini_models()["gemini-3.8-flash"]
-        assert job["no_fallback"] is True
+        assert job["no_fallback"] is False
     finally:
         C.stop_job(job, write_record=False)
+    job_nf = C.start_answer_job(sha, "gemini", "worker", model="gemini-3.8-flash", file_name="t.eml",
+                                size=20, allow_fallback=False)
+    try:
+        assert job_nf["no_fallback"] is True
+    finally:
+        C.stop_job(job_nf, write_record=False)
 
 
 # --- U3: state survives a page switch --------------------------------------------------------------
@@ -430,7 +436,7 @@ def test_chart_reading_switch_reaches_the_command_and_survives_a_retry(env, monk
     monkeypatch.setattr(C, "load_job", lambda job_id: None)
     monkeypatch.setattr(C, "save_job", lambda rec: None)
     C.retry_job(job)
-    assert "--read-charts" in started[-1][0]
+    assert "--read-charts" in started[-1][0] and "--reuse" in started[-1][0]
     C.start_answer_job(sha, "gemini", "hash", model="gemini-3.8-flash")            # default: off
     assert "--read-charts" not in started[-1][0]
     C.start_answer_job(sha, "fake", "hash", read_charts=True)                       # only for Gemini

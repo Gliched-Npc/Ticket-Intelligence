@@ -49,10 +49,12 @@ def main() -> int:
     ap.add_argument("--model-dir", required=True)
     ap.add_argument("--expect", required=True, help="JSON {file: sha256}")
     ap.add_argument("--revision", required=True)
-    ap.add_argument("--batch-size", type=int, default=4)
+    ap.add_argument("--batch-size", type=int, default=16)
     ap.add_argument("--max-length", type=int, default=1024)
     ap.add_argument("--memory-fraction", type=float, default=0.6)
     ap.add_argument("--device", default="cuda")
+    ap.add_argument("--dtype", default="auto", choices=["auto", "float32", "float16", "bfloat16"])
+    ap.add_argument("--attn-implementation", default="sdpa", choices=["sdpa", "eager"])
     args = ap.parse_args()
 
     expect = json.loads(args.expect)
@@ -75,17 +77,30 @@ def main() -> int:
     torch.backends.cuda.matmul.allow_tf32 = False
     torch.backends.cudnn.allow_tf32 = False
     torch.backends.cudnn.benchmark = False
-    torch.use_deterministic_algorithms(True)
+    torch.use_deterministic_algorithms(True, warn_only=True)
     if args.device == "cuda" and not torch.cuda.is_available():
         reply({"error": "CUDA requested but not available"})
         return 2
     device = torch.device(args.device)
     if device.type == "cuda":
         torch.cuda.set_per_process_memory_fraction(args.memory_fraction, 0)
+    if args.dtype == "auto":
+        if device.type == "cuda":
+            model_dtype = torch.bfloat16 if torch.cuda.is_bf16_supported() else torch.float16
+        else:
+            model_dtype = torch.float32
+    elif args.dtype == "bfloat16":
+        model_dtype = torch.bfloat16
+    elif args.dtype == "float16":
+        model_dtype = torch.float16
+    else:
+        model_dtype = torch.float32
+    dtype_name = str(model_dtype).replace("torch.", "")
     t0 = time.perf_counter()
     tok = AutoTokenizer.from_pretrained(args.model_dir, local_files_only=True)
     model = AutoModelForSequenceClassification.from_pretrained(
-        args.model_dir, local_files_only=True, dtype=torch.float32, attn_implementation="eager")
+        args.model_dir, local_files_only=True, dtype=model_dtype,
+        attn_implementation=args.attn_implementation)
     model.eval().to(device)
     if device.type == "cuda":
         torch.cuda.reset_peak_memory_stats()
@@ -94,7 +109,8 @@ def main() -> int:
     reply({"ready": True, "revision": args.revision, "torch": torch.__version__,
            "transformers": transformers.__version__, "python": platform.python_version(),
            "device": torch.cuda.get_device_name(0) if device.type == "cuda" else "cpu",
-           "dtype": "float32", "max_length": args.max_length, "batch_size": args.batch_size,
+           "dtype": dtype_name, "attn_implementation": args.attn_implementation,
+           "max_length": args.max_length, "batch_size": args.batch_size,
            "memory_fraction": args.memory_fraction, "load_seconds": stats["load_seconds"]})
 
     for line in sys.stdin:
@@ -124,21 +140,42 @@ def main() -> int:
                 reply({"error": "input must be {query: str, passages: [str]}"})
                 continue
             t1 = time.perf_counter()
-            full = [len(ids) for ids in tok([q] * len(ps), ps, truncation=False)["input_ids"]]
+            if not ps:
+                reply({"scores": [], "truncated": 0, "max_tokens": 0, "seconds": 0.0})
+                continue
+            q_ids = tok.encode(q, add_special_tokens=False)
+            p_encs = tok(ps, add_special_tokens=False, truncation=False)["input_ids"]
+            num_special = tok.num_special_tokens_to_add(pair=True)
+            full = [len(q_ids) + len(pids) + num_special for pids in p_encs]
             n_trunc = sum(1 for n in full if n > args.max_length)
+            max_p = max(0, args.max_length - len(q_ids) - num_special)
+            cls_id = tok.cls_token_id if tok.cls_token_id is not None else 0
+            sep_id = tok.sep_token_id if tok.sep_token_id is not None else 2
+            pad_id = tok.pad_token_id if tok.pad_token_id is not None else 1
             scores = [0.0] * len(ps)
             order = sorted(range(len(ps)), key=lambda i: (full[i], i))
             with torch.inference_mode():
                 for b0 in range(0, len(order), args.batch_size):
                     b = order[b0:b0 + args.batch_size]
-                    enc = tok([q] * len(b), [ps[i] for i in b], padding=True, truncation="only_second",
-                              max_length=args.max_length, return_tensors="pt").to(device)
+                    pair_ids = []
+                    for i in b:
+                        pids = p_encs[i][:max_p]
+                        if num_special == 4:
+                            pair_ids.append([cls_id] + q_ids + [sep_id, sep_id] + pids + [sep_id])
+                        else:
+                            pair_ids.append(tok.build_inputs_with_special_tokens(q_ids, pids))
+                    max_len = max(len(ids) for ids in pair_ids)
+                    input_ids = torch.full((len(b), max_len), pad_id, dtype=torch.long)
+                    attention_mask = torch.zeros((len(b), max_len), dtype=torch.long)
+                    for row_i, ids in enumerate(pair_ids):
+                        L = len(ids)
+                        input_ids[row_i, :L] = torch.tensor(ids, dtype=torch.long)
+                        attention_mask[row_i, :L] = 1
+                    enc = {"input_ids": input_ids.to(device, non_blocking=True),
+                           "attention_mask": attention_mask.to(device, non_blocking=True)}
                     logits = model(**enc).logits.view(-1).float().cpu().tolist()
                     for i, v in zip(b, logits):
                         scores[i] = v
-                    del enc
-                    if device.type == "cuda":
-                        torch.cuda.empty_cache()
             secs = time.perf_counter() - t1
             stats["score_seconds"] += secs
             stats["pairs_scored"] += len(ps)
