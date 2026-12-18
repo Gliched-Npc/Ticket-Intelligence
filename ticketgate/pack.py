@@ -19,6 +19,7 @@ import time
 import zlib
 
 from ticketgate import answer as A
+from ticketgate import quality as QI
 from ticketgate import store
 
 STATIC_LIMITATIONS = [
@@ -348,6 +349,10 @@ def write(out_dir: str, result: dict, meta: dict, *, conn, user_id: str, ticket_
         doc["chart_reading"] = result["chart_reading"]
     if "extraction_routes" in meta:
         doc["extraction_routes"] = meta["extraction_routes"]
+    if "document_quality" in meta:
+        doc["document_quality"] = meta["document_quality"]
+    if "document_issues" in result:
+        doc["document_issues"] = result["document_issues"]
     with open(os.path.join(out_dir, "answers.json"), "w", encoding="utf-8", newline="\n") as fh:
         json.dump(doc, fh, ensure_ascii=False, indent=1, default=str)
     with open(os.path.join(out_dir, "answers.md"), "w", encoding="utf-8", newline="\n") as fh:
@@ -530,4 +535,8 @@ def _review(doc: dict, pack: A.Pack) -> str:
         if a["flags"]:
             L.append("- flags: " + " | ".join(a["flags"]))
         L += ["", "Reviewer verdict: [ ] correct  [ ] wrong  [ ] partly   Notes:", ""]
+    if "document_issues" in doc:
+        L += ["## Document issues (checks over the whole document, before answering)", "",
+              "Each issue points at stored values; nothing was corrected. Check both spots on the page "
+              "images.", ""] + QI.review_lines(doc["document_issues"]) + [""]
     return "\n".join(L) + "\n"

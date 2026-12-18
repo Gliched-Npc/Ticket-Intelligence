@@ -127,5 +127,11 @@
   "max_calls_per_ticket": 5,
   "require": "vision",
   "note": "off by default (answer_ticket.py --read-charts); one call per chart chunk that is the top retrieved evidence of a question; readings are new, approximate chunks"
+ },
+ "document_quality": {
+  "similarity_pass": false,
+  "similarity_threshold": 0.92,
+  "gemini_tiebreaker": false,
+  "note": "Task 8 document validation runs after every build. The paraphrase pass (stored bge-m3 vectors of measure labels) and the Gemini vision tiebreaker for re-reads are off by default: they send text or page crops out, like chart reading"
  }
 }

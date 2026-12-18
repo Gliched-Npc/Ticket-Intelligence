@@ -298,6 +298,10 @@ def test_complete_run_writes_extraction_summary_and_retrieval_receipts(green, tm
     for r in rr["receipts"]:
         _check_receipt(r)
     _no_paths_or_keys(json.dumps(rr), str(tmp_path))
+    dq = answers["document_quality"]                            # Task 8: validation ran and was stored
+    assert dq["status"] == "complete" and dq["validation_id"], dq
+    assert "document_issues" in answers and (run / "quality_issues.json").is_file()
+    assert "## Document issues" in (run / "review.md").read_text(encoding="utf-8")
     conn = db.connect(pg, database=TEST_DATABASE, role="worker")
     try:
         rows = conn.execute("SELECT qid, run_id, receipt FROM tg.read_retrieval_receipts(%s, %s)",

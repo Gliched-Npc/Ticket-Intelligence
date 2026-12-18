@@ -428,6 +428,34 @@ class LazyWorker:
 
 # --- main ---------------------------------------------------------------------
 
+def validate_document(conn, app, user: str, ticket: str, build_id: str, out_dir: str,
+                      part_release: dict | None = None, runs: dict | None = None) -> dict:
+    """Task 8 document checks over the stored build. Both spots of every
+    conflict, failed total or broken reference are read again (PDF text layer
+    and the local OCR worker) to tell a source inconsistency from an
+    extraction error. A failure is recorded (status 'failed' with its
+    reason), never a stop: answering goes on."""
+    from ticketgate import quality_store as QS
+    from ticketgate import reread as RR
+    try:
+        def pdf_bytes(part_id):
+            if part_release is not None and part_id in part_release and part_release[part_id] is not None:
+                return store.fetch_released_part(conn, user, ticket, part_id)
+            return None
+        dpi = QS.coord_dpi(conn, user, ticket)
+        pages = RR.FrozenOcrPages(runs or {})
+        readers = [("text_layer", QS.text_layer_reader(pdf_bytes, dpi, pages.orientation_for)),
+                   ("paddleocr_vl", QS.ocr_reader(pdf_bytes, dpi, RR.WorkerReader(PROJECT_ROOT, log=log), pages))]
+        res = QS.run(conn, app, user, ticket, build_id, out_dir=out_dir, reread=QS.make_reread(readers),
+                     crops=QS.crop_writer(pdf_bytes, dpi, pages))
+    except Exception as exc:      # recorded and shown; the run goes on
+        log(f"document validation FAILED: {type(exc).__name__}: {exc}")
+        return {"status": "failed", "reason": f"{type(exc).__name__}: {exc}", "issues": []}
+    log(f"document validation: {len(res['issues'])} issues {res['counts']} in {res['seconds']}s")
+    res["status"] = "complete"
+    return res
+
+
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--eml", required=True)
@@ -525,6 +553,10 @@ def main() -> int:
             build_id, build_rep = run_build(ticket, args.user, database, frozen_bound, args.embedder)
         log(f"build {build_id}")
         stage_s["build"] = round(time.perf_counter() - t0, 3)
+        # document validation (Task 8): once per build, whatever is asked; never stops the run
+        quality = validate_document(conn, app, args.user, ticket, build_id, out_dir, tk["part_release"],
+                                    {pid: os.path.join(PROJECT_ROOT, r["run"]) for pid, r in routes.items() if "run" in r})
+        stage_s["validation"] = quality["seconds"] if "seconds" in quality else None
         # 4. answer
         stage = "answering"
         t0 = time.perf_counter()
@@ -576,7 +608,7 @@ def main() -> int:
                                        client=client, evidence_k=args.evidence_k, log=log,
                                        after_retrieval=release_workers, chart_reader=reader,
                                        earlier_questions=args.earlier_questions,
-                                       retrieval_mode=args.retrieval)
+                                       retrieval_mode=args.retrieval, quality_issues=quality["issues"])
             except (answering.AnsweringError, L.AllModelsFailed) as exc:
                 _, _, stop = RC.stop_run(args.out_root, ticket, "answering", client.scrub(str(exc)), run=run,
                                          extra={"ticket": ticket, "build_id": build_id,
@@ -711,6 +743,8 @@ def main() -> int:
             "build_id": build_id, "parts": [dict(p.__dict__) for p in tk["parts"]],
             "messages": [dict(m.__dict__) for m in tk["messages"]], "disclosure": disclosure,
             "conservation": conservation_summary(build_rep), "stage_seconds": stage_s,
+            "document_quality": {k: quality[k] for k in ("status", "reason", "validation_id", "n_facts", "counts",
+                                                         "classes") if k in quality},
             "models": models, "run_record": rec, "frozen_runs": frozen_info,
             "frozen_page_images": frozen_images, "extraction_routes": routes,
             "reproduce": [

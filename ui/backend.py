@@ -172,6 +172,13 @@ class AskRetriever:
         return self._inner.retrieve(q)
 
 
+def _document_issues(conn, user: str, ticket: str, build_id: str) -> list:
+    """The latest stored document issues of this build (Task 8), or none."""
+    from ticketgate import quality_store as QS
+    latest = QS.read_latest(conn, user, ticket)
+    return latest["issues"] if latest is not None and latest["build_id"] == build_id else []
+
+
 def cmd_ask(args) -> dict:
     from ticketgate import answering, llm as L, pack as P, ragstore as R, retrieve as RT, runrecord
     q = " ".join(args.question.split())
@@ -221,7 +228,8 @@ def cmd_ask(args) -> dict:
             log("ask: answering")
             try:
                 result = answering.run(conn=conn, user_id=args.user, ticket_id=args.ticket, retriever=rt,
-                                       client=client, log=log, after_retrieval=release)
+                                       client=client, log=log, after_retrieval=release,
+                                       quality_issues=_document_issues(conn, args.user, args.ticket, build_id))
             except (answering.AnsweringError, L.AllModelsFailed) as exc:
                 return {"stopped": client.scrub(str(exc))}
         finally:

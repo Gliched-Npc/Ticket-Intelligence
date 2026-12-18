@@ -171,3 +171,309 @@ hour for a 250-page one.
    reports.
 3. Is there a deadline? It decides whether step 7 uses 3 or 5 real
    documents.
+
+## 10. Progress log
+
+- **Step 1, facts** (`ticketgate/quality.py`, `tests/test_quality_facts.py`, 12
+  tests). Facts from prose (subject of the value's clause; a pronoun subject
+  takes the last measure of the paragraph; change words make a signed change;
+  "from / compared with / than" marks the prior value), table rows (row label,
+  period from the column header, the header's other words as scope, cell /
+  column / table unit), figure-text groups, number-only blocks read with the
+  nearest label on their left and a period block above them (infographic
+  tiles), and stored chart readings (model-read). Acronym definitions
+  ("Long Name (LN)") collapse to the acronym. On the real test ticket the
+  page-18 graphic gives 0.4% (FY2024-25) and the text "it increased slightly by
+  0.2%" gets the same measure key through the pronoun rule.
+- **Step 2, value conflicts** (`quality.conflicts`, `tests/test_quality_conflicts.py`,
+  16 tests: injected conflicts plus every trap of section 7.2). Same measure
+  key, qualifiers, scope, period, unit dimension and kind; values compared
+  after rounding to the coarser precision; a thousand/million/billion-fold gap
+  is a `unit` issue. Rules added while checking the real test ticket by hand
+  (all general): a value outside a bracket never takes the bracket's period
+  ("£906m (2023-24: £877m), of this £438m"); "of this / of which / including"
+  makes the value a part, not the measure; ranges ("£24,400 to £214,400") are
+  skipped; a value followed by "of <words>" takes those words when its clause
+  has no subject of its own; two prose values are compared only inside one
+  paragraph; two table values only when the tables have the same title
+  (without that rule, table pairs on the real ticket disagreed 113 times and
+  agreed 45 times: different bodies and budgets with the same row labels).
+  The optional similarity pass is a callable (off by default) and labels its
+  pairs "measure matched by similarity". Real ticket: 1 conflict, the page-18
+  graphic 0.4% vs text 0.2%; the -0.9% for 2023-24 is compared and agrees.
+  Known limit: only 2 cross-source pairs on the real ticket share an exact
+  measure key, so recall depends on documents naming a measure the same way.
+- **Step 3, other checks** (`quality.arithmetic_issues`, `calculation_issues`,
+  `unit_issues`, `date_issues`, `reference_issues`, `missing_issues`,
+  `validate`; `tests/test_quality_checks.py`, 18 tests, each with a clean
+  twin). `docmodel.check_total_rows` now calls the new
+  `docmodel.total_row_checks` (same rule, returns each check) so the failing
+  row and column can be named. Rules settled on the real ticket (general):
+  - arithmetic trusts the stored reading status (the extraction's check
+    knows subtotals; a naive re-sum on the real ticket gave 30+ false
+    failures where a subtotal was counted again). The re-sum only locates a
+    stored FAIL, and is not used when it gives twice the total or zero;
+  - "rose from X to Y" is a movement (X prior, Y current); "ranged from X to
+    Y" is a range and skipped;
+  - a number above 31 before a month is not a day ("£m^94 March 2025" is a
+    footnote marker);
+  - a kind of reference (note, page, figure, annex...) is checked in a
+    document only when most of its distinct targets are found there. On the
+    real ticket most "Note N" headings were not extracted as text, so notes
+    are not checked there (69 false alarms otherwise);
+  - `missing` only for a total that no reading could check, in a column that
+    mostly holds values.
+  Real ticket now: 1 conflict (page 18), 12 arithmetic (stored FAIL), 8
+  missing, 21 ambiguous (repeated or unread column headers). Not built:
+  footnote-marker checks.
+- **Step 4, storage and pipeline** (`db/migrations/012_quality_issues.sql`,
+  `ticketgate/quality_store.py`, `scripts/validate_document.py`, hook in
+  `scripts/answer_ticket.py`; `tests/test_quality_db.py`, 5 tests).
+  `tg.quality_runs` (one row per validation of a sealed build) and
+  `tg.quality_issues` (one row per issue, pointing only at chunk ids of that
+  build); both append-only (UPDATE/DELETE/TRUNCATE refused), inserts
+  access-checked, read only through `tg.read_quality_runs` /
+  `tg.read_quality_issues` (latest run by default). The pipeline validates
+  after `build_index` and before answering; a failed validation is recorded
+  ("status": "failed" with its reason) and never stops the run. Config:
+  `config/llm.json` `document_quality` (similarity pass and Gemini
+  tiebreaker false). One more general rule from the real ticket's stored
+  chart readings: values inside one chart or graphic are never compared
+  with each other (31 false conflicts otherwise, all between series of one
+  chart). Real ticket (with its chart readings): 1 conflict, 12 arithmetic,
+  10 missing, 21 ambiguous; 1.5 s for 3,231 chunks.
+- **Step 5, source vs extraction** (`quality.reread_jobs`, `classify`,
+  `run_reread`; readers in `quality_store`: `text_layer_reader` (pypdfium2,
+  words inside the box) and `ocr_reader` (300 DPI crop of the value's OCR line,
+  else the box, read by the existing `reread.WorkerReader` / PaddleOCR-VL);
+  `tests/test_quality_reread.py`, 8 tests with fake readers agree / differ /
+  fail). Classes: every spot reads again as stored -> `source_inconsistency`;
+  every reader reads a spot differently and (for a conflict) as the other
+  side's value -> `extraction_error`; a failed total where another stored
+  reading passes -> `extraction_error`; a failed total is a source issue only
+  when two stored readings fail and the total re-reads as stored; readers
+  disagree, a reader or crop is missing, or a model-read chart value ->
+  `uncertain`. `missing` / `ambiguous` are not re-read (`unchecked`). Every
+  reading is kept on the issue; nothing is corrected. The pipeline re-reads
+  on every run; `validate_document.py --reread` does the same from the CLI.
+  The Gemini tiebreaker stays off (config flag only; not wired as a reader).
+  Real ticket, re-read with the local worker (21 s for 4 crops):
+  - page 18 GDP per capita 0.4% (graphic) vs 0.2% (text):
+    `source_inconsistency`, both spots re-read as stored (regression check);
+  - page 115 (printed 114) SOPS2: Total 1,852,317 while its rows add up to
+    1,852,117: `source_inconsistency`, checked by hand on the page image
+    (the net line below reconciles only with 1,852,117);
+  - page 109 (printed 108) summary table: Total AME outturn 63,902,617 while
+    its rows add up to 63,902,717: `source_inconsistency`, checked by hand
+    (the Capital row's Total, 29,296,261, differs from its Voted 29,296,161
+    with no Non-voted amount);
+  - 8 failed totals where the other reading passes: `extraction_error`;
+    2 with no locatable cell: `uncertain`.
+
+- **Step 6 (UI panel, answering flags, review file).**
+  - **Answering** (`answering.run(..., quality_issues=...)`, a separate hook; the retrieval logic is untouched):
+    - every chunk an issue touches gets `known_source_issues` in the prompt (one line per issue);
+      an issue on a table row touches the whole table and all its rows;
+    - an answer that cites such a chunk gets a `document issue: ...` flag and the issue keys in
+      `document_issues`. It is never downgraded, since an answer can be right about what the document says;
+    - the copies are annotated (`QI.annotate_chunks`), so the stored build rows never change;
+    - in the ask box, `ui/backend.py` reads the latest stored validation for the same build.
+  - **Pack**:
+    - `answers.json` carries `document_quality` (status, validation id, counts by class) and `document_issues`;
+    - `review.md` gains a "Document issues" section: counts by type × class, and each issue with both spots
+      and the reason for its class.
+  - **Crops**: each spot of an issue is cropped to `quality/<key>_<n>.png` (150 DPI, 40 px pad) from the
+    original PDF bytes.
+  - **UI**: a "Document issues" tab in the run view:
+    - counts table;
+    - per issue: a class box (fixed strings), the summary and reason via `st.text`, an evidence table,
+      both crops side by side, and a readings table;
+    - `core.quality_view` whitelists types, classes and sources, and scrubs text;
+    - `core.quality_crop_bytes` serves only `^[0-9a-f]{16}_\d{1,2}\.png$` from the run's own `quality/`
+      folder, with a PNG signature check and a size limit.
+  - **Tests**:
+    - `tests/test_quality_answering.py` (4);
+    - `tests/test_ui_quality.py` (3);
+    - an AppTest render check (`test_document_issues_tab_is_inert_and_shows_crops`: an XSS payload in an
+      issue stays plain text, the crop renders);
+    - `test_receipts.py` full run now asserts the validation completed and was stored, plus
+      `quality_issues.json` and the review section.
+
+- **Step 7 (synthetic evaluation).**
+  - **Generator** (`tests/quality_synth.py`):
+    - makes invented 3-page reports as real PDFs: prose, a costs table with a total, a vector bar
+      chart with value labels, and a key-figures panel;
+    - each report also carries the false-alarm traps of section 7.2: per-resident figures, adjusted
+      and forecast figures, a change next to a level, a prior year on the same line, and £m rounding
+      of £000 values;
+    - each base gives a clean twin plus one variant per injected type (conflict, wrong total,
+      wrong stated change, wrong scale, broken reference, impossible date);
+    - every variant goes through the real pipeline: a fake clamd gate, the native text layer, then
+      `build_index` with the hash embedder and the checks on the stored chunks;
+    - seeds are fresh each run.
+  - **Tests**: `tests/test_quality_synth.py` runs one fresh base in every test run. The clean twin
+    must give no issue, there must be no false alarm, and at most one of the six injected issues may
+    be missed.
+  - **General rules the generator exposed** (re-checked on the real ticket: no new issue; it lost
+    8 "headers not read" notices on tables with no numbers other than years):
+    - a noun that is also a verb ("costs were", "costs per resident were") stays in the subject;
+    - any "per X" is a ratio qualifier;
+    - "rose by X to Y" is a change and a level, not a range;
+    - "fell by 6.5% from 6.2 million in 2030 to …" is a movement;
+    - a period after a scale word ("6.2 million in 2030") is found;
+    - a key-figures panel read as a table (a value row over a label row) gives figure facts;
+    - a sentence that starts "Table 7 gives …" is not a caption;
+    - a kind referred to only once or twice is checked when the document keeps targets of that kind
+      and most of its other references are found;
+    - a "table" whose only numbers are years (a chart axis) is not flagged for unread headers.
+  - **Generator fixes found while scoring** (they changed what counts as an injected issue, not the
+    checks):
+    - a "wrong" stated change could still fall inside what the rounded levels allow (3.6 → 3.8
+      million allows 2.7%–8.5%), so it is now injected outside that range;
+    - a wrong total is also a real conflict with the prose total whenever it falls outside the
+      prose's £0.1m rounding, not only when it is off by 50 or more.
+
+## 11. Results
+
+### 11.1 Synthetic reports (fresh seeds, real pipeline)
+
+Run 3 used seed 77156918 on commit `d473cf0`: 20 bases, 140 documents, 420 pages, 18 minutes.
+
+| issue type | injected | found | recall | raised | precision |
+|---|---|---|---|---|---|
+| conflict | 20 | 20 | 1.00 | 20 | 1.00 |
+| arithmetic (wrong total) | 20 | 20 | 1.00 | 20 | 1.00 |
+| calculation (wrong stated change) | 20 | 20 | 1.00 | 20 | 1.00 |
+| unit (wrong scale) | 20 | 20 | 1.00 | 20 | 1.00 |
+| broken reference | 20 | 20 | 1.00 | 20 | 1.00 |
+| date | 20 | 20 | 1.00 | 20 | 1.00 |
+
+- **Clean twins**: 0 issues on 20 twins (60 pages).
+- **False alarms**: 0 per 100 pages (0 of 420 pages) after rescoring. As first scored, one conflict
+  in a wrong-total variant counted as a false alarm (0.24 per 100 pages). Checked by hand, it is a
+  real consequence of the injection: the table total 25,042 against the prose's £25.1m. The
+  scoring rule has been corrected (see the progress log).
+- **Consequences** (not scored): a wrong total also raises the conflict between table and prose
+  when the error exceeds the prose rounding.
+
+Earlier runs, kept for the record:
+
+| run | commit | bases | seed | recall | false alarms per 100 pages | clean-twin issues | cause |
+|---|---|---|---|---|---|---|---|
+| 1 | `5ad8920` before the generator fix | 15 | 3109191769 | calculation 13/15, others 15/15 | 0 | 0 | the 2 misses were injected changes inside the rounding range: generator fixed |
+| 2 | `5ad8920` | 20 | 3837539747 | 20/20 for every type | 1.67 | 1 | 7 "headers not read" notices on a chart's year axis read as a table, in one base: fixed in `d473cf0` |
+
+Limits of the synthetic set:
+
+- one layout family, born-digital only;
+- the bar chart is vector-drawn and read only as text (no chart reading model runs here);
+- measures are worded the same way in prose and table. The real ticket shows recall depends on
+  wording (only 2 cross-source pairs there shared an exact measure key);
+- the similarity pass and the Gemini tiebreaker stay off.
+
+### 11.2 False-alarm traps (section 7.2)
+
+`tests/test_quality_conflicts.py` covers the trap list:
+
+- same words, different measure;
+- different year, scope or basis (restated, adjusted, forecast);
+- rounding (28.9bn vs 28,873m);
+- change vs level;
+- prior year on one line;
+- bracketed periods;
+- ranges;
+- prose pairs across paragraphs;
+- untitled tables.
+
+Every synthetic base carries the same traps, and no trap raised an issue in run 3.
+
+### 11.3 Regression: the development ticket (not a target)
+
+- Page 18 (printed 17): GDP per capita growth of 0.4% in the graphic against 0.2% in the text is
+  found as a `conflict`. With the re-read, it is classed `source_inconsistency`.
+- The two hand-checked source errors on pages 115 and 109 (totals off by 200 and 100 against their
+  rows) are still found.
+- The counts on that ticket after step 7 are: 1 conflict, 12 arithmetic, 8 missing, 12 ambiguous
+  (commit `1f809d1`).
+
+### 11.4 Unseen real reports
+
+Four public annual reports were downloaded with the user's approval on 2026-12-18. None was used in
+development, and they are kept in `work/unseen_reports/` (gitignored, not committed):
+
+- HSE Annual Report and Accounts 2023-24, 132 pages, spaces as thousands separators;
+- Ofgem Annual Report and Accounts 2023-24, 138 pages;
+- UK Statistics Authority Annual Report and Accounts 2023-24, 186 pages;
+- Montanaro UK Smaller Companies Investment Trust Annual Report 2024 (a company), 78 pages.
+
+How they were run:
+
+- Each was gated by the real ClamAV gate (`verify_input.py`, all GREEN). Each was then read from its
+  own text layer and built by `build_index` with the hash embedder, and checked by `quality.validate`.
+  Every spot was re-read with the PDF's text layer and classified, as the pipeline does.
+- Seven pages are image-only (Ofgem 2, 136, 137; UKSA 6, 12, 128; Montanaro 77): covers, dividers
+  and a back page with at most 3 words of text. The full pipeline would send them to the OCR
+  extraction controller (about an hour per report). They were left out of the copies that were
+  built, and page numbers were mapped back for the hand-checks.
+- The build's own identity check failed on HSE and Montanaro (see the follow-ups). Their checks were
+  run on the chunks the build wrote (`chunks.jsonl`), so they are the same chunks, just not stored.
+
+Results on commit `1f809d1`, 527 pages in all:
+
+| report | pages | facts | conflict / calculation / unit / date / reference | arithmetic raised | of which true | header notices (ambiguous) |
+|---|---|---|---|---|---|---|
+| HSE | 132 | 995 | 0 | 28 | 0 | 28 |
+| Ofgem | 135 | 646 | 0 | 9 | 0 | 47 |
+| UKSA | 183 | 728 | 0 | 7 | 0 | 62 |
+| Montanaro | 77 | 505 | 0 | 2 | 0 | 12 |
+| **total** | **527** | 2,874 | **0** | **46** | **0** | 149 |
+
+- **False alarms (claims about the document that are wrong):** 46 on 527 pages, **8.7 per 100
+  pages**. All 46 are wrong totals, and all are classed `uncertain` after the re-read: none is
+  claimed as a source inconsistency. Every one was checked by hand on the page text, and in every
+  case the source adds up. For example:
+  - HSE p129: 12,074 + 50,520 + 72,779 = 135,373;
+  - Ofgem p41: 6,505 + 2,593 − 2,747 = 6,351;
+  - Ofgem p86: the SOPS3 lines add up to (15,161);
+  - UKSA p101: the female headcount column adds up to 3,128;
+  - UKSA p142: 290,331 − 316 = 290,015;
+  - Montanaro p51: 204,694 − 5,612 = 199,082.
+- **Causes, all in the text-layer table reading:**
+  - HSE (28): the PDF writes "135 373" with a space as the thousands separator, and the reader
+    splits each number into two columns;
+  - the other 18: label lines that wrap, a Notes column, or a broken character shift the cells
+    of a row.
+- **Header notices** (149, 28 per 100 pages): accurate statements that our reading lost column
+  headers, or a year row above two '£'000' columns. They say nothing about the document and are
+  shown as "not checked".
+- **Misses:** no real source error was found on the about 15 pages read by hand. No hand-made list
+  of real issues over a page sample was built, so recall on real documents is not measured.
+- **No conflict, calculation, unit, date or reference issue fired** on these reports. Two readings
+  are possible: the reports are consistent, or (as on the development ticket) measures are worded
+  too differently between prose and tables for exact keys to pair them. These runs cannot tell the
+  two apart.
+
+The first pass on these reports raised far more noise. These general rules, each re-checked against
+the development ticket and the synthetic set, removed it:
+
+| rule (commit) | effect |
+|---|---|
+| header notices only for tables of values, not prose or a contents list the reader split into word columns (`6f3f031`) | HSE ambiguous 309 → 28, Montanaro 242 → 12 |
+| a failed total that adds up once subtotals are counted once, with its block starting after or at the previous total, is not raised (`1f809d1`) | Montanaro arithmetic 4 → 2, UKSA 8 → 7 |
+
+Follow-ups outside Task 8 found here:
+
+1. `build_index` fails its identity check when a chunk is only a dash or a bullet: the chunk is
+   built but gets an empty full-text vector (HSE: 13 chunks, Montanaro: 7). Native-text reports
+   with such paragraphs cannot be indexed at all.
+2. The text-layer table reader splits space-grouped thousands ("135 373") into two cells. This
+   causes every false wrong total on HSE.
+3. The text-layer table reader shifts cells for wrapped labels and Notes columns. This causes the
+   other false wrong totals.
+
+- **Step 7 (unseen reports).** These are the general rules from section 11.4:
+  - header notices only for tables of values;
+  - subtotals counted once, with the block starting after or at the previous total.
+
+  Both were re-checked on the development ticket: the two hand-checked source errors are still found,
+  and it lost one notice on a committee-name table. Results and follow-ups are in section 11.4.

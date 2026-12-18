@@ -17,6 +17,7 @@ import time
 from ticketgate import answer as A
 from ticketgate import facts as F
 from ticketgate import llm as L
+from ticketgate import quality as QI
 from ticketgate import verify as V
 
 FALLBACK_RULE = ("\n8. You are a fallback model working with reduced evidence: when the evidence does not "
@@ -277,7 +278,8 @@ def _read_chart(chart_reader, chunk: dict, page_context: list[str], questions: l
 
 def run(*, conn, user_id: str, ticket_id: str, retriever, client: L.LLMClient,
         evidence_k: int = 8, log=print, after_retrieval=None, chart_reader=None,
-        earlier_questions: str = "skip", retrieval_mode: str = "question+asks") -> dict:
+        earlier_questions: str = "skip", retrieval_mode: str = "question+asks",
+        quality_issues: list[dict] | None = None) -> dict:
     """after_retrieval(): called once retrieval is done and before call 2,
     e.g. to release GPU workers so a local model has the memory.
     chart_reader: a ticketgate.charts.ChartReader to read the chart that is a
@@ -288,7 +290,10 @@ def run(*, conn, user_id: str, ticket_id: str, retriever, client: L.LLMClient,
     deliverable ask of a question that has two or more, adds each ask's best
     hits (merge_ranked) and the footnotes of retrieved tables
     (footnotes_for); "question" searches with the whole question only
-    (as before task 7, for replaying older runs)."""
+    (as before task 7, for replaying older runs).
+    quality_issues: the ticket's document issues (Task 8, ticketgate.quality):
+    listed on their evidence chunks in the prompt as known source issues, and
+    a flag on every answer that cites such a chunk."""
     if earlier_questions not in ("skip", "answer"):
         raise ValueError("earlier_questions must be 'skip' or 'answer'")
     if retrieval_mode not in ("question", "question+asks"):
@@ -302,6 +307,8 @@ def run(*, conn, user_id: str, ticket_id: str, retriever, client: L.LLMClient,
 
     t0 = time.perf_counter()
     chunks = dict(retriever.chunks())      # a copy: chart readings are added to it, never to the build
+    if quality_issues:
+        chunks = QI.annotate_chunks(chunks, quality_issues)
     emails = [c for c in chunks.values() if c["kind"] == "email_message"]
     if not emails:
         raise AnsweringError("the build has no email message chunks")
@@ -614,6 +621,7 @@ def run(*, conn, user_id: str, ticket_id: str, retriever, client: L.LLMClient,
         def read_derived(ids):
             return chart_reader.read_back(ids, chunks)
     rb = V.readback(conn, user_id, ticket_id, retriever.build_id, pack, answers, read_derived=read_derived)
+    QI.flag_answers(answers, quality_issues or [], chunks)
     tick("verify_readback", t0)
     times["answering_total"] = round(time.perf_counter() - t_all, 3)
     combined_prompt_sha = L.sha256_text(prompts_used[0]) if len(prompts_used) == 1 else L.sha256_text("\n---\n".join(prompts_used))
@@ -629,6 +637,7 @@ def run(*, conn, user_id: str, ticket_id: str, retriever, client: L.LLMClient,
                              {"provider": F.DELIVERY_DATABASE, "model": "stored table cells", "fallback": False,
                               "fallback_reasons": [], "replayed": False}),
             "chart_reading": {"enabled": chart_reader is not None, "events": chart_events},
+            "document_issues": list(quality_issues or []),
             "times": times}
 
 
