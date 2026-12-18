@@ -1306,7 +1306,10 @@ def missing_issues(chunks: list[dict], chart_readings: list[tuple[dict, dict]] |
                                          f"so the total cannot be checked", [_cell_ev(r, ci, label)]))
                         break
                 start = i + 1
-        if "headers_complete" in m and m["headers_complete"] is False and _panel_pairs(rows) is None:
+        # a 'table' whose only numbers are years (a chart axis read as a table) has no value a header would name
+        values = [c for r in rows for c in r["meta"]["cells"]
+                  if c["value"] is not None and not re.fullmatch(r"\s*(?:19|20)\d\d\s*", c["raw"] or "")]
+        if "headers_complete" in m and m["headers_complete"] is False and values and _panel_pairs(rows) is None:
             out.append(issue("ambiguous", f"{where(_location(t))}: {title}: some column headers were not read",
                              [{"raw": None, "value": None, "source": "table", "context": title,
                                "reading": _reading(t), "location": _location(t, table_key=m["table_key"])}]))

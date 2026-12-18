@@ -197,3 +197,11 @@ def test_single_reference_kind_checked_when_the_document_keeps_its_targets():
     assert Q.reference_issues(cs + [ok]) == []
     # no table titles kept at all: not checked
     assert Q.reference_issues([chunk("paragraph", "Figure 1: Gizmo journeys"), bad]) == []
+
+
+def test_axis_of_years_read_as_a_table_is_not_ambiguous():
+    cs = table([("2031", ["2032", "2033"])], cols=("column 1 header unknown", "column 2 header unknown"),
+               title="2.6", unit=None, headers_complete=False)
+    assert Q.missing_issues(cs) == []
+    cs = table([("Gizmo rent", ["2032", "5.5"])], cols=("column 1 header unknown", "2031"), headers_complete=False)
+    assert [i["type"] for i in Q.missing_issues(cs)] == ["ambiguous"]
