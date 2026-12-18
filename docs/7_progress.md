@@ -981,3 +981,5 @@ frozen run `work/extract_runs/fe89016601a8cee2`, pytest DBs `tickets_test` and
   `controller`, `stage1_worker`, `stage2_worker`, `tables_rebuild` from
   `extraction/` (the other files differed only in CRLF). Imports and
   `controller.py --help` checked in `work/.venv`; GPU paths not yet run.
+
+User request (18 Dec): frozen run, Wave A extract-code backup (`work/archive/`) and the saved input PDF (`work/extract_inputs/`) permanently deleted for stress testing; no `FROZEN.json` left anywhere under `work/`.
