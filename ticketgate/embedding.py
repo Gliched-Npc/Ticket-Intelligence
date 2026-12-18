@@ -84,7 +84,12 @@ class WorkerEmbedder:
     def __init__(self, *, python: str = DEFAULT_WORKER_PYTHON, model_dir: str = DEFAULT_MODEL_DIR,
                  exchange_dir: str | None = None, batch_size: int = 8,
                  max_batch_tokens: int = 4096, device: str = "cuda",
-                 memory_fraction: float = 0.75):
+                 memory_fraction: float = 0.75, dtype: str = "float32", attn: str = "sdpa",
+                 hash_cache: str | None = None):
+        """dtype float32 (default; what existing indexes were built with),
+        bfloat16 or auto. hash_cache: stamps of model files whose full hash
+        matched, so a restart does not re-hash unchanged files; default is a
+        file next to the model folder (never inside it)."""
         if not os.path.isfile(python):
             raise EmbeddingError(f"worker python not found: {python}")
         self.exchange_dir = exchange_dir or tempfile.mkdtemp(prefix="embed-xchg-")
@@ -93,7 +98,8 @@ class WorkerEmbedder:
                "--expect", json.dumps(MODEL_FILES, sort_keys=True), "--revision", MODEL_REVISION,
                "--batch-size", str(batch_size), "--max-batch-tokens", str(max_batch_tokens),
                "--max-length", str(MODEL_MAX_TOKENS), "--device", device,
-               "--memory-fraction", str(memory_fraction)]
+               "--memory-fraction", str(memory_fraction), "--dtype", dtype, "--attn", attn,
+               "--hash-cache", hash_cache or (os.path.normpath(model_dir) + ".pins-cache.json")]
         env = dict(os.environ)
         env["CUBLAS_WORKSPACE_CONFIG"] = ":4096:8"
         env["PYTHONIOENCODING"] = "utf-8"

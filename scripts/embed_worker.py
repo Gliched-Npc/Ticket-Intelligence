@@ -10,9 +10,17 @@ stdout. Texts arrive in a JSON file, vectors leave as a .npy file.
     {"op": "quit"}
 
 Before loading, every model file is hashed and compared with --expect; any
-difference stops the worker. A text longer than --max-length tokens is an
-error (never silently truncated). Deterministic settings: float32, no TF32,
-torch deterministic algorithms, fixed batching (texts sorted by length).
+difference stops the worker. With --hash-cache, a file whose size and
+modification time equal those recorded after an earlier full hash that
+matched its pin is not hashed again (the reply says which files were
+checked which way). A text longer than --max-length tokens is an error
+(never silently truncated). Deterministic settings: no TF32, torch
+deterministic algorithms, fixed batching (texts sorted by length).
+
+--dtype float32 (default) | bfloat16 | auto (bfloat16 on a CUDA card that
+supports it, else float32); --attn eager | sdpa (default; falls back to
+eager when the model cannot load with it). Pooling and L2 normalisation
+are always done in float32 and vectors leave as float32.
 """
 
 from __future__ import annotations
@@ -20,6 +28,7 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
+from concurrent.futures import ThreadPoolExecutor
 import os
 import platform
 import sys
@@ -42,6 +51,45 @@ def sha256_file(path: str) -> str:
     return h.hexdigest()
 
 
+def check_pins(model_dir: str, expect: dict, cache_path: str | None) -> tuple[list[str], dict]:
+    """Problems (empty = every pin matches) and how each file was checked.
+    Files not covered by the cache are hashed in parallel threads."""
+    cache: dict = {}
+    if cache_path and os.path.isfile(cache_path):
+        try:
+            with open(cache_path, "r", encoding="utf-8") as fh:
+                cache = json.load(fh)
+        except (OSError, ValueError):
+            cache = {}
+    bad, how, todo = [], {}, []
+    for rel, want in sorted(expect.items()):
+        path = os.path.join(model_dir, *rel.split("/"))
+        if not os.path.isfile(path):
+            bad.append(f"{rel}: missing")
+            continue
+        st = os.stat(path)
+        stamp = [os.path.abspath(path), st.st_size, st.st_mtime_ns, want]
+        if rel in cache and cache[rel] == stamp:
+            how[rel] = "size+mtime unchanged since a full hash matched"
+        else:
+            todo.append((rel, path, want, stamp))
+    with ThreadPoolExecutor(max_workers=max(1, min(4, len(todo)))) as ex:
+        got = list(ex.map(lambda t: sha256_file(t[1]), todo))
+    for (rel, path, want, stamp), h in zip(todo, got):
+        if h != want:
+            bad.append(f"{rel}: hash differs")
+            cache.pop(rel, None)
+        else:
+            how[rel] = "full sha256"
+            cache[rel] = stamp
+    if cache_path and not bad:
+        tmp = cache_path + ".tmp"
+        with open(tmp, "w", encoding="utf-8") as fh:
+            json.dump(cache, fh, sort_keys=True)
+        os.replace(tmp, cache_path)
+    return bad, how
+
+
 def main() -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("--model-dir", required=True)
@@ -51,19 +99,19 @@ def main() -> int:
     ap.add_argument("--max-batch-tokens", type=int, default=16384)
     ap.add_argument("--max-length", type=int, default=8192)
     ap.add_argument("--device", default="cuda")
+    ap.add_argument("--dtype", choices=("float32", "bfloat16", "auto"), default="float32")
+    ap.add_argument("--attn", choices=("eager", "sdpa"), default="sdpa")
+    ap.add_argument("--hash-cache", default=None,
+                    help="JSON file of size+mtime stamps of files whose full hash matched")
     ap.add_argument("--memory-fraction", type=float, default=0.0,
                     help="cap this process at this share of the card (0 = no cap); an over-size "
                          "batch then fails instead of spilling into shared system memory")
     args = ap.parse_args()
 
     expect = json.loads(args.expect)
-    bad = []
-    for rel, want in sorted(expect.items()):
-        path = os.path.join(args.model_dir, *rel.split("/"))
-        if not os.path.isfile(path):
-            bad.append(f"{rel}: missing")
-        elif sha256_file(path) != want:
-            bad.append(f"{rel}: hash differs")
+    t_pins = time.perf_counter()
+    bad, pin_check = check_pins(args.model_dir, expect, args.hash_cache)
+    pin_seconds = round(time.perf_counter() - t_pins, 3)
     if bad:
         reply({"error": "model files do not match the pins: " + "; ".join(bad)})
         return 2
@@ -85,10 +133,21 @@ def main() -> int:
     device = torch.device(args.device)
     if device.type == "cuda" and args.memory_fraction > 0:
         torch.cuda.set_per_process_memory_fraction(args.memory_fraction, 0)
+    if args.dtype == "auto":
+        bf16 = device.type == "cuda" and torch.cuda.is_bf16_supported()
+        model_dtype = torch.bfloat16 if bf16 else torch.float32
+    else:
+        model_dtype = torch.bfloat16 if args.dtype == "bfloat16" else torch.float32
     t0 = time.perf_counter()
     tok = AutoTokenizer.from_pretrained(args.model_dir, local_files_only=True)
-    model = AutoModel.from_pretrained(args.model_dir, local_files_only=True,
-                                      dtype=torch.float32, attn_implementation="eager")
+    attn = args.attn
+    try:
+        model = AutoModel.from_pretrained(args.model_dir, local_files_only=True,
+                                          dtype=model_dtype, attn_implementation=attn)
+    except (ValueError, ImportError):     # this model or build has no sdpa path
+        attn = "eager"
+        model = AutoModel.from_pretrained(args.model_dir, local_files_only=True,
+                                          dtype=model_dtype, attn_implementation=attn)
     model.eval().to(device)
     load_s = time.perf_counter() - t0
     if device.type == "cuda":
@@ -99,10 +158,12 @@ def main() -> int:
            "torch": torch.__version__, "transformers": transformers.__version__,
            "numpy": np.__version__, "python": platform.python_version(),
            "device": torch.cuda.get_device_name(0) if device.type == "cuda" else "cpu",
-           "cuda": torch.version.cuda, "dtype": "float32", "pooling": "cls",
+           "cuda": torch.version.cuda, "dtype": str(model_dtype).replace("torch.", ""),
+           "output_dtype": "float32", "pooling": "cls",
            "normalise": "l2", "dim": int(model.config.hidden_size),
            "max_length": args.max_length, "batch_size": args.batch_size,
-           "max_batch_tokens": args.max_batch_tokens, "attn_implementation": "eager",
+           "max_batch_tokens": args.max_batch_tokens, "attn_implementation": attn,
+           "pin_check": pin_check, "pin_check_seconds": pin_seconds,
            "memory_fraction": args.memory_fraction,
            "deterministic": True, "load_seconds": stats["load_seconds"]})
 
@@ -161,7 +222,7 @@ def main() -> int:
                 for b in batches:
                     enc = tok([texts[i] for i in b], padding=True, truncation=False,
                               return_tensors="pt").to(device)
-                    h = model(**enc).last_hidden_state[:, 0]
+                    h = model(**enc).last_hidden_state[:, 0].float()
                     h = torch.nn.functional.normalize(h, p=2, dim=-1)
                     out[b] = h.float().cpu().numpy()
                     del enc, h

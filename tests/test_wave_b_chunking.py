@@ -364,3 +364,38 @@ def test_uneven_numeric_stack_is_not_an_axis():
     from ticketgate import figure_geometry as G
     vals = [_ln(v, [10, y, 40, y + 30]) for v, y in (("7", 50), ("19", 130), ("4", 210))]
     assert G.group_lines(vals, [0, 0, 400, 450])["axis_ticks"] == []
+
+
+# --- embed worker: pin check with a stamp cache ----------------------------------------------
+
+def _embed_worker():
+    import importlib.util
+    spec = importlib.util.spec_from_file_location(
+        "embed_worker_t", os.path.join(os.path.dirname(HERE), "scripts", "embed_worker.py"))
+    mod = importlib.util.module_from_spec(spec)
+    saved = sys.stdout
+    try:
+        spec.loader.exec_module(mod)      # the worker moves stdout aside at import
+    finally:
+        sys.stdout = saved
+    return mod
+
+
+def test_embed_worker_pin_cache_skips_unchanged_and_catches_changes(tmp_path):
+    import hashlib
+    W = _embed_worker()
+    model = tmp_path / "model"
+    (model / "sub").mkdir(parents=True)
+    (model / "a.bin").write_bytes(b"weights one")
+    (model / "sub" / "b.json").write_bytes(b"{}")
+    expect = {"a.bin": hashlib.sha256(b"weights one").hexdigest(),
+              "sub/b.json": hashlib.sha256(b"{}").hexdigest()}
+    cache = str(tmp_path / "pins.json")
+    bad, how = W.check_pins(str(model), expect, cache)
+    assert bad == [] and set(how.values()) == {"full sha256"}
+    bad, how = W.check_pins(str(model), expect, cache)
+    assert bad == [] and all(v.startswith("size+mtime") for v in how.values())
+    (model / "a.bin").write_bytes(b"weights two")          # changed file: hashed again, refused
+    bad, how = W.check_pins(str(model), expect, cache)
+    assert bad == ["a.bin: hash differs"]
+    assert W.check_pins(str(model), dict(expect, **{"c.bin": "0" * 64}), None)[0][0] == "c.bin: missing"
