@@ -983,3 +983,16 @@ frozen run `work/extract_runs/fe89016601a8cee2`, pytest DBs `tickets_test` and
   `controller.py --help` checked in `work/.venv`; GPU paths not yet run.
 
 User request (18 Dec): frozen run, Wave A extract-code backup (`work/archive/`) and the saved input PDF (`work/extract_inputs/`) permanently deleted for stress testing; no `FROZEN.json` left anywhere under `work/`.
+
+### Request-as-instruction fallback (18 Dec)
+
+A fresh run of `RAG_Techniques_Two_Message_Conversation.eml` stopped (exit 3,
+"no valid question"): flash-lite listed the only request, "Please prepare a
+practical guide...", as an instruction both times. Same prompt answered on 13 Dec;
+the model call flipped. Fix: `answer.promote_requests` runs only when no question
+was extracted and turns an `instruction` (never constraint/condition/deadline)
+that is a request for something to be produced ("please/kindly/could you/we
+need you to" + prepare/provide/explain/summarise/...) into a question,
+`asks_source` says so. Replay of that run's stored reply: Q1 promoted, no
+problems. Tests: 9 new in `tests/test_wave_b_asks_verify.py`; full suite 904
+passed, 4 skipped, 0 failed.

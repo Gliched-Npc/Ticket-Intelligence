@@ -259,3 +259,72 @@ def test_rounding_counts_in_both_directions():
 ])
 def test_not_comparable_contexts(a_ctx, b_ctx, expect):
     assert V._not_comparable(a_ctx, b_ctx) is expect
+
+
+# --- request listed only as an instruction (zero questions) --------------------
+
+_REQ_TEXT = ("Hi,\n\nPlease prepare a short overview of the cooling system. Include the main parts "
+             "and how they fit together.\n\nUse the attached manual only.\nReply by Friday.\n\nThanks")
+_REQ = "Please prepare a short overview of the cooling system. Include the main parts and how they fit together."
+
+
+def _ins(quote, kind="instruction"):
+    return {"kind": kind, "message": "M1", "quote": quote, "applies_to": ["ALL"], "amends": []}
+
+
+def test_request_listed_as_instruction_becomes_the_question():
+    obj = {"questions": [], "instructions": [_ins(_REQ), _ins("Use the attached manual only.", "constraint"),
+                                             _ins("Reply by Friday.", "deadline")]}
+    ext = A.validate_extraction(obj, _thread(_REQ_TEXT))
+    assert ext.problems == []
+    assert [q["quote"] for q in ext.questions] == [_REQ]
+    q = ext.questions[0]
+    assert (q["qid"], q["message"], q["position"]) == ("Q1", "M1", 1)
+    assert q["asks_source"].startswith("python fallback: no question extracted")
+    assert any(k["kind"] == "deliverable" for k in q["asks"])
+    # the promoted request is no longer an instruction; the real constraints stay
+    assert [k["quote"] for k in ext.instructions] == ["Use the attached manual only.", "Reply by Friday."]
+
+
+@pytest.mark.parametrize("quote", [
+    "Could you please summarise the test results for the second batch?",
+    "Kindly provide the inspection dates for each site.",
+    "We need you to explain the change in the reorder level.",
+])
+def test_polite_request_forms_are_promoted(quote):
+    obj = {"questions": [], "instructions": [_ins(quote)]}
+    ext = A.validate_extraction(obj, _thread("Hello. " + quote + " Thanks."))
+    assert [q["quote"] for q in ext.questions] == [quote]
+
+
+@pytest.mark.parametrize("quote,kind", [
+    ("Use the attached manual only.", "constraint"),
+    ("Reply by Friday.", "deadline"),
+    ("Please prepare it by Friday.", "deadline"),
+    ("Please keep the units as printed.", "instruction"),
+    ("Do not round the figures.", "instruction"),
+    ("Figures are in thousands unless stated.", "condition"),
+])
+def test_constraints_and_deadlines_are_never_promoted(quote, kind):
+    obj = {"questions": [], "instructions": [_ins(quote, kind)]}
+    ext = A.validate_extraction(obj, _thread("Note. " + quote))
+    assert ext.questions == []
+    assert "no valid question" in ext.problems
+
+
+def test_fallback_does_nothing_when_a_question_exists():
+    text = "What is the pump rating? Please prepare a short overview of the cooling system."
+    q = "What is the pump rating?"
+    obj = {"questions": [{"qid": "Q1", "message": "M1", "position": 1, "quote": q,
+                          "asks": [{"ask_id": "A1", "quote": q, "ask": "rating", "kind": "deliverable"}]}],
+           "instructions": [_ins("Please prepare a short overview of the cooling system.")]}
+    ext = A.validate_extraction(obj, _thread(text))
+    assert [x["quote"] for x in ext.questions] == [q]
+    assert ext.questions[0]["asks_source"] == "model"
+    assert len(ext.instructions) == 1
+
+
+def test_promoted_request_must_be_verbatim():
+    obj = {"questions": [], "instructions": [_ins("Please prepare a long report on pumps.")]}
+    ext = A.validate_extraction(obj, _thread(_REQ_TEXT))
+    assert ext.questions == []

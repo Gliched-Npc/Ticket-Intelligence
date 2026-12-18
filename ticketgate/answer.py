@@ -353,9 +353,39 @@ def validate_extraction(obj, thread: list[dict]) -> Extraction:
             continue
         ins.append(k)
     if not qs:
+        qs, ins = promote_requests(ins, ids)
+    if not qs:
         problems.append("no valid question")
     qs.sort(key=lambda q: (int(q["message"][1:]), q["position"]))
     return Extraction(qs, ins, problems, dropped)
+
+
+# A request written as an instruction ("Please prepare X", "Could you provide Y"):
+# a polite or direct lead-in, then a verb that asks for something to be produced.
+_REQUEST_VERB = (r"(?:prepare|provide|produce|write|draft|create|compile|send|share|summari[sz]e|explain|describe|"
+                 r"outline|list|compare|calculate|identify|report|give|review|analy[sz]e|assess|set\s+out)\b")
+_REQUEST = re.compile(
+    r"^\W*(?:(?:hi|hello|dear)\b[^.\n]{0,40}[,.\n]\s*)?"
+    r"(?:(?:please|kindly)\s+|(?:could|can|would|will)\s+you\s+(?:please\s+|kindly\s+)?|"
+    r"(?:i|we)\s+(?:need|would\s+like|want)\s+you\s+to\s+)?" + _REQUEST_VERB, re.I)
+REQUEST_FALLBACK_SOURCE = ("python fallback: no question extracted; a request the model listed as an "
+                           "instruction is answered as the question")
+
+
+def promote_requests(instructions: list[dict], ids: dict) -> tuple[list[dict], list[dict]]:
+    """When the model extracted no question: each instruction (not a constraint,
+    condition or deadline) whose quote is a request for something to be produced
+    becomes a question with deliverable asks. Returns (questions, the remaining
+    instructions); no questions and the instructions unchanged when none qualifies."""
+    reqs = [k for k in instructions if k["kind"] == "instruction" and _REQUEST.match(k["quote"].strip())]
+    qs = []
+    for i, k in enumerate(sorted(reqs, key=lambda k: (int(k["message"][1:]),
+                                                      norm_ws(ids[k["message"]]["text"]).find(norm_ws(k["quote"])))), 1):
+        same_msg = [q for q in qs if q["message"] == k["message"]]
+        quote = k["quote"].strip()
+        qs.append({"qid": f"Q{i}", "message": k["message"], "position": len(same_msg) + 1, "quote": quote,
+                   "asks": split_compound_asks(whole_question_ask(quote)), "asks_source": REQUEST_FALLBACK_SOURCE})
+    return qs, [k for k in instructions if not any(k is r for r in reqs)]
 
 
 def whole_question_ask(quote: str) -> list[dict]:
