@@ -171,7 +171,7 @@ SYSTEM_EXTRACT = (
     "actions. Output only one JSON object that matches the given schema, with no other text.")
 
 RULES_EXTRACT = """Rules:
-1. questions: every question or numbered request in the thread that asks for something to be answered. quote = the exact text copied character for character from that message's text (no edits, no added or dropped words). message = the message id (M1, M2, ...). position = 1, 2, ... in order of appearance within that message. qid = the label the text itself gives the question (for example a number or code written before it); if it has none, Q followed by its order in the whole thread. asks = the question split into its explicit asks, one per separate thing it asks for (for example: report a value, calculate a change, explain a note, state a date); a question that asks for one thing has one ask. A compound question whose clauses each ask for something (for example "What is X, and which Y?", "State X; explain Y", or two questions in one sentence) gives one deliverable ask per clause, never one ask for both; but words joined by "and" inside one name or measure (for example "assets and liabilities", "income and expenditure") are one ask. ask_id = A1, A2, ... in order; quote = the exact words of the question that make that ask, copied character for character; ask = a short restatement of that ask; kind = "deliverable" when the ask asks for something to be produced (report, give, identify, state, calculate, reconcile, compare, explain), "constraint" when it only says how the answer must be given and asks for nothing new (for example: keep signs correct, preserve the unit, do not treat a value as exact, use a stated basis). Every question has at least one deliverable ask.
+1. questions: every question or numbered request in the thread that asks for something to be answered. quote = the exact text copied character for character from that message's text (no edits, no added or dropped words). message = the message id (M1, M2, ...). position = 1, 2, ... in order of appearance within that message. qid = the label the text itself gives the question (for example a number or code written before it); if it has none, Q followed by its order in the whole thread. asks = the question split into its explicit asks, one per separate thing it asks for (for example: report a value, calculate a change, explain a note, state a date); a question that asks for one thing has one ask. A compound question whose clauses each ask for something (for example "What is X, and which Y?", "State X; explain Y", or two questions in one sentence) gives one deliverable ask per clause, never one ask for both; but words joined by "and" inside one name or measure (for example "assets and liabilities", "income and expenditure") are one ask. ask_id = A1, A2, ... in order; quote = the exact words of the question that make that ask, copied character for character; ask = a short restatement of that ask; kind = "deliverable" when the ask asks for something to be produced (report, give, identify, state, calculate, reconcile, compare, explain, distinguish, define, summarise), "constraint" when it only says how the answer must be given and asks for nothing new (for example: keep signs correct, preserve the unit, do not treat a value as exact, use a stated basis). Every question has at least one deliverable ask.
 2. instructions: every instruction, condition, constraint or deadline that affects how any question must be answered (scope, period, basis, units, format, sourcing, what may or may not be claimed). kind = instruction | condition | deadline | constraint. quote = exact text from the message. applies_to = the qids it governs, or ["ALL"].
 3. amends: for an instruction that changes, replaces, withdraws or confirms an instruction in another message, list that earlier instruction (its message id and exact quote) and the relation. Only when the text itself says so; never decide by message date or order alone.
 4. Quoted earlier messages are separate messages with their own ids; attribute each quote to the message that contains it.
@@ -471,9 +471,21 @@ def split_compound_asks(asks: list[dict]) -> list[dict]:
     return [dict(k, ask_id=f"A{i}") for i, k in enumerate(out, 1)]
 
 
+# An ask using one of these verbs asks for something to be produced, whatever kind the model gave it.
+DELIVERABLE_VERB = re.compile(
+    r"(?<!\bnot\s)(?<!\bnever\s)\b(?:distinguish|compare|explain|identify|state|define|summari[sz]e)\b",
+    re.I,
+)
+
+
 def _ask_kind(k: dict) -> str:
-    """B5: fail closed: an ask is a constraint only when the model says so."""
-    return "constraint" if "kind" in k and k["kind"] == "constraint" else "deliverable"
+    """B5: fail closed: an ask is a constraint only when the model says so and
+    it asks for nothing to be produced (no deliverable verb): a mislabelled
+    "Distinguish X from Y" must be answered with evidence, not followed as a rule."""
+    if "kind" not in k or k["kind"] != "constraint":
+        return "deliverable"
+    words = f"{k['ask'] if 'ask' in k else ''} {k['quote'] if 'quote' in k else ''}"
+    return "deliverable" if DELIVERABLE_VERB.search(words) else "constraint"
 
 
 def ask_kind(k: dict) -> str:

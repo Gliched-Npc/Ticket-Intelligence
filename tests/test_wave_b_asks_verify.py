@@ -328,3 +328,10 @@ def test_promoted_request_must_be_verbatim():
     obj = {"questions": [], "instructions": [_ins("Please prepare a long report on pumps.")]}
     ext = A.validate_extraction(obj, _thread(_REQ_TEXT))
     assert ext.questions == []
+
+
+def test_ask_kind_follows_the_verb_not_the_model_label():
+    from ticketgate import answer as A
+    assert A.ask_kind({"ask": "distinguish X from Y", "quote": "Distinguish X from Y", "kind": "constraint"}) == "deliverable"
+    assert A.ask_kind({"ask": "keep signs", "quote": "Keep the signs correct", "kind": "constraint"}) == "constraint"
+    assert A.ask_kind({"ask": "do not compare", "quote": "Do not compare across years", "kind": "constraint"}) == "constraint"

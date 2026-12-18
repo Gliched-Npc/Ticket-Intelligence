@@ -1490,7 +1490,7 @@ def test_b5_constraint_asks_need_no_claim_and_python_checks_the_unit():
     assert any("constraint: the unit '£000' of C2 is not in the answer" in f for f in a["flags"]), a["flags"]
     # a deliverable ask still needs a quote-backed claim
     (a,) = _verify(pack, prompt, _b5_answer("Total costs for 2031 were 900 (£000).", []))
-    assert a["status"] == "abstain" and any("ask A1: status supported with no claim" in f for f in a["flags"])
+    assert a["status"] == "abstain" and any("ask A1: " + V.PROBLEM_NO_EVIDENCE in f for f in a["flags"])
 
 
 def test_b5_the_sign_constraint_fails_when_the_text_sign_differs_from_python():

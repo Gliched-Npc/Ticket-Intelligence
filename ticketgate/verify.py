@@ -56,6 +56,7 @@ FLAG_FALLBACK = "fallback model, reduced evidence"
 FLAG_APPROX = "approximate: value read from a chart image by a model (chart reading, model-read)"
 FLAG_LEAK = "output withheld: it contained internal system details"
 FLAG_ASKS = "not every ask is supported: status downgraded from answered to partly"
+PROBLEM_NO_EVIDENCE = "the answer gives no cited evidence for this part of the question"
 FLAG_NO_CLAIM = "no claim could be verified against its quote: downgraded to abstain"
 FLAG_DASH = "a cell printed as a dash or left empty is stated as a number or zero"
 FLAG_CONFLICT = "source conflict reported"
@@ -1136,10 +1137,6 @@ def check_claim(cl: dict, ctx: _Ctx, computed: list) -> dict:
 
 _UNIT_ASK = re.compile(r"\bunits?\b", re.I)
 _SIGN_ASK = re.compile(r"\bsigns?\b", re.I)
-_DELIVERABLE_VERB = re.compile(
-    r"(?<!\bnot\s)(?<!\bnever\s)\b(?:distinguish|compare|explain|identify|state|define|summari[sz]e)\b",
-    re.I,
-)
 _CALC_ASK = re.compile(
     r"\b(?:calculat\w*|comput\w*|reconcil\w*|percentage(?:\s+change)?|percent(?:age)?|"
     r"ratio|difference|change|variance|sum|add\s+up|combin\w*|subtract\w*|divid\w*|multipl\w*|"
@@ -1175,16 +1172,13 @@ def check_constraint(k: dict, e: dict, a: dict, cited: dict, sign_flags: list[st
     """B5: a constraint ask needs no claim. Python checks what it can:
     a unit constraint (the unit of every cited table appears in the answer),
     a sign constraint (no sign difference between the text and Python's
-    result). Fails/flags if tagged constraint has claims or factual/analytical
-    deliverable verbs requiring evidence. Returns (status, problems, notes)."""
+    result). Fails/flags if tagged constraint has claims (an ask with a
+    deliverable verb is never a constraint: see A.ask_kind). Returns (status, problems, notes)."""
     words = f"{k['ask']} {k['quote']}"
     problems, notes, checked = [], [], False
     if "claims" in e and e["claims"]:
         checked = True
         problems.append("constraint ask has claims: a constraint must not replace a deliverable ask")
-    if _DELIVERABLE_VERB.search(words):
-        checked = True
-        problems.append("constraint ask uses factual/analytical deliverable verb requiring evidence")
     if _UNIT_ASK.search(words):
         checked = True
         ans = a["answer_model_text"] if "answer_model_text" in a else a["answer"]
@@ -1276,12 +1270,7 @@ def check_asks(a: dict, q: dict, ctx: _Ctx, computed: list, cited: dict | None =
             st, cp, notes = check_constraint(k, e, a, cited or {}, sign_flags or [])
             ok = sum(1 for r in rec["claims"] if r["verified"])
             bad = len(rec["claims"]) - ok
-            if _DELIVERABLE_VERB.search(f"{k['ask']} {k['quote']}"):
-                if ok == 0:
-                    st = "not_supported"
-                elif bad > 0 and st == "supported":
-                    st = "partly"
-            elif e["claims"] and ok == 0:
+            if e["claims"] and ok == 0:
                 st = "not_supported"
             elif bad > 0 and st == "supported":
                 st = "partly"
@@ -1316,7 +1305,7 @@ def check_asks(a: dict, q: dict, ctx: _Ctx, computed: list, cited: dict | None =
                 elif e["status"] == "partly":
                     rec["status"] = "partly" if ok else "not_supported"
                 if e["status"] != "not_supported" and not rec["claims"]:
-                    rec["problems"].append(f"status {e['status']} with no claim")
+                    rec["problems"].append(PROBLEM_NO_EVIDENCE)
             if rec["status"] != e["status"]:
                 rec["problems"].append(f"status {e['status']} downgraded to {rec['status']}")
         for i, r in enumerate(rec["claims"]):
@@ -2153,7 +2142,7 @@ def _build_repair_candidates(a: dict, calcs: list[dict], dv: list[str], flags: l
                 continue
             if "no entry for this ask" in pr:
                 cands.append({"category": "missing_ask", "ask_id": aid, "citation": None, "detail": pr, "hint": None})
-            elif "with no claim" in pr:
+            elif pr == PROBLEM_NO_EVIDENCE:
                 cands.append({"category": "missing_claim", "ask_id": aid, "citation": None, "detail": pr, "hint": None})
             elif pr.startswith("constraint:") or "constraint ask" in pr:
                 cat = "dash_rule" if FLAG_DASH in pr else "constraint"

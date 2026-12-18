@@ -160,7 +160,7 @@ def test_calc_ask_fails_closed_when_model_result_mismatches_or_operand_missing()
                 asks=[{"ask_id": "A1", "status": "supported", "claims": []}])
     (out2,) = V.verify_answers({"answers": [ans2]}, pack2, prompt2, reduced=set(), fallback=False)
     assert out2["status"] == "abstain"
-    assert any("with no claim" in f for f in out2["flags"])
+    assert any(V.PROBLEM_NO_EVIDENCE in f for f in out2["flags"])
 
 
 # ---------------------------------------------------------------------------
@@ -168,7 +168,7 @@ def test_calc_ask_fails_closed_when_model_result_mismatches_or_operand_missing()
 # ---------------------------------------------------------------------------
 
 @pytest.mark.parametrize("verb", ["Distinguish", "Compare", "Explain", "Identify", "State", "Define", "Summarise"])
-def test_constraint_with_deliverable_verb_fails_closed(verb):
+def test_ask_with_deliverable_verb_needs_evidence_even_if_tagged_constraint(verb):
     q = [{"qid": "Q1", "message": "M1", "position": 1,
           "quote": f"Q1. Report total costs. {verb} the difference.",
           "asks": [
@@ -184,7 +184,8 @@ def test_constraint_with_deliverable_verb_fails_closed(verb):
     (out,) = V.verify_answers({"answers": [ans]}, pack, prompt, reduced=set(), fallback=False)
     assert out["status"] == "partly"
     assert out["asks"][1]["status"] == "not_supported"
-    assert any("deliverable verb" in f for f in out["flags"])
+    assert out["asks"][1]["kind"] == "deliverable"
+    assert any(V.PROBLEM_NO_EVIDENCE in f for f in out["flags"])
 
 
 def test_constraint_with_claims_is_flagged_and_downgraded():
