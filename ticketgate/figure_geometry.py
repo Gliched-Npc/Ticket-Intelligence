@@ -52,6 +52,9 @@ class GeometryConfig:
     spine_min: int = 3                # month labels needed for a timeline
     spine_x_share: float = 0.06       # spine labels' centres lie within this share of the width
     box_gap_ratio: float = 0.8        # a gap above this many line heights starts a new box
+    tick_min: int = 3                 # numeric lines in one aligned stack to be an axis scale
+    tick_align_ratio: float = 0.5     # edges or centres within this many line heights align
+    tick_spacing_ratio: float = 1.25  # largest / smallest gap between ticks (even spacing)
 
 
 def _clean(t: str) -> str:
@@ -104,14 +107,58 @@ def group_lines(lines: list[dict], region: list[float] | None = None,
     cfg = cfg or GeometryConfig()
     ls = _norm_lines(lines)
     if not ls:
-        return {"mode": "none", "groups": [], "unpaired": []}
+        return {"mode": "none", "groups": [], "unpaired": [], "axis_ticks": []}
     if region is None:
         region = [min(l["box"][0] for l in ls), min(l["box"][1] for l in ls),
                   max(l["box"][2] for l in ls), max(l["box"][3] for l in ls)]
-    tl = _timeline(ls, region, cfg)
-    if tl is not None:
-        return tl
-    return _values(ls, region, cfg)
+    ticks = _axis_ticks(ls, cfg)
+    tick_ids = {l["i"] for l in ticks}
+    ls = [l for l in ls if l["i"] not in tick_ids]
+    tl = _timeline(ls, region, cfg) if ls else None
+    res = tl if tl is not None else (_values(ls, region, cfg) if ls else
+                                      {"mode": "values", "groups": [], "unpaired": []})
+    res["axis_ticks"] = [l["text"] for l in sorted(ticks, key=_cy)]
+    return res
+
+
+# --- axis scale -------------------------------------------------------------------------
+
+_NUM_PART = re.compile(r"\d[\d,]*(?:\.\d+)?")
+
+
+def _value(text: str) -> float | None:
+    t = _clean(text)
+    m = _NUM_PART.search(t)
+    if m is None:
+        return None
+    v = float(m.group(0).replace(",", ""))
+    return -v if t.startswith(("(", "-")) else v
+
+
+def _axis_ticks(ls: list[dict], cfg: GeometryConfig) -> list[dict]:
+    """Standalone numeric labels of a vertical axis: tick_min or more numeric
+    lines stacked on one edge or centre line, evenly spaced, whose values step
+    by one constant amount (0, 10, 20, ...). They are the scale, not values
+    of the figure, so they are kept apart instead of being paired."""
+    nums = [l for l in ls if is_numeric(l["text"]) and _value(l["text"]) is not None]
+    if len(nums) < cfg.tick_min:
+        return []
+    tol = cfg.tick_align_ratio * statistics.median(_h(l) for l in nums)
+    found: dict[int, dict] = {}
+    for edge in (lambda l: l["box"][0], lambda l: l["box"][2], _cx):
+        for seed in nums:
+            stack = sorted((l for l in nums if abs(edge(l) - edge(seed)) <= tol), key=_cy)
+            if len(stack) < cfg.tick_min or any(l["i"] in found for l in stack):
+                continue
+            gaps = [_cy(b) - _cy(a) for a, b in zip(stack, stack[1:])]
+            vals = [_value(l["text"]) for l in stack]
+            steps = [b - a for a, b in zip(vals, vals[1:])]
+            even = min(gaps) > 0 and max(gaps) <= cfg.tick_spacing_ratio * min(gaps)
+            scale = steps[0] != 0 and all(abs(s - steps[0]) <= 1e-6 * max(1.0, abs(steps[0]))
+                                          for s in steps)
+            if even and scale:
+                found.update({l["i"]: l for l in stack})
+    return list(found.values())
 
 
 # --- timeline ---------------------------------------------------------------------------
@@ -260,4 +307,6 @@ def render(result: dict, page_ref: str, region_name: str) -> str | None:
             lines.append(f"{g['key']}: {g['label']}")
     if result["unpaired"]:
         lines.append("Not paired: " + " | ".join(result["unpaired"]))
+    if "axis_ticks" in result and result["axis_ticks"]:
+        lines.append("Axis scale labels (not values): " + " | ".join(result["axis_ticks"]))
     return "\n".join(lines)

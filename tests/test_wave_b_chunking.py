@@ -340,3 +340,27 @@ def test_align_rows_values_never_match_different_numbers():
     prim = _reading([("Item one", ["1", "2"])])
     alt = _reading([("Item two", ["1", "3"])])
     assert C.align_rows(prim, alt) == [None]
+
+
+# --- figure geometry: y-axis tick labels ----------------------------------------------------
+
+def _ln(text, box, score=0.99):
+    return {"text": text, "box": [float(v) for v in box], "score": score}
+
+
+def test_y_axis_tick_labels_are_not_values():
+    from ticketgate import figure_geometry as G
+    ticks = [_ln(str(v), [10, 400 - 80 * k, 40, 430 - 80 * k]) for k, v in enumerate((0, 25, 50, 75, 100))]
+    bars = [_ln("62", [120, 150, 170, 180]), _ln("Group one", [110, 190, 180, 205]),
+            _ln("38", [260, 230, 310, 260]), _ln("Group two", [250, 270, 320, 285])]
+    res = G.group_lines(ticks + bars, [0, 0, 400, 450])
+    assert res["axis_ticks"] == ["100", "75", "50", "25", "0"]
+    assert [(g["key"], g["label"]) for g in res["groups"]] == [("62", "Group one"), ("38", "Group two")]
+    text = G.render(res, "page 1", "r0")
+    assert "Axis scale labels (not values): 100 | 75 | 50 | 25 | 0" in text
+
+
+def test_uneven_numeric_stack_is_not_an_axis():
+    from ticketgate import figure_geometry as G
+    vals = [_ln(v, [10, y, 40, y + 30]) for v, y in (("7", 50), ("19", 130), ("4", 210))]
+    assert G.group_lines(vals, [0, 0, 400, 450])["axis_ticks"] == []

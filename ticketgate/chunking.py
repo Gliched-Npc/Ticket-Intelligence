@@ -335,7 +335,7 @@ def figure_text_chunk(ticket_id, part_id, part_sha, doc, page, block, chart: Chu
                meta={"block_id": block.block_id, "label": G.LABEL, "note": G.NOTE, "mode": res["mode"],
                      "source_chunk_id": chart.chunk_id, "heading_chain": hc,
                      "groups": [{"key": g["key"], "label": g["label"]} for g in res["groups"]],
-                     "unpaired": res["unpaired"]})
+                     "unpaired": res["unpaired"], "axis_ticks": res["axis_ticks"]})
 
 
 _SENT_RE = re.compile(r"(?<=[.!?;:])\s+(?=[\"'(\[]?[A-Z0-9£$€])"
