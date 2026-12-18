@@ -226,3 +226,19 @@ hour for a 250-page one.
   Real ticket now: 1 conflict (page 18), 12 arithmetic (stored FAIL), 8
   missing, 21 ambiguous (repeated or unread column headers). Not built:
   footnote-marker checks.
+- **Step 4, storage and pipeline** (`db/migrations/012_quality_issues.sql`,
+  `ticketgate/quality_store.py`, `scripts/validate_document.py`, hook in
+  `scripts/answer_ticket.py`; `tests/test_quality_db.py`, 5 tests).
+  `tg.quality_runs` (one row per validation of a sealed build) and
+  `tg.quality_issues` (one row per issue, pointing only at chunk ids of that
+  build); both append-only (UPDATE/DELETE/TRUNCATE refused), inserts
+  access-checked, read only through `tg.read_quality_runs` /
+  `tg.read_quality_issues` (latest run by default). The pipeline validates
+  after `build_index` and before answering; a failed validation is recorded
+  ("status": "failed" with its reason) and never stops the run. Config:
+  `config/llm.json` `document_quality` (similarity pass and Gemini
+  tiebreaker false). One more general rule from the real ticket's stored
+  chart readings: values inside one chart or graphic are never compared
+  with each other (31 false conflicts otherwise, all between series of one
+  chart). Real ticket (with its chart readings): 1 conflict, 12 arithmetic,
+  10 missing, 21 ambiguous; 1.5 s for 3,231 chunks.

@@ -738,8 +738,10 @@ def _comparable(f: dict) -> bool:
 
 
 def _same_table(a: dict, b: dict) -> bool:
+    """Two values of one table, one chart or one graphic: different series or
+    cells, never compared with each other here."""
     la, lb = a["location"], b["location"]
-    if la["chunk_id"] == lb["chunk_id"] and "table_key" in la:
+    if la["chunk_id"] == lb["chunk_id"] and a["source"] not in _PROSE:
         return True
     return "table_key" in la and "table_key" in lb and la["table_key"] is not None \
         and la["table_key"] == lb["table_key"] and la["part_id"] == lb["part_id"]

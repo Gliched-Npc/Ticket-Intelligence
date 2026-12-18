@@ -365,6 +365,20 @@ class LazyWorker:
 
 # --- main ---------------------------------------------------------------------
 
+def validate_document(conn, app, user: str, ticket: str, build_id: str, out_dir: str) -> dict:
+    """Task 8 document checks over the stored build. A failure is recorded
+    (status 'failed' with its reason), never a stop: answering goes on."""
+    from ticketgate import quality_store as QS
+    try:
+        res = QS.run(conn, app, user, ticket, build_id, out_dir=out_dir)
+    except Exception as exc:      # recorded and shown; the run goes on
+        log(f"document validation FAILED: {type(exc).__name__}: {exc}")
+        return {"status": "failed", "reason": f"{type(exc).__name__}: {exc}", "issues": []}
+    log(f"document validation: {len(res['issues'])} issues {res['counts']} in {res['seconds']}s")
+    res["status"] = "complete"
+    return res
+
+
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--eml", required=True)
@@ -495,6 +509,9 @@ def main() -> int:
             build_id, build_rep = run_build(ticket, args.user, database, frozen_bound, args.embedder)
         log(f"build {build_id}")
         stage_s["build"] = round(time.perf_counter() - t0, 3)
+        # document validation (Task 8): once per build, whatever is asked; never stops the run
+        quality = validate_document(conn, app, args.user, ticket, build_id, out_dir)
+        stage_s["validation"] = quality["seconds"] if "seconds" in quality else None
         # 4. answer
         stage = "answering"
         t0 = time.perf_counter()
@@ -681,6 +698,8 @@ def main() -> int:
             "build_id": build_id, "parts": [dict(p.__dict__) for p in tk["parts"]],
             "messages": [dict(m.__dict__) for m in tk["messages"]], "disclosure": disclosure,
             "conservation": conservation_summary(build_rep), "stage_seconds": stage_s,
+            "document_quality": {k: quality[k] for k in ("status", "reason", "validation_id", "n_facts", "counts",
+                                                         "classes") if k in quality},
             "models": models, "run_record": rec, "frozen_runs": frozen_info,
             "frozen_page_images": frozen_images, "extraction_routes": routes,
             "reproduce": [
