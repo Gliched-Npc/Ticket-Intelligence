@@ -148,7 +148,7 @@ cd ui
 .venv/Scripts/streamlit run app.py
 ```
 
-It binds to 127.0.0.1:8501 only and shows nothing until `UI_TOKEN` is
+It binds to 127.0.0.1:8502 only and shows nothing until `UI_TOKEN` is
 entered. Uploads are capped at 60 MB (`UI_MAX_EML_MB`). Defaults are in
 `ui/defaults.json` (provider `gemini`, model `gemini-3.8-flash`, embedder
 `worker`). `fake` and `hash` appear only with `UI_DEV=1`.

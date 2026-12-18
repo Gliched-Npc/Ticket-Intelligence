@@ -33,7 +33,7 @@ cd ui
 ```
 
 `ui/.streamlit/config.toml` (read from the working directory) binds
-127.0.0.1:8501, turns usage statistics off, hides error details and caps
+127.0.0.1:8502, turns usage statistics off, hides error details and caps
 uploads at 60 MB. The app refuses to render if `server.address` is not
 127.0.0.1, and shows nothing until the token is entered.
 

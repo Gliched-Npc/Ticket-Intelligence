@@ -2,7 +2,7 @@
 # directory; the documented command also passes --server.address).
 [server]
 address = "127.0.0.1"
-port = 8501
+port = 8502
 headless = true
 maxUploadSize = 60
 enableXsrfProtection = true
