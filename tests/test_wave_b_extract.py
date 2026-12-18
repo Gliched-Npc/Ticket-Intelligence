@@ -320,3 +320,38 @@ def test_finalise_uses_stage2_header_rows_and_counts_columns(tmp_path):
     assert s2["header_rows"] == 2 and s2["column_labels"][2] == "GroupA Total"
     assert s2["columns_match_header"] is True and s2["row_check"] == []
     assert s2["arithmetic"]["status"] == "PASS"
+
+
+def _audit_run(tmp_path, tables, lines):
+    import common as C
+    run = tmp_path / "arun"
+    C.atomic_write(run / "manifest.json", {"pages_pypdfium2": 1})
+    C.atomic_write(C.page_dir(run, 1) / "result.json", {"page": 1, "printed_label": None, "tables": tables})
+    C.atomic_write(C.page_dir(run, 1) / "words.json", {"page": 1, "lines": lines})
+    return run
+
+
+def test_audit_reading_with_no_rows_does_not_pass(tmp_path):
+    import audit
+    unread = {"table_id": 0, "box_upright_150": [0, 0, 10, 10], "stage2": "skipped",
+              "stage1": {"rows": None, "arithmetic": None}}
+    rows = _arith_rows([("a", ["1"]), ("b", ["2"])])
+    read = {"table_id": 1, "box_upright_150": [0, 0, 10, 10], "stage2": "skipped",
+            "stage1": {"rows": [dict(r, row=i) for i, r in enumerate(rows)],
+                       "arithmetic": {"status": "NOT_CHECKABLE"}}}
+    _, out = audit.select(_audit_run(tmp_path, [unread, read], []), False)
+    assert [e["stage1"]["passes"] for e in out] == [False, True]
+
+
+def test_audit_dense_numbers_outside_a_found_table_are_reported(tmp_path):
+    import audit
+    lines = []
+    for k in range(6):                                  # a second, missed table lower on the page
+        lines += [_line(300 + 20 * k, [(str(10 + k), 120, 150)]), _line(300 + 20 * k, [(str(20 + k), 200, 230)]),
+                  _line(300 + 20 * k, [(str(30 + k), 280, 310)])]
+    found = {"table_id": 0, "box_upright_150": [0, 0, 460, 100], "stage2": "skipped",
+             "stage1": {"rows": [], "arithmetic": None}}
+    d = audit.dense(_audit_run(tmp_path, [found], lines))
+    assert len(d) == 1 and d[0]["tables_on_page"] == 1
+    inside = [dict(found, box_upright_150=[0, 0, 460, 500])]   # the same numbers inside the table: nothing
+    assert audit.dense(_audit_run(tmp_path, inside, lines)) == []

@@ -14,18 +14,16 @@ sys.path.insert(0, str(pathlib.Path(__file__).parent))
 import common as C
 import tables_rebuild as T
 
-sys.stdout.reconfigure(encoding="utf-8")
-run = pathlib.Path(sys.argv[1])
-out_dir = run / "audit"; out_dir.mkdir(exist_ok=True)
-COUNT_TEXT_CELLS = "--count-text-cells" in sys.argv  # the pre-fix run's counting (numbers inside text cells too)
-RULE = ("A reading passes when it has no row-cell-count flag and its arithmetic status is not FAIL. "
+COUNT_TEXT_CELLS = False  # --count-text-cells: the pre-fix run's counting (numbers inside text cells too)
+RULE = ("A reading passes when it has body rows, no row-cell-count flag and its arithmetic status is not FAIL "
+        "(NOT_CHECKABLE is not a failure, but a reading with no rows has nothing checked and does not pass). "
         "Exactly one passes -> that reading is selected. Both pass or both fail -> 'unresolved', both kept. "
         "Tables not sent to stage 2 have one reading: 'stage 1 only (rules passed)'. Nothing is overwritten.")
 
 
 def num_tokens(cell):
     """numbers of a cell; a cell containing words is header / label text, so it has no values
-    (same rule as stage 1's header fragments: "As stated under IFRS 4", "Within 1 year")."""
+    (same rule as stage 1's header fragments: a word followed or preceded by a number)."""
     if not cell or (not COUNT_TEXT_CELLS and re.search(r"[A-Za-z]{2,}", cell["raw"])):
         return []
     return [x for x in cell["raw"].split() if T.classify(x)[0] in T.NUMERIC_KINDS]
@@ -107,7 +105,12 @@ def classify_diff(x, side, pos, row_a, row_b):
     return "other", f"other reading has {other['raw']!r}"
 
 
-def diffs():
+def _out_dir(run):
+    d = run / "audit"; d.mkdir(exist_ok=True)
+    return d
+
+
+def diffs(run):
     rows_out, counts = [], Counter()
     for p in range(1, C.n_pages(run) + 1):
         res = C.read_json(C.page_dir(run, p) / "result.json") or {}
@@ -150,15 +153,15 @@ def diffs():
                     counts["other"] += 1
                     rows_out.append({"page": p, "table": t["table_id"], "only_in": "?", "number": x, "class": "other",
                                      "row_label": "", "column": None, "why": "not located in a body row"})
-    C.atomic_write(out_dir / "number_diffs.json", {"total": sum(counts.values()), "counts": counts, "items": rows_out})
+    C.atomic_write(_out_dir(run) / "number_diffs.json", {"total": sum(counts.values()), "counts": counts, "items": rows_out})
     return counts, rows_out
 
 
-def passes(row_flags, arith):
-    return (not row_flags) and arith != "FAIL"
+def passes(row_flags, arith, has_rows=True):
+    return has_rows and (not row_flags) and arith != "FAIL"
 
 
-def select(write):
+def select(run, write):
     out, cls = [], Counter()
     for p in range(1, C.n_pages(run) + 1):
         res = C.read_json(C.page_dir(run, p) / "result.json") or {}
@@ -167,14 +170,15 @@ def select(write):
             a1 = t["stage1"]["arithmetic"]["status"] if t["stage1"]["arithmetic"] else "NOT_CHECKABLE"
             e = {"page": p, "printed_label": res["printed_label"], "table_id": t["table_id"],
                  "stage1": {"ref": f"pages/p{p:03d}/result.json tables[{t['table_id']}].stage1",
-                            "row_flags": len(s1f), "arithmetic": a1, "passes": passes(s1f, a1)}}
+                            "row_flags": len(s1f), "arithmetic": a1,
+                            "passes": passes(s1f, a1, bool(t["stage1"]["rows"]))}}
             s2 = t["stage2"]
             if not isinstance(s2, dict):
                 e["selected"] = "stage1"; e["class"] = "stage 1 only (rules passed, no stage-2 read)"
             else:
                 a2 = s2["arithmetic"]["status"]; f2 = s2["row_check"] or []
                 e["stage2"] = {"ref": f"pages/p{p:03d}/result.json tables[{t['table_id']}].stage2",
-                               "row_flags": len(f2), "arithmetic": a2, "passes": passes(f2, a2),
+                               "row_flags": len(f2), "arithmetic": a2, "passes": passes(f2, a2, bool(s2["rows"])),
                                "read_unresolved": s2["unresolved"]}
                 p1, p2 = e["stage1"]["passes"], e["stage2"]["passes"]
                 same = not s2["compare_with_stage1"]["only_stage1"] and not s2["compare_with_stage1"]["only_stage2"]
@@ -193,14 +197,16 @@ def select(write):
     return cls, out
 
 
-def dense():
+def dense(run):
+    """Number-dense areas outside every table the layout model found (a page with
+    one table can hold a second, missed one), per page."""
     out = []
     for p in range(1, C.n_pages(run) + 1):
         res = C.read_json(C.page_dir(run, p) / "result.json") or {}
-        if res.get("tables"):
-            continue
+        boxes = [t["box_upright_150"] for t in (res["tables"] if "tables" in res else [])]
         w = C.read_json(C.page_dir(run, p) / "words.json") or {"lines": []}
-        toks = [t for l in w["lines"] for t in T.line_tokens(l)]
+        toks = [t for l in w["lines"] if not any(T.inside(l["box"], b) for b in boxes)
+                for t in T.line_tokens(l)]
         nums = [t for t in toks if t["kind"] in T.NUMERIC_KINDS or t["kind"] == "range"]
         if not nums:
             continue
@@ -218,26 +224,34 @@ def dense():
         aligned_cols = sum(1 for v in edges.values() if v >= 3)
         share = len(nums) / max(1, len(toks))
         if len(nums) >= 15 and len(multi) >= 4 and aligned_cols >= 2:
-            out.append({"page": p, "printed_label": res.get("printed_label"), "numeric_tokens": len(nums),
+            out.append({"page": p, "tables_on_page": len(boxes), "printed_label": res.get("printed_label"), "numeric_tokens": len(nums),
                         "numeric_share": round(share, 2), "rows_with_2plus_numbers": len(multi),
                         "aligned_columns": aligned_cols,
                         "layout_labels": Counter(b["label"] for b in (C.read_json(C.page_dir(run, p) / "stage1.json") or {}).get("layout_regions", [])),
                         "sample": [" ".join(t["text"] for t in r[1]) for r in multi[:3]]})
-    C.atomic_write(out_dir / "dense_pages_without_tables.json", out)
+    C.atomic_write(_out_dir(run) / "dense_pages_without_tables.json", out)
     return out
 
 
-if __name__ == "__main__":
-    c, items = diffs()
+def main(argv):
+    global COUNT_TEXT_CELLS
+    sys.stdout.reconfigure(encoding="utf-8")
+    run = pathlib.Path(argv[1])
+    COUNT_TEXT_CELLS = "--count-text-cells" in argv
+    c, items = diffs(run)
     print("NUMBER DIFFS total", sum(c.values()), dict(c))
     for k in c:
         ex = [i for i in items if i["class"] == k][:5]
         print(f"  {k}:")
         for i in ex:
             print(f"     p{i['page']} t{i['table']} only in {i['only_in']}: {i['number']!r} row {i['row_label'][:35]!r} col {i['column']} - {i['why']}")
-    cls, _ = select("--select" in sys.argv)
+    cls, _ = select(run, "--select" in argv)
     print("SELECTED", dict(cls))
-    d = dense()
+    d = dense(run)
     print("DENSE pages without tables:", len(d))
     for x in d:
         print("  ", x)
+
+
+if __name__ == "__main__":
+    main(sys.argv)
