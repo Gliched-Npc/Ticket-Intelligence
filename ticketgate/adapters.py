@@ -21,7 +21,7 @@ from dataclasses import dataclass
 
 from ticketgate import docmodel as D
 
-NATIVE_VERSION = "native-text/2"   # 2: XY-cut reading order (N columns, boxed blocks)
+NATIVE_VERSION = "native-text/2"   # 2: XY-cut reading order, embedded figures
 FROZEN_VERSION = "frozen-run/2"   # 2: figure OCR lines kept with boxes (B1); no header promotion (B3)
 
 
@@ -270,7 +270,7 @@ class NativeTextAdapter:
                             coord_space="pt_top_left", size=[w, h])
                 pg.n_source_words = len(words)
                 if n_chars >= self.min_chars:
-                    figs: list[list[float]] = []
+                    figs = self._figures(page, pdfium_c, w, h, pg)
                     pg.blocks = self._page_blocks(i + 1, words, figs, w)
                     _attach_captions(pg.blocks, [w, h])
                 else:
@@ -389,6 +389,58 @@ class NativeTextAdapter:
             b.order = i
         return out
 
+    def _figures(self, page, pdfium_c, w: float, h: float, pg: D.Page) -> list[list[float]]:
+        """Embedded image regions big enough to be a figure (touching images
+        merged). An image over most of the page is a page background or a
+        scan under its text layer, not a figure: noted, not a region."""
+        boxes = []
+        for obj in page.get_objects(filter=[pdfium_c.FPDF_PAGEOBJ_IMAGE], max_depth=4):
+            l, b, r, t = obj.get_bounds()
+            box = [max(0.0, l), max(0.0, h - t), min(w, r), min(h, h - b)]
+            if box[2] > box[0] and box[3] > box[1]:
+                boxes.append(box)
+        merged = True
+        while merged:
+            merged = False
+            for i in range(len(boxes)):
+                for j in range(i + 1, len(boxes)):
+                    a, c = boxes[i], boxes[j]
+                    if a[0] <= c[2] and c[0] <= a[2] and a[1] <= c[3] and c[1] <= a[3]:
+                        boxes[i] = [min(a[0], c[0]), min(a[1], c[1]), max(a[2], c[2]), max(a[3], c[3])]
+                        del boxes[j]
+                        merged = True
+                        break
+                if merged:
+                    break
+        out = []
+        for bx in boxes:
+            frac = _area(bx) / (w * h)
+            if frac >= self.max_figure_frac:
+                pg.notes.append(f"image covering {frac:.0%} of the page treated as background, not a figure")
+            elif frac >= self.min_figure_frac:
+                out.append(bx)
+        return sorted(out, key=lambda b: (b[1], b[0]))
+
+    @staticmethod
+    def _figure_block(page_no: int, k: int, box: list[float], words: list[_Seg]) -> D.Block:
+        by_line: dict[int, list[_Seg]] = {}
+        for wd in words:
+            by_line.setdefault(wd.line, []).append(wd)
+        lines = sorted((sorted(ws, key=lambda s: s.x0) for ws in by_line.values()),
+                       key=lambda ws: (min(x.top for x in ws), ws[0].x0))
+        ocr_lines = [{"text": " ".join(x.text for x in ws),
+                      "box": [ws[0].x0, min(x.top for x in ws), max(x.x1 for x in ws),
+                              max(x.bottom for x in ws)], "score": 1.0} for ws in lines]
+        text = "\n".join(l["text"] for l in ocr_lines)
+        return D.Block(block_id=f"p{page_no:04d}-f{k + 1:03d}", kind=D.KIND_CHART, label="image",
+                       bbox=[float(v) for v in box], order=0, text=text, text_norm=D.clean_text(text),
+                       provenance=D.PROV_TEXT_LAYER, words=text.split(),
+                       chart={"status": D.CHART_NOT_READ,
+                              "source_status": "embedded image in the PDF text layer; not read",
+                              "region": k, "crop": None, "crop_sha256": None, "caption": None,
+                              "ocr_lines": ocr_lines})
+
+    # -- lines -> blocks --------------------------------------------------------
     def _blocks(self, page_no: int, lines: list[_Line], body: float,
                 counter: list[int]) -> list[D.Block]:
         """Blocks of one reading-order leaf; body is the page's body size and

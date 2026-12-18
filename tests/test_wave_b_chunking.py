@@ -121,3 +121,50 @@ def test_block_reading_order_n_columns_and_spanning_bands():
     blocks.append(_blk(n, [100, 1500, 1100, 1550]))
     A.reading_order(blocks, 1275.0)
     assert [b.block_id for b in blocks] == ["b0", "b1", "b2", "b3", "b4", "b5", "b6", "b7"]
+
+
+# --- embedded figures in a digital PDF -------------------------------------------------
+
+def _figure_pdf(img_box=(100, 400, 400, 600)) -> bytes:
+    x0, y0, x1, y1 = img_box
+    items = [("F2", 16, 72, 740, "Synthetic page with a figure"),
+             ("F1", 10, 72, 710, "Body text above the figure explains what the image shows here."),
+             ("F1", 10, 72, y1 + 10, "Figure 1: Synthetic measurements by group"),
+             ("F1", 8, x0 + 20, y0 + 100, "Group one"), ("F1", 8, x0 + 150, y0 + 100, "Group two"),
+             ("F1", 10, 72, 300, "Body text below the figure continues the discussion of results.")]
+    draw = b"q %d 0 0 %d %d %d cm /Im0 Do Q" % (x1 - x0, y1 - y0, x0, y0)
+    return _pdf(items, extra_objs={7: _grey_image()}, xobject=draw)
+
+
+def test_embedded_image_becomes_a_figure_region():
+    doc = A.NativeTextAdapter().build(_figure_pdf())
+    page = doc.pages[0]
+    charts = [b for b in page.blocks if b.kind == D.KIND_CHART]
+    assert len(charts) == 1
+    ch = charts[0]
+    assert ch.chart["status"] == D.CHART_NOT_READ
+    assert [l["text"] for l in ch.chart["ocr_lines"]] == ["Group one Group two"]
+    assert ch.chart["caption"] == "Figure 1: Synthetic measurements by group"
+    # words inside the figure are the figure's, counted once
+    assert page.n_source_words == sum(len(b.words) for b in page.blocks)
+    order = [b.kind for b in page.blocks]
+    assert order.index(D.KIND_CHART) < max(i for i, k in enumerate(order) if k == D.KIND_PARAGRAPH)
+
+
+def test_full_page_image_is_background_not_figure():
+    doc = A.NativeTextAdapter().build(_figure_pdf((0, 0, 612, 792)))
+    page = doc.pages[0]
+    assert not any(b.kind == D.KIND_CHART for b in page.blocks)
+    assert any("background" in n for n in page.notes)
+
+
+def test_native_figure_is_chunked_and_conserved():
+    from ticketgate import chunking as C
+    from ticketgate import conservation as V
+    from ticketgate.embedding import HashEmbedder
+    doc = A.NativeTextAdapter().build(_figure_pdf())
+    V.check_model(doc)
+    chunks, info = C.document_chunks("t", "p", doc.source_sha256, doc, HashEmbedder())
+    V.check_chunks(doc, chunks, info["skipped_blocks"])
+    chart = [c for c in chunks if c.kind == C.K_CHART]
+    assert len(chart) == 1 and "Group one" in chart[0].text
