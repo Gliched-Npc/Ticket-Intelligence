@@ -1072,3 +1072,27 @@ stop list; GDP/CPI as acronyms). Open (user: not now):
   cited a wrong row and dropped the signs. General defect in row alignment.
 - Q2 still has possible-conflict flags against values in a chart whose text
   is one long line (flags only, no downgrade).
+
+### Stage-2 table headers fit the body (18 Dec, branch `claude/sops-table-a63f34`)
+
+Root cause of the SOPS summary-table defect (phantom column, prior-year values
+under a repeated header): the structure reader read the header one column
+wider than every body row (a leaf label read twice under one group, or a
+group span read too wide). Every later group label then sat one column right
+of its data; the flattener also carried blank leaf cells across group
+boundaries. General rules, in both flatteners (`adapters._table`,
+`tables_rebuild.grid_header_labels`), tested on generic fixtures:
+- `14a81ef` A header wider than the body loses its leftmost column whose
+  every header cell is blank or repeats its left neighbour, until it fits;
+  columns no body row fills are cut.
+- `064c0ad` A blank cell in a lower header row does not carry its left label
+  across a column where a row above starts a cell.
+Checked against the frozen run's stored readings (no re-extraction needed:
+the adapter rebuilds headers from stored rows): the summary table now reads
+10 columns with the prior-year value under "Prior Year Outturn Total 2023-24
+Total"; SOPS 1.1/1.2, an investments table and two outturn/budget tables lose
+duplicate names or borrowed words. Not fixed: SOPS 1.1 (AME) page has a body
+with an extra leading name column the header lacks (labels shifted by one,
+as before). Tests: +5; backend 665 passed with DB tests skipped; with the DB,
+failures only "the connection is lost" (shared Postgres busy), unrelated.
+Confirm on the ticket with a re-index of the frozen run (no GPU).
