@@ -635,14 +635,18 @@ def grid_header_labels(rows):
     body_w = max((j + 1 for r in rows[head_n:] for j, c in enumerate(r["reading_by_x"]) if c is not None), default=0)
     if head and body_w:
         head = fit_header_to_body(head, body_w)
+    starts = set()                    # columns where a row above starts a cell
     for cells in head:
         spans = sum(1 for c in cells if c is not None) < len(cells)
         left = None
         for j, c in enumerate(cells):
+            if c is None and j in starts:
+                left = None               # a span never crosses a group boundary above
             text = c["raw"] if c is not None else (left if spans else None)
             if text:
                 labels[j] = (labels[j] + " " + text).strip()
             left = text if c is not None else left
+        starts |= {j for j, c in enumerate(cells) if c is not None}
     return head_n, labels
 
 

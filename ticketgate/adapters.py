@@ -997,16 +997,20 @@ class FrozenRunAdapter:
                 head = _fit_header_to_body(head, body_w)
                 n2 = body_w              # the cut columns hold no body value
             cols2: list[str | None] = [None] * n2
+            starts: set[int] = set()    # columns where a row above starts a cell
             for cells in head:
                 filled = sum(1 for c in cells if c is not None and c["raw"])
                 left = None
                 for i, c in enumerate(cells[:n2]):
                     text = c["raw"] if c is not None and c["raw"] else None
+                    if text is None and i in starts:
+                        left = None          # a span never crosses a group boundary above
                     if text is None and left is not None and filled < n2:
                         text = left          # spanning header: empty cell right of a filled one
                     if text is not None:
                         cols2[i] = text if cols2[i] is None else cols2[i] + " " + text
                         left = text
+                starts |= {i for i, c in enumerate(cells) if c is not None and c["raw"]}
             lh = " ".join(r["label"] for r in rows2[:head_n] if r["label"]) or None
             r2 = D.Reading(name="stage2", reader=s2["reader"], provenance=D.PROV_STAGE2,
                            columns=cols2, label_header=lh,

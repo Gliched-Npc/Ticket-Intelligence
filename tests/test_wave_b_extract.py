@@ -490,3 +490,11 @@ def test_stage2_phantom_leaf_header_cell_is_dropped():
                     "<fcel>Rent<fcel>5<fcel>6<fcel>4<ecel><ecel><nl>")[0]
     head_n, labels = T.grid_header_labels(T.grid_reading(g))
     assert head_n == 2 and labels == ["This year Budget", "This year Actual", "Last year Actual", "", ""]
+
+
+def test_stage2_lower_header_span_stops_at_group_above():
+    import tables_rebuild as T
+    g = T.otsl_grid("<ched>Item<ched>Plan<lcel><ched>Prior<nl>"
+                    "<ecel><ched>Base<ched>Extra<ecel><nl>"
+                    "<fcel>Staff<fcel>8<fcel>3<fcel>9<nl>")[0]
+    assert T.grid_header_labels(T.grid_reading(g))[1] == ["Plan Base", "Plan Extra", "Prior"]

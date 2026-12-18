@@ -425,3 +425,12 @@ def test_stage2_repeated_leaf_label_kept_when_body_fills_it():
             _cells("", ["Total", "Total", "Total", "Total"]),
             _cells("Staff", ["1", "2", "3", "4"])]
     assert _s2_table(rows).readings["stage2"].columns == ["Current Total"] * 2 + ["Prior Total"] * 2
+
+
+
+def test_stage2_group_span_read_too_wide_is_narrowed():
+    # "Plan" read over three columns where its data fills two; the next group shifts back.
+    rows = [_cells("Item", ["Spent", "Plan", None, None, "Prior year"]),
+            _cells("", [None, "Base", "Extra", None, None]),
+            _cells("Staff", ["10", "8", "3", "9", None])]
+    assert _s2_table(rows).readings["stage2"].columns == ["Spent", "Plan Base", "Plan Extra", "Prior year"]
