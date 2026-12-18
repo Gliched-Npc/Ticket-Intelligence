@@ -185,3 +185,21 @@ hour for a 250-page one.
   ("Long Name (LN)") collapse to the acronym. On the real test ticket the
   page-18 graphic gives 0.4% (FY2024-25) and the text "it increased slightly by
   0.2%" gets the same measure key through the pronoun rule.
+- **Step 2, value conflicts** (`quality.conflicts`, `tests/test_quality_conflicts.py`,
+  16 tests: injected conflicts plus every trap of section 7.2). Same measure
+  key, qualifiers, scope, period, unit dimension and kind; values compared
+  after rounding to the coarser precision; a thousand/million/billion-fold gap
+  is a `unit` issue. Rules added while checking the real test ticket by hand
+  (all general): a value outside a bracket never takes the bracket's period
+  ("£906m (2023-24: £877m), of this £438m"); "of this / of which / including"
+  makes the value a part, not the measure; ranges ("£24,400 to £214,400") are
+  skipped; a value followed by "of <words>" takes those words when its clause
+  has no subject of its own; two prose values are compared only inside one
+  paragraph; two table values only when the tables have the same title
+  (without that rule, table pairs on the real ticket disagreed 113 times and
+  agreed 45 times: different bodies and budgets with the same row labels).
+  The optional similarity pass is a callable (off by default) and labels its
+  pairs "measure matched by similarity". Real ticket: 1 conflict, the page-18
+  graphic 0.4% vs text 0.2%; the -0.9% for 2023-24 is compared and agrees.
+  Known limit: only 2 cross-source pairs on the real ticket share an exact
+  measure key, so recall depends on documents naming a measure the same way.

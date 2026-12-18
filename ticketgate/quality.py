@@ -32,7 +32,7 @@ _STOP = frozenset(
     "approximately approx nearly almost some all each any both more less over under also only just "
     "slightly sharply significantly broadly marginally strongly kpi kpis key performance indicator "
     "measure measures measured shows show shown chart figure table graph source sources note notes "
-    "see page we us you".split())
+    "see page we us you compared comparison relative against contrast respectively".split())
 # Change words: a value next to one of these is a change, not a level, and the
 # word itself is not part of the measure.
 _CHANGE_WORDS = frozenset(
@@ -254,7 +254,8 @@ def _location(chunk: dict, **extra) -> dict:
            "page_physical": chunk["page_physical"] if "page_physical" in chunk else None,
            "page_printed": chunk["page_printed"] if "page_printed" in chunk else None,
            "bbox": chunk["bbox"] if "bbox" in chunk else None, "kind": chunk["kind"],
-           "block_id": m["block_id"] if "block_id" in m else None}
+           "block_id": m["block_id"] if "block_id" in m else None,
+           "section": m["heading_chain"][-1] if "heading_chain" in m and m["heading_chain"] else None}
     loc.update(extra)
     return loc
 
@@ -296,6 +297,10 @@ _CHANGE_AFTER = re.compile(r"^\s*(?P<w>higher|lower|more|less|up|down|above|belo
 _PRIOR_BEFORE = re.compile(
     r"\b(?:from|compared\s+(?:with|to)|relative\s+to|against|vs\.?|versus|up\s+from|down\s+from|"
     r"than)\s*(?:the\s+)?(?:[£$€]\s*)?$", re.I)
+_PART_OF = re.compile(r"\b(?:of\s+(?:this|which|that|these|whom)|including|includes)\b", re.I)
+_OF_AFTER = re.compile(r"^\s*(?:\([^)]*\)\s*)?of\s+((?:[A-Za-z][\w'-]*\s*){1,6})")
+_RANGE_AFTER = re.compile(r"^\s*(?:to|-|–|and)\s*[(£$€]?\s*\d")
+_RANGE_BEFORE = re.compile(r"(?:\d\s*(?:%|m|bn|k|million|billion)?\s*(?:to|-|–)|\bbetween)\s*[£$€]?\s*$", re.I)
 _PERIOD_AFTER = re.compile(r"^\s*(?:in|for|during|over)\s+(?:the\s+)?(?:financial\s+|calendar\s+)?(?:year\s+)?$", re.I)
 
 
@@ -320,18 +325,32 @@ def _is_pronoun(subject: str) -> bool:
     return bool(ws) and all(w in _PRONOUN_WORDS or w in _STOP for w in ws) and ws[0] in _PRONOUN_WORDS
 
 
-def _value_period(sent: str, start: int, end: int, plist: list) -> str | None:
+def _closed_bracket_between(sent: str, ps: int, start: int) -> bool:
+    """A period inside a bracket that closes before the value ('(2030-31:
+    £5m), of which £2m') belongs to the bracket only."""
+    depth = 0
+    for ch in sent[ps:start]:
+        if ch == ")":
+            if depth == 0:
+                return True
+            depth -= 1
+        elif ch == "(":
+            depth += 1
+    return False
+
+
+def _value_period(sent: str, start: int, end: int, plist: list, n_values: int) -> str | None:
     """The period a value belongs to: one written right after it ('0.9% in
     2023-24'), else the nearest one before it in the sentence, else the only
-    one in the sentence."""
+    one in the sentence when the value is the sentence's only value."""
     for ps, pe, p in plist:
         if ps >= end and _PERIOD_AFTER.match(sent[end:ps]) is not None and ps - end <= 30:
             return p
-    before = [p for ps, pe, p in plist if pe <= start]
+    before = [p for ps, pe, p in plist if pe <= start and not _closed_bracket_between(sent, ps, start)]
     if before:
         return before[-1]
     ps_ = {p for _, _, p in plist}
-    return next(iter(ps_)) if len(ps_) == 1 else None
+    return next(iter(ps_)) if len(ps_) == 1 and n_values == 1 else None
 
 
 def text_facts(chunk: dict, *, source: str = "text") -> list[dict]:
@@ -349,21 +368,29 @@ def text_facts(chunk: dict, *, source: str = "text") -> list[dict]:
         nums = [n for n in V.numbers_in(masked) if n["value"] is not None]
         prev_end = 0
         subj = None
-        for n in nums:
+        for i, n in enumerate(nums):
             seg = sent[prev_end:n["start"]]
             prev_end = n["end"]
             unit = _unit_of_token(masked, n)
-            sub_text, _ = _subject_before(seg)
+            sub_text, has_verb = _subject_before(seg)
             m_words, q_words, _ = label_terms(sub_text)
+            own = False
             if _is_pronoun(sub_text) and last_measure is not None:
-                subj = last_measure
-            elif not is_generic(m_words) and len(m_words) <= 8:
-                subj = (m_words, q_words)
+                subj, own = last_measure, True
+            elif (has_verb or i == 0) and not is_generic(m_words) and len(m_words) <= 8:
+                subj, own = (m_words, q_words), True
                 last_measure = subj
-            if unit is None or subj is None:
-                continue
+            elif not is_generic(label_terms(seg)[0]) or _PART_OF.search(seg):
+                subj = None          # words between the values but no clear subject: ambiguous
             before = sent[max(0, n["start"] - 60):n["start"]]
-            after = sent[n["end"]:n["end"] + 20]
+            after = sent[n["end"]:n["end"] + 60]
+            this = subj
+            mo = _OF_AFTER.match(after)
+            if not own and mo is not None:
+                aw, aq, _ = label_terms(mo.group(1))
+                this = (aw, aq) if not is_generic(aw) else None    # "£22m of widget liabilities"
+            if unit is None or this is None or _RANGE_AFTER.match(after) or _RANGE_BEFORE.search(before):
+                continue
             cb, ca = _CHANGE_BEFORE.search(before), _CHANGE_AFTER.match(after)
             kind, role = "level", None
             sign = Decimal(-1) if n["neg"] else Decimal(1)
@@ -374,14 +401,14 @@ def text_facts(chunk: dict, *, source: str = "text") -> list[dict]:
                     sign = -sign if not n["neg"] else sign
             elif _PRIOR_BEFORE.search(before):
                 role = "prior"
-            measure, quals = subj
+            measure, quals = this
             _, ctx_q, ctx_change = label_terms(sub_text)
             win = V._window(sent, n["start"], n["end"])
             quals = frozenset(quals | {_QUALIFIER_WORDS[b.split()[0]] for b in V._basis(win)
                                        if b.split()[0] in _QUALIFIER_WORDS})
             if kind == "level" and ctx_change and unit[0] == "percent":
                 kind = "change"           # "growth of 0.4%", "GDP growth was 0.4%"
-            period = _value_period(sent, n["start"], n["end"], plist)
+            period = _value_period(sent, n["start"], n["end"], plist, len(nums))
             out.append(_fact(value=sign * n["value"], raw=n["raw"], unit=unit, kind=kind, measure=measure,
                              quals=quals, period=period, source=source, chunk=chunk, role=role,
                              loc=_location(chunk), context=sent))
@@ -430,6 +457,7 @@ def table_facts(chunk: dict) -> list[dict]:
         out.append(_fact(value=Decimal(str(cell["value"])), raw=raw, unit=unit, kind=kind, measure=measure,
                          quals=quals | scope_q, scope=scope_w, period=period, source="table", chunk=chunk,
                          loc=_location(chunk, table_key=m["table_key"] if "table_key" in m else None,
+                                       table_title=" ".join(sorted(label_terms(title)[0] | label_terms(title)[1])) or None,
                                        row_index=m["row_index"] if "row_index" in m else None,
                                        row_label=label, column=cell["column"], column_index=ci),
                          context=f"{label} | {cell['column']}: {raw}"))
@@ -622,4 +650,186 @@ def facts(chunks: list[dict], chart_readings: list[tuple[dict, dict]] | None = N
             out += figure_text_facts(c)
     for ch, rd in chart_readings or []:
         out += chart_reading_facts(ch, rd)
+    return out
+
+
+# ---------------------------------------------------------------------------
+# Issues
+# ---------------------------------------------------------------------------
+
+ISSUE_TYPES = ("conflict", "arithmetic", "calculation", "unit", "date", "broken_reference",
+               "missing", "ambiguous")
+CLASSES = ("unchecked", "source_inconsistency", "extraction_error", "uncertain")
+SOURCE_NAMES = {"text": "text", "table": "table", "figure": "graphic", "chart_reading": "chart reading",
+                "email": "email"}
+
+
+def where(loc: dict) -> str:
+    """'page 18 (printed 17)' / 'the email'."""
+    if loc["page_physical"] is None:
+        return "the email" if loc["kind"] == "email_message" else "the ticket"
+    pr = loc["page_printed"]
+    return f"page {loc['page_physical']}" + (f" (printed {pr})" if pr not in (None, "", str(loc["page_physical"])) else "")
+
+
+def evidence(f: dict) -> dict:
+    """A fact as stored in an issue: JSON-safe, nothing recomputed."""
+    return {"raw": f["raw"], "value": str(f["value"]), "unit": f["unit"], "unit_dim": f["unit_dim"],
+            "kind": f["kind"], "period": f["period"], "source": f["source"],
+            "measure": list(f["measure"]), "qualifiers": list(f["qualifiers"]), "scope": list(f["scope"]),
+            "context": f["context"], "reading": f["reading"], "location": f["location"]}
+
+
+def _measure_text(f: dict) -> str:
+    q = [x.replace("_", " ") for x in f["qualifiers"]]
+    return " ".join(list(f["measure"]) + q) + (" (change)" if f["kind"] == "change" else "")
+
+
+def issue(type_: str, summary: str, evid: list[dict], *, match: str = "exact", details: dict | None = None) -> dict:
+    assert type_ in ISSUE_TYPES
+    locs = [e["location"] for e in evid if "location" in e]
+    key_parts = [type_] + sorted(f"{x['chunk_id']}:{x['line'] if 'line' in x else ''}:"
+                                 f"{x['column'] if 'column' in x else ''}" for x in locs)
+    return {"type": type_, "class": "unchecked", "summary": summary, "evidence": evid, "match": match,
+            "chunk_ids": sorted({x["chunk_id"] for x in locs}),
+            "pages": sorted({x["page_physical"] for x in locs if x["page_physical"] is not None}),
+            "key": D.sha256_text("|".join(key_parts))[:16], "details": details or {}, "readings": []}
+
+
+def _quantum(f: dict) -> Decimal:
+    return Decimal(1).scaleb(-f["places"]) * f["factor"]
+
+
+def agree(a: dict, b: dict) -> bool:
+    """Same value after rounding to the coarser precision (28.9bn agrees with
+    28,873m). Levels compare sizes (a bracketed figure and a word such as
+    'deficit' are both negatives); changes compare signs too."""
+    va, vb = _base(a), _base(b)
+    if a["kind"] == "level":
+        va, vb = abs(va), abs(vb)
+    q = max(_quantum(a), _quantum(b))
+    return abs(va - vb) <= q / 2
+
+
+def _scaled_alike(a: dict, b: dict) -> bool:
+    """Values that agree once one side is rescaled by a thousand, million or
+    billion: a scale written wrongly on one side (a unit issue)."""
+    va, vb = abs(_base(a)), abs(_base(b))
+    if not va or not vb:
+        return False
+    for k in (3, 6, 9):
+        f = Decimal(10) ** k
+        for x, y in ((va * f, vb), (vb * f, va)):
+            q = max(_quantum(a), _quantum(b)) * f
+            if abs(x - y) <= q / 2:
+                return True
+    return False
+
+
+def _comparable(f: dict) -> bool:
+    return f["role"] != "prior" and f["period"] is not None and f["unit_dim"] is not None \
+        and not is_generic(frozenset(f["measure"]))
+
+
+def _same_table(a: dict, b: dict) -> bool:
+    la, lb = a["location"], b["location"]
+    if la["chunk_id"] == lb["chunk_id"] and "table_key" in la:
+        return True
+    return "table_key" in la and "table_key" in lb and la["table_key"] is not None \
+        and la["table_key"] == lb["table_key"] and la["part_id"] == lb["part_id"]
+
+
+def _same_spot(a: dict, b: dict) -> bool:
+    la, lb = a["location"], b["location"]
+    return la["chunk_id"] == lb["chunk_id"] and a["raw"] == b["raw"] and a["context"] == b["context"]
+
+
+_PROSE = ("text", "email")
+
+
+def _same_context(a: dict, b: dict) -> bool:
+    """Two prose values are compared only inside one paragraph (the same
+    words in two paragraphs often describe two schemes or two bodies); two
+    table values only when their tables have the same title. Prose against a
+    table, a graphic or a chart is compared anywhere."""
+    la, lb = a["location"], b["location"]
+    if a["source"] in _PROSE and b["source"] in _PROSE:
+        return la["chunk_id"] == lb["chunk_id"] or \
+            (la["block_id"] is not None and la["block_id"] == lb["block_id"] and la["part_id"] == lb["part_id"])
+    if a["source"] == "table" and b["source"] == "table":
+        return la["table_title"] is not None and la["table_title"] == lb["table_title"]
+    return True
+
+
+def _pick(cluster: list[dict]) -> dict:
+    """The representative of agreeing facts: printed sources before model reads."""
+    order = {"table": 0, "text": 1, "figure": 2, "email": 3, "chart_reading": 4}
+    return sorted(cluster, key=lambda f: (order[f["source"]], f["location"]["page_physical"] or 0))[0]
+
+
+def _pair_summary(a: dict, b: dict, what: str) -> str:
+    sa, sb = SOURCE_NAMES[a["source"]], SOURCE_NAMES[b["source"]]
+    if where(a["location"]) == where(b["location"]):
+        return f"{where(a['location'])}: {what} {a['raw']} ({sa}) and {b['raw']} ({sb})"
+    return f"{what} {a['raw']} ({sa}, {where(a['location'])}) and {b['raw']} ({sb}, {where(b['location'])})"
+
+
+def conflicts(fs: list[dict], *, similar=None) -> list[dict]:
+    """Value conflicts: facts with the same measure key (the exact set of
+    label words), qualifiers, scope, period, unit dimension and kind whose
+    values differ after rounding to the coarser precision. Across all pages
+    and attachments; never inside one table (that is the arithmetic check's).
+    Two values that differ only by a factor of a thousand, million or billion
+    are a unit issue instead.
+
+    similar: optional callable(measure_a, measure_b) -> bool for measures
+    named differently (a paraphrase pass, off by default); a pair found only
+    that way is labelled 'similarity', never certain."""
+    groups: dict = {}
+    for f in fs:
+        if _comparable(f):
+            k = (f["measure"], f["qualifiers"], f["scope"], f["period"], f["unit_dim"], f["kind"])
+            groups.setdefault(k, []).append(f)
+    out = []
+    seen = set()
+
+    def compare(members: list[dict], match: str):
+        clusters: list[list[dict]] = []
+        for f in members:
+            for cl in clusters:
+                if any(agree(f, g) for g in cl):
+                    cl.append(f)
+                    break
+            else:
+                clusters.append([f])
+        for i in range(len(clusters)):
+            for j in range(i + 1, len(clusters)):
+                pairs = [(a, b) for a in clusters[i] for b in clusters[j]
+                         if not _same_table(a, b) and not _same_spot(a, b) and _same_context(a, b)]
+                if not pairs:
+                    continue
+                a, b = pairs[0] if len(pairs) == 1 else (_pick([p[0] for p in pairs]), _pick([p[1] for p in pairs]))
+                if _same_table(a, b):
+                    a, b = pairs[0]
+                t = "unit" if _scaled_alike(a, b) else "conflict"
+                what = ("this measure is stated as" if t == "conflict" else
+                        "this measure is stated at scales a thousand-fold apart:")
+                iss = issue(t, _pair_summary(a, b, what) + (" (measure matched by similarity)" if match != "exact" else ""),
+                            [evidence(a), evidence(b)], match=match,
+                            details={"measure": _measure_text(a), "period": a["period"], "unit": a["unit_dim"],
+                                     "agreeing": [[evidence(x)["location"]["chunk_id"] for x in clusters[i]],
+                                                  [evidence(x)["location"]["chunk_id"] for x in clusters[j]]]})
+                if iss["key"] not in seen:
+                    seen.add(iss["key"])
+                    out.append(iss)
+
+    for members in groups.values():
+        compare(members, "exact")
+    if similar is not None:
+        keys = list(groups)
+        for i in range(len(keys)):
+            for j in range(i + 1, len(keys)):
+                ka, kb = keys[i], keys[j]
+                if ka[1:] == kb[1:] and ka[0] != kb[0] and similar(ka[0], kb[0]):
+                    compare(groups[ka] + groups[kb], "similarity")
     return out
