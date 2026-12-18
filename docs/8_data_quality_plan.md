@@ -393,9 +393,87 @@ Every synthetic base carries the same traps, and no trap raised an issue in run 
   found as a `conflict`. With the re-read, it is classed `source_inconsistency`.
 - The two hand-checked source errors on pages 115 and 109 (totals off by 200 and 100 against their
   rows) are still found.
-- The counts on that ticket after step 7 are: 1 conflict, 12 arithmetic, 8 missing, 13 ambiguous.
+- The counts on that ticket after step 7 are: 1 conflict, 12 arithmetic, 8 missing, 12 ambiguous
+  (commit `1f809d1`).
 
 ### 11.4 Unseen real reports
 
-Not run yet: this needs the user's yes to download the public reports (see the final report of
-this session).
+Four public annual reports were downloaded with the user's approval on 2026-12-18. None was used in
+development, and they are kept in `work/unseen_reports/` (gitignored, not committed):
+
+- HSE Annual Report and Accounts 2023-24, 132 pages, spaces as thousands separators;
+- Ofgem Annual Report and Accounts 2023-24, 138 pages;
+- UK Statistics Authority Annual Report and Accounts 2023-24, 186 pages;
+- Montanaro UK Smaller Companies Investment Trust Annual Report 2024 (a company), 78 pages.
+
+How they were run:
+
+- Each was gated by the real ClamAV gate (`verify_input.py`, all GREEN). Each was then read from its
+  own text layer and built by `build_index` with the hash embedder, and checked by `quality.validate`.
+  Every spot was re-read with the PDF's text layer and classified, as the pipeline does.
+- Seven pages are image-only (Ofgem 2, 136, 137; UKSA 6, 12, 128; Montanaro 77): covers, dividers
+  and a back page with at most 3 words of text. The full pipeline would send them to the OCR
+  extraction controller (about an hour per report). They were left out of the copies that were
+  built, and page numbers were mapped back for the hand-checks.
+- The build's own identity check failed on HSE and Montanaro (see the follow-ups). Their checks were
+  run on the chunks the build wrote (`chunks.jsonl`), so they are the same chunks, just not stored.
+
+Results on commit `1f809d1`, 527 pages in all:
+
+| report | pages | facts | conflict / calculation / unit / date / reference | arithmetic raised | of which true | header notices (ambiguous) |
+|---|---|---|---|---|---|---|
+| HSE | 132 | 995 | 0 | 28 | 0 | 28 |
+| Ofgem | 135 | 646 | 0 | 9 | 0 | 47 |
+| UKSA | 183 | 728 | 0 | 7 | 0 | 62 |
+| Montanaro | 77 | 505 | 0 | 2 | 0 | 12 |
+| **total** | **527** | 2,874 | **0** | **46** | **0** | 149 |
+
+- **False alarms (claims about the document that are wrong):** 46 on 527 pages, **8.7 per 100
+  pages**. All 46 are wrong totals, and all are classed `uncertain` after the re-read: none is
+  claimed as a source inconsistency. Every one was checked by hand on the page text, and in every
+  case the source adds up. For example:
+  - HSE p129: 12,074 + 50,520 + 72,779 = 135,373;
+  - Ofgem p41: 6,505 + 2,593 − 2,747 = 6,351;
+  - Ofgem p86: the SOPS3 lines add up to (15,161);
+  - UKSA p101: the female headcount column adds up to 3,128;
+  - UKSA p142: 290,331 − 316 = 290,015;
+  - Montanaro p51: 204,694 − 5,612 = 199,082.
+- **Causes, all in the text-layer table reading:**
+  - HSE (28): the PDF writes "135 373" with a space as the thousands separator, and the reader
+    splits each number into two columns;
+  - the other 18: label lines that wrap, a Notes column, or a broken character shift the cells
+    of a row.
+- **Header notices** (149, 28 per 100 pages): accurate statements that our reading lost column
+  headers, or a year row above two '£'000' columns. They say nothing about the document and are
+  shown as "not checked".
+- **Misses:** no real source error was found on the about 15 pages read by hand. No hand-made list
+  of real issues over a page sample was built, so recall on real documents is not measured.
+- **No conflict, calculation, unit, date or reference issue fired** on these reports. Two readings
+  are possible: the reports are consistent, or (as on the development ticket) measures are worded
+  too differently between prose and tables for exact keys to pair them. These runs cannot tell the
+  two apart.
+
+The first pass on these reports raised far more noise. These general rules, each re-checked against
+the development ticket and the synthetic set, removed it:
+
+| rule (commit) | effect |
+|---|---|
+| header notices only for tables of values, not prose or a contents list the reader split into word columns (`6f3f031`) | HSE ambiguous 309 → 28, Montanaro 242 → 12 |
+| a failed total that adds up once subtotals are counted once, with its block starting after or at the previous total, is not raised (`1f809d1`) | Montanaro arithmetic 4 → 2, UKSA 8 → 7 |
+
+Follow-ups outside Task 8 found here:
+
+1. `build_index` fails its identity check when a chunk is only a dash or a bullet: the chunk is
+   built but gets an empty full-text vector (HSE: 13 chunks, Montanaro: 7). Native-text reports
+   with such paragraphs cannot be indexed at all.
+2. The text-layer table reader splits space-grouped thousands ("135 373") into two cells. This
+   causes every false wrong total on HSE.
+3. The text-layer table reader shifts cells for wrapped labels and Notes columns. This causes the
+   other false wrong totals.
+
+- **Step 7 (unseen reports).** These are the general rules from section 11.4:
+  - header notices only for tables of values;
+  - subtotals counted once, with the block starting after or at the previous total.
+
+  Both were re-checked on the development ticket: the two hand-checked source errors are still found,
+  and it lost one notice on a committee-name table. Results and follow-ups are in section 11.4.
