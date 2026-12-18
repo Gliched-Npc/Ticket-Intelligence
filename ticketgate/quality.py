@@ -299,6 +299,10 @@ _PRIOR_BEFORE = re.compile(
     r"than)\s*(?:the\s+)?(?:[£$€]\s*)?$", re.I)
 _PART_OF = re.compile(r"\b(?:of\s+(?:this|which|that|these|whom)|including|includes)\b", re.I)
 _OF_AFTER = re.compile(r"^\s*(?:\([^)]*\)\s*)?of\s+((?:[A-Za-z][\w'-]*\s*){1,6})")
+# "rose from X to Y" is a movement (X prior, Y current), "ranged from X to Y" a range
+_MOVEMENT = re.compile(r"\b(?:rose|fell|increased|decreased|grew|declined|dropped|moved|changed|climbed|"
+                       r"slipped|went\s+(?:up|down)|up|down|rising|falling|reduced|improved|worsened)\s+"
+                       r"(?:\w+\s+){0,2}from\b(?:(?!\bfrom\b).)*$", re.I)
 _RANGE_AFTER = re.compile(r"^\s*(?:to|-|–|and)\s*[(£$€]?\s*\d")
 _RANGE_BEFORE = re.compile(r"(?:\d\s*(?:%|m|bn|k|million|billion)?\s*(?:to|-|–)|\bbetween)\s*[£$€]?\s*$", re.I)
 _PERIOD_AFTER = re.compile(r"^\s*(?:in|for|during|over)\s+(?:the\s+)?(?:financial\s+|calendar\s+)?(?:year\s+)?$", re.I)
@@ -389,7 +393,9 @@ def text_facts(chunk: dict, *, source: str = "text") -> list[dict]:
             if not own and mo is not None:
                 aw, aq, _ = label_terms(mo.group(1))
                 this = (aw, aq) if not is_generic(aw) else None    # "£22m of widget liabilities"
-            if unit is None or this is None or _RANGE_AFTER.match(after) or _RANGE_BEFORE.search(before):
+            movement = _MOVEMENT.search(sent[max(0, n["start"] - 90):n["start"]]) is not None
+            if unit is None or this is None or \
+                    (not movement and (_RANGE_AFTER.match(after) or _RANGE_BEFORE.search(before))):
                 continue
             cb, ca = _CHANGE_BEFORE.search(before), _CHANGE_AFTER.match(after)
             kind, role = "level", None
@@ -833,3 +839,420 @@ def conflicts(fs: list[dict], *, similar=None) -> list[dict]:
                 if ka[1:] == kb[1:] and ka[0] != kb[0] and similar(ka[0], kb[0]):
                     compare(groups[ka] + groups[kb], "similarity")
     return out
+
+
+# ---------------------------------------------------------------------------
+# Step 3: arithmetic, calculations, units, dates, references, missing
+# ---------------------------------------------------------------------------
+
+def _tables(chunks: list[dict]) -> list[tuple[dict, list[dict]]]:
+    """(table chunk, its row chunks in order)."""
+    rows: dict = {}
+    for c in chunks:
+        if c["kind"] == "table_row" and "table_chunk_id" in c["meta"]:
+            rows.setdefault(c["meta"]["table_chunk_id"], []).append(c)
+    return [(c, sorted(rows[c["chunk_id"]] if c["chunk_id"] in rows else [],
+                       key=lambda r: r["meta"]["row_index"]))
+            for c in chunks if c["kind"] == "table"]
+
+
+def _reading_of(rows: list[dict]) -> D.Reading:
+    """The primary reading rebuilt from the stored row chunks."""
+    cols = []
+    rs = []
+    for r in rows:
+        cells = r["meta"]["cells"]
+        if len(cells) > len(cols):
+            cols = [c["column"] for c in cells]
+        rs.append(D.Row(label=r["meta"]["row_label"] or "",
+                        cells=[D.Cell(raw=c["raw"], kinds=list(c["kinds"]), value=c["value"]) for c in cells]))
+    return D.Reading(name="primary", reader="stored", provenance="", columns=cols, label_header=None,
+                     headers_complete=True, rows=rs, arithmetic="")
+
+
+def _cell_ev(row: dict, col: int, note: str) -> dict:
+    cell = row["meta"]["cells"][col]
+    m = row["meta"]
+    return {"raw": cell["raw"], "value": str(cell["value"]), "source": "table", "context": note,
+            "reading": _reading(row),
+            "location": _location(row, table_key=m["table_key"], row_index=m["row_index"],
+                                  row_label=m["row_label"], column=cell["column"], column_index=col)}
+
+
+def _fmt(x: float) -> str:
+    return f"{x:,.2f}".rstrip("0").rstrip(".")
+
+
+def arithmetic_issues(chunks: list[dict]) -> list[dict]:
+    """Total rows that do not add up: a stored reading status FAIL (the
+    extraction's own check, which knows subtotals), pointed at the failing
+    row and column of the primary reading when a re-sum finds it. Every reading failing
+    points at the source; one failing while another passes points at the
+    extraction (kept as a hint; the re-read step decides the class).
+    A percentage column whose total row says 100 must add up to 100."""
+    out = []
+    for t, rows in _tables(chunks):
+        m = t["meta"]
+        status = m["arithmetic"] if "arithmetic" in m else {}
+        failing = sorted(k for k, v in status.items() if v == "FAIL")
+        passing = sorted(k for k, v in status.items() if v == "PASS")
+        title = m["title"] or "untitled table"
+        if rows:
+            rd = _reading_of(rows)
+            # the re-sum only locates a failure the stored status reports; a sum of
+            # twice the total is a subtotal counted again, and a sum of zero a grand total
+            # over earlier totals: neither is a located failure
+            checks = [x for x in D.total_row_checks(rd) if not x["ok"] and failing and x["sum"] != 0
+                      and abs(x["sum"] - 2 * x["stated"]) > 0.5]
+            for x in D.ratio_columns(rd):
+                total_rows = [i for i, r in enumerate(rd.rows) if D.clean_text(r.label).lower().startswith("total")
+                              and x < len(r.cells) and r.cells[x].value is not None
+                              and abs(r.cells[x].value - 100) <= 0.5]
+                for i in total_rows[:1]:
+                    parts = [r.cells[x].value for r in rd.rows[:i] if x < len(r.cells) and r.cells[x].value is not None
+                             and not D.SUB_ROW.search(D.clean_text(r.label))]
+                    if parts and abs(sum(parts) - 100) > max(1.0, 0.05 * len(parts)):
+                        checks.append({"row": i, "column": x, "stated": 100.0, "sum": sum(parts), "ok": False})
+        else:
+            checks = []
+        if not failing and not checks:
+            continue
+        hint = ("every reading fails" if failing and not passing else
+                f"{', '.join(failing)} fails, {', '.join(passing)} passes" if failing else
+                "a percentage column does not add up to 100")
+        if not checks and failing:
+            out.append(issue("arithmetic", f"{where(_location(t))}: {title}: a total does not add up ({hint})",
+                             [{"raw": None, "value": None, "source": "table", "context": title,
+                               "reading": _reading(t), "location": _location(t, table_key=m["table_key"])}],
+                             details={"readings": status, "hint": hint}))
+            continue
+        for x in checks:
+            r = rows[x["row"]]
+            label = r["meta"]["row_label"] or "total"
+            col = r["meta"]["cells"][x["column"]]["column"]
+            out.append(issue(
+                "arithmetic",
+                f"{where(_location(r))}: {title}: '{label}' under '{col}' is {r['meta']['cells'][x['column']]['raw']} "
+                f"but the rows above add up to {_fmt(x['sum'])} ({hint})",
+                [_cell_ev(r, x["column"], f"{label} | {col}")],
+                details={"readings": status, "hint": hint, "stated": x["stated"], "sum": x["sum"],
+                         "table_chunk_id": t["chunk_id"]}))
+    return out
+
+
+def _interval(fn, a: dict, b: dict) -> tuple[Decimal, Decimal] | None:
+    """Range of fn(prior, current) over the rounding intervals of both."""
+    qa, qb = _quantum(a) / 2, _quantum(b) / 2
+    va, vb = _base(a), _base(b)
+    vals = []
+    for x in (va - qa, va + qa):
+        for y in (vb - qb, vb + qb):
+            try:
+                vals.append(fn(x, y))
+            except (ArithmeticError, ZeroDivisionError):
+                return None
+    return min(vals), max(vals)
+
+
+def _check_change(prior: dict, cur: dict, ch: dict) -> tuple[bool, Decimal] | None:
+    """(stated change agrees, computed change) or None when not checkable."""
+    if ch["unit_dim"] == "percent" and prior["unit_dim"] != "percent":
+        if _base(prior) == 0:
+            return None
+        rng = _interval(lambda p, c: (c - p) / abs(p) * 100, prior, cur)
+        exact = (_base(cur) - _base(prior)) / abs(_base(prior)) * 100
+    elif ch["unit_dim"] == prior["unit_dim"] and ch["unit_dim"] != "percent":
+        rng = _interval(lambda p, c: c - p, prior, cur)
+        exact = _base(cur) - _base(prior)
+        rng = (rng[0] / ch["factor"], rng[1] / ch["factor"]) if rng else None
+        exact = exact / ch["factor"]
+    else:
+        return None
+    if rng is None:
+        return None
+    q = _quantum(ch) / ch["factor"] / 2
+    v = ch["value"]
+    ok = rng[0] - q <= v <= rng[1] + q
+    return ok, exact
+
+
+def calculation_issues(fs: list[dict]) -> list[dict]:
+    """Stated changes recomputed from the values they name:
+    - inside one sentence: two levels in one unit, one marked as the prior
+      value ('from A to B', 'compared with A'), and a change ('a rise of 8%');
+    - across the document: a percentage change for a measure and period, and
+      the same measure's levels for that period and the one before, each
+      stated once (or always agreeing), so the pairing is unambiguous."""
+    out = []
+    by_sent: dict = {}
+    for f in fs:
+        if f["source"] in _PROSE:
+            by_sent.setdefault((f["location"]["chunk_id"], f["context"]), []).append(f)
+    used = set()
+    for group in by_sent.values():
+        levels = [f for f in group if f["kind"] == "level" and f["unit_dim"] not in (None, "percent")]
+        changes = [f for f in group if f["kind"] == "change"]
+        if len(levels) != 2 or not changes or levels[0]["unit_dim"] != levels[1]["unit_dim"]:
+            continue
+        priors = [f for f in levels if f["role"] == "prior"]
+        if len(priors) != 1:
+            continue
+        prior = priors[0]
+        cur = levels[0] if levels[1] is prior else levels[1]
+        for ch in changes:
+            res = _check_change(prior, cur, ch)
+            if res is None:
+                continue
+            used.add(id(ch))
+            if not res[0]:
+                out.append(issue("calculation",
+                                 f"{where(ch['location'])}: the change is stated as {ch['raw']}, but {prior['raw']} to "
+                                 f"{cur['raw']} is {_fmt(float(res[1]))}{'%' if ch['unit_dim'] == 'percent' else ''}",
+                                 [evidence(ch), evidence(prior), evidence(cur)],
+                                 details={"computed": str(res[1]), "stated": str(ch["value"])}))
+    levels: dict = {}
+    for f in fs:
+        if f["kind"] == "level" and _comparable(f) and f["unit_dim"] != "percent":
+            levels.setdefault((f["measure"], f["qualifiers"], f["scope"], f["period"]), []).append(f)
+
+    def one(k):
+        if k not in levels:
+            return None
+        g = levels[k]
+        return g[0] if all(agree(g[0], x) for x in g[1:]) else None
+
+    for ch in fs:
+        if id(ch) in used or ch["kind"] != "change" or ch["unit_dim"] != "percent" or not _comparable(ch):
+            continue
+        prev = previous_period(ch["period"])
+        if prev is None:
+            continue
+        cur, prior = one((ch["measure"], ch["qualifiers"], ch["scope"], ch["period"])), \
+            one((ch["measure"], ch["qualifiers"], ch["scope"], prev))
+        if cur is None or prior is None or cur["unit_dim"] != prior["unit_dim"]:
+            continue
+        res = _check_change(prior, cur, ch)
+        if res is not None and not res[0]:
+            out.append(issue("calculation",
+                             f"{where(ch['location'])}: the change is stated as {ch['raw']}, but {prior['raw']} "
+                             f"({prev}, {where(prior['location'])}) to {cur['raw']} ({ch['period']}, "
+                             f"{where(cur['location'])}) is {_fmt(float(res[1]))}%",
+                             [evidence(ch), evidence(prior), evidence(cur)],
+                             details={"computed": str(res[1]), "stated": str(ch["value"])}))
+    return out
+
+
+_CURRENCIES = ("GBP", "USD", "EUR", "JPY", "CHF", "INR")
+
+
+def unit_issues(fs: list[dict]) -> list[dict]:
+    """The same measure and period stated in two currencies with the same
+    number (the scale case is found by `conflicts`)."""
+    groups: dict = {}
+    for f in fs:
+        if _comparable(f) and f["unit_dim"] in _CURRENCIES:
+            groups.setdefault((f["measure"], f["qualifiers"], f["scope"], f["period"], f["kind"]), []).append(f)
+    out = []
+    for g in groups.values():
+        for i, a in enumerate(g):
+            b = next((b for b in g[i + 1:] if b["unit_dim"] != a["unit_dim"] and b["value"] == a["value"]
+                      and _same_context(a, b) and not _same_table(a, b)), None)
+            if b is not None:
+                out.append(issue("unit", _pair_summary(a, b, "this measure is stated in two currencies:"),
+                                 [evidence(a), evidence(b)]))
+                break
+    return out
+
+
+_DAYS = {1: 31, 2: 29, 3: 31, 4: 30, 5: 31, 6: 30, 7: 31, 8: 31, 9: 30, 10: 31, 11: 30, 12: 31}
+_DATE_ANY = re.compile(r"\b(\d{1,2})(?:st|nd|rd|th)?\s+(january|february|march|april|may|june|july|august|"
+                       r"september|october|november|december)(?:\s+((?:19|20)\d\d))?\b", re.I)
+
+
+def date_issues(chunks: list[dict]) -> list[dict]:
+    """Dates that cannot exist (31 April, 30 February, 29 February in a year
+    that is not a leap year). A number above 31 before a month is not read
+    as a day."""
+    out = []
+    for c in chunks:
+        if c["kind"] not in TEXT_KINDS + ("heading", "table"):
+            continue
+        text = _body(c)
+        for m in _DATE_ANY.finditer(text):
+            d, mon = int(m.group(1)), _MONTHS[m.group(2).lower()]
+            y = int(m.group(3)) if m.group(3) else None
+            if d == 0 or d > 31 or re.search(r"[\w^]$", text[:m.start()]):
+                continue             # not meant as a day: a footnote number glued to a month, a code
+            bad = d > _DAYS[mon] or (mon == 2 and d == 29 and y is not None
+                                               and not (y % 4 == 0 and (y % 100 != 0 or y % 400 == 0)))
+            if bad:
+                out.append(issue("date", f"{where(_location(c))}: '{m.group(0)}' is not a real date",
+                                 [{"raw": m.group(0), "value": None, "source": "text", "context": text[
+                                     max(0, m.start() - 60):m.end() + 60], "reading": _reading(c),
+                                   "location": _location(c)}]))
+    return out
+
+
+_REF = re.compile(r"\b(note|figure|fig\.|table|chart|annex|appendix|page)\s+(\d{1,3}(?:\.\d{1,2})?[a-z]?|[A-Z])\b(?![.,]\d)",
+                  re.I)
+_OTHER_DOC = re.compile(r"\b(?:report|publication|accounts|act|regulations?|statute|standard|ifrs|ias|guidance|"
+                        r"manual|www|https?|gov\.uk|\.com|\.org|white\s+paper|consultation|budget|statement|"
+                        r"review|strategy|plan|framework|website|annual|document|letter)\b", re.I)
+_TARGET = re.compile(r"^\W{0,3}(note|figure|fig\.|table|chart|annex|appendix)\s+(\d{1,3}(?:\.\d{1,2})?[a-z]?|[A-Z])\b",
+                     re.I)
+_NUMBERED_HEADING = re.compile(r"^\W{0,3}(\d{1,3}(?:\.\d{1,2})?)[.)]?\s*[A-Z][a-z]")
+_REF_KIND = {"fig.": "figure"}
+
+
+def _kind(k: str) -> str:
+    k = k.lower()
+    return _REF_KIND[k] if k in _REF_KIND else k
+
+
+def reference_issues(chunks: list[dict]) -> list[dict]:
+    """'see Note 27', 'page 143', 'Figure 2', 'Table 3', 'Annex C' in a
+    document's prose must have a target in the same document: a heading,
+    caption, table title or paragraph that starts with it (a numbered heading
+    '27. Widgets' also answers 'Note 27'), or a printed page label. A kind of
+    reference is checked in a document only when most of its distinct targets
+    there are found (otherwise the extraction did not keep that kind of
+    target, and every reference would look broken), and a reference followed
+    by the name of another document ('page 12 of the 2031 review') is not
+    checked."""
+    targets: dict = {}
+    pages: dict = {}
+    for c in chunks:
+        part = c["part_id"]
+        tg = targets.setdefault(part, {})
+        if c["page_printed"] not in (None, ""):
+            pages.setdefault(part, set()).add(str(c["page_printed"]).strip().lower())
+        heads = []
+        if c["kind"] in ("heading", "paragraph", "table", "chart", "figure_text"):
+            heads.append(_body(c).strip().split("\n")[0])
+        m = c["meta"]
+        if "title" in m and m["title"]:
+            heads.append(m["title"])
+        if "chart" in m and isinstance(m["chart"], dict) and "caption" in m["chart"] and m["chart"]["caption"]:
+            heads.append(m["chart"]["caption"])
+        for h in heads:
+            mt = _TARGET.match(h or "")
+            if mt:
+                tg.setdefault(_kind(mt.group(1)), set()).add(mt.group(2).lower())
+            mn = _NUMBERED_HEADING.match(h or "")
+            if mn and c["kind"] in ("heading", "table"):
+                tg.setdefault("note", set()).add(mn.group(1).lower())
+    found = []
+    for c in chunks:
+        if c["kind"] != "paragraph":
+            continue
+        text = " ".join(_body(c).split())
+        found += [(c, text, mr) for mr in _REF.finditer(text)]
+    # how many distinct targets of each kind are found, per document
+    seen: dict = {}
+    for c, text, mr in found:
+        kind, num = _kind(mr.group(1)), mr.group(2).lower()
+        part = c["part_id"]
+        have = (pages[part] if part in pages else set()) if kind == "page" else \
+            (targets[part][kind] if part in targets and kind in targets[part] else set())
+        seen.setdefault((part, kind), {})[num] = num in have or num.split(".")[0] in have
+    reliable = {k for k, v in seen.items() if len(v) and sum(v.values()) / len(v) >= 0.5}
+    out = []
+    for c, text, mr in found:
+        part = c["part_id"]
+        kind, num = _kind(mr.group(1)), mr.group(2).lower()
+        if (part, kind) not in reliable:
+            continue
+        if kind == "page":
+            have = pages[part] if part in pages else set()
+            if not have or not num.isdigit():
+                continue
+            ok = num in have
+        else:
+            tg = targets[part] if part in targets else {}
+            if kind not in tg:
+                continue
+            ok = num in tg[kind] or num.split(".")[0] in tg[kind]
+        tail = text[mr.end():mr.end() + 60]
+        if ok or _OTHER_DOC.search(tail.split(".")[0]) or re.match(r"\s*(?:of|in)\s+(?:the\s+)?[A-Z0-9]", tail):
+            continue
+        out.append(issue("broken_reference",
+                         f"{where(_location(c))}: '{mr.group(0)}' is referred to but no such "
+                         f"{kind} was found in this document",
+                         [{"raw": mr.group(0), "value": None, "source": "text",
+                           "context": text[max(0, mr.start() - 80):mr.end() + 60], "reading": _reading(c),
+                           "location": _location(c)}],
+                         details={"kind": kind, "target": num}))
+    return out
+
+
+def missing_issues(chunks: list[dict], chart_readings: list[tuple[dict, dict]] | None = None) -> list[dict]:
+    """What could not be read, so a check could not be made:
+    - missing: a total row that no reading could check, whose rows above
+      hold an unread cell in a value column; a chart whose stored reading is
+      empty or illegible;
+    - ambiguous: a table whose column headers were not all read, or that
+      repeats a column name (values under them cannot be told apart)."""
+    out = []
+    for t, rows in _tables(chunks):
+        m = t["meta"]
+        title = m["title"] or "untitled table"
+        if rows:
+            cols = [c["column"] for c in rows[0]["meta"]["cells"]]
+            named = [c for c in cols if c and not re.match(r"^column \d+ header unknown$", c)]
+            dup = sorted({c for c in named if named.count(c) > 1})
+            if dup:
+                out.append(issue("ambiguous", f"{where(_location(t))}: {title}: the column name "
+                                 f"'{dup[0]}' is used for more than one column",
+                                 [{"raw": None, "value": None, "source": "table", "context": " | ".join(c or "" for c in cols),
+                                   "reading": _reading(t), "location": _location(t, table_key=m["table_key"])}]))
+            status = m["arithmetic"] if "arithmetic" in m else {}
+            checked = any(v in ("PASS", "FAIL") for v in status.values())
+            start = 0
+            for i, r in enumerate(rows):
+                label = D.clean_text(r["meta"]["row_label"] or "").lower()
+                if not label.startswith("total"):
+                    continue
+                above = rows[start:i]
+                for ci, cell in enumerate(r["meta"]["cells"]):
+                    if cell["value"] is None or checked:
+                        continue
+                    col = [x["meta"]["cells"][ci] for x in above if ci < len(x["meta"]["cells"])]
+                    filled = [x for x in col if x["value"] is not None]
+                    if len(filled) * 2 < len(col):
+                        continue     # mostly blank: not a value column (a note column, say)
+                    if any(x["raw"] is None for x in col):
+                        out.append(issue("missing", f"{where(_location(t))}: {title}: a cell above "
+                                         f"'{r['meta']['row_label']}' under '{cell['column']}' was not read, "
+                                         f"so the total cannot be checked", [_cell_ev(r, ci, label)]))
+                        break
+                start = i + 1
+        if "headers_complete" in m and m["headers_complete"] is False:
+            out.append(issue("ambiguous", f"{where(_location(t))}: {title}: some column headers were not read",
+                             [{"raw": None, "value": None, "source": "table", "context": title,
+                               "reading": _reading(t), "location": _location(t, table_key=m["table_key"])}]))
+    for ch, rd in chart_readings or []:
+        if ("legible" in rd and rd["legible"] == "no") or not ("values" in rd and rd["values"]):
+            out.append(issue("missing", f"{where(_location(ch))}: the chart could not be read",
+                             [{"raw": None, "value": None, "source": "chart_reading",
+                               "context": rd["notes"] if "notes" in rd else "", "reading": _reading(ch),
+                               "location": _location(ch)}]))
+    return out
+
+
+def validate(chunks: list[dict], chart_readings: list[tuple[dict, dict]] | None = None, *,
+             similar=None) -> dict:
+    """Every check over one ticket's chunks: {'facts': n, 'issues': [...],
+    'counts': {type: n}}. Pure; nothing is stored or changed."""
+    fs = facts(chunks, chart_readings)
+    iss = (conflicts(fs, similar=similar) + calculation_issues(fs) + unit_issues(fs)
+           + arithmetic_issues(chunks) + date_issues(chunks) + reference_issues(chunks)
+           + missing_issues(chunks, chart_readings))
+    uniq: dict = {}
+    for i in iss:
+        if i["key"] not in uniq:
+            uniq[i["key"]] = i
+    iss = list(uniq.values())
+    counts: dict = {}
+    for i in iss:
+        counts[i["type"]] = (counts[i["type"]] if i["type"] in counts else 0) + 1
+    return {"n_facts": len(fs), "issues": iss, "counts": counts}

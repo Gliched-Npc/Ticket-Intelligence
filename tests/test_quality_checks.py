@@ -1,0 +1,188 @@
+"""Task 8 step 3: arithmetic, calculation, unit, date, cross-reference and
+missing/ambiguous checks, each with an injected case and a clean twin.
+Synthetic chunks only; every name and value is made up."""
+from ticketgate import quality as Q
+from tests.test_quality_facts import chunk
+
+_T = [0]
+
+
+def table(rows, *, cols=("2031-32", "2030-31"), status=None, title="Gizmo costs", unit="£m", page=6,
+          headers_complete=True):
+    """A table chunk and its row chunks: rows = [(label, [raw, ...]), ...]."""
+    _T[0] += 1
+    key = f"tq{_T[0]}"
+    t = chunk("table", f"Table: {title}", page=page, meta={
+        "table_key": key, "title": title, "unit": unit, "unit_raw": unit,
+        "arithmetic": status if status is not None else {"stage1": "PASS"},
+        "headers_complete": headers_complete})
+    out = [t]
+    for i, (label, raws) in enumerate(rows):
+        cells = []
+        for c, raw in zip(cols, raws):
+            v = None
+            if raw not in (None, "", "-"):
+                v = float(raw.replace(",", "").replace("(", "-").replace(")", "").replace("%", ""))
+            kinds = ["number"] if v is not None else (["dash_empty"] if raw == "-" else [])
+            cells.append({"column": c, "raw": raw, "value": v, "kinds": kinds})
+        out.append(chunk("table_row", f"Table row: {label}", page=page, meta={
+            "table_key": key, "row_index": i, "row_label": label, "title": title, "unit": unit,
+            "unit_raw": unit, "table_chunk_id": t["chunk_id"], "cells": cells,
+            "arithmetic": t["meta"]["arithmetic"]}))
+    return out
+
+
+GOOD = [("Gizmo staff", ["10.0", "9.0"]), ("Gizmo rent", ["5.5", "5.0"]), ("Total gizmo costs", ["15.5", "14.0"])]
+BAD = [("Gizmo staff", ["10.0", "9.0"]), ("Gizmo rent", ["5.5", "5.0"]), ("Total gizmo costs", ["16.5", "14.0"])]
+
+
+def types(chunks, fn):
+    return [i["type"] for i in fn(chunks)]
+
+
+# --- arithmetic ---------------------------------------------------------------
+
+def test_total_that_fails_in_every_reading_is_located():
+    out = Q.arithmetic_issues(table(BAD, status={"stage1": "FAIL", "stage2": "FAIL"}))
+    assert len(out) == 1
+    i = out[0]
+    assert i["type"] == "arithmetic" and "every reading fails" in i["summary"]
+    assert "'Total gizmo costs' under '2031-32' is 16.5 but the rows above add up to 15.5" in i["summary"]
+    assert i["evidence"][0]["location"]["column"] == "2031-32"
+
+
+def test_one_reading_failing_says_which():
+    out = Q.arithmetic_issues(table(BAD, status={"stage1": "FAIL", "stage2": "PASS"}))
+    assert len(out) == 1 and "stage1 fails, stage2 passes" in out[0]["summary"]
+
+
+def test_clean_twin_and_trusted_status():
+    assert Q.arithmetic_issues(table(GOOD, status={"stage1": "PASS", "stage2": "PASS"})) == []
+    # a re-sum that counts a subtotal again is not raised when the stored check passes
+    sub = [("Gizmo staff", ["10.0", "9.0"]), ("Net gizmo costs", ["10.0", "9.0"]),
+           ("Total gizmo costs", ["10.0", "9.0"])]
+    assert Q.arithmetic_issues(table(sub, status={"stage1": "PASS"})) == []
+
+
+def test_percentage_column_must_reach_100():
+    rows = [("Gizmo staff", ["60%"]), ("Gizmo rent", ["30%"]), ("Total", ["100%"])]
+    assert types(table(rows, cols=("Share",)), Q.arithmetic_issues) == ["arithmetic"]
+    rows[1] = ("Gizmo rent", ["40%"])
+    assert Q.arithmetic_issues(table(rows, cols=("Share",))) == []
+
+
+# --- calculations ---------------------------------------------------------------
+
+def test_stated_change_in_one_sentence():
+    ok = chunk("paragraph", "Gizmo spending rose from £38.0m to £41.2m in 2031-32, an increase of 8.4%.")
+    bad = chunk("paragraph", "Gizmo spending rose from £38.0m to £41.2m in 2031-32, an increase of 12.4%.")
+    assert Q.calculation_issues(Q.facts([ok])) == []
+    out = Q.calculation_issues(Q.facts([bad]))
+    assert len(out) == 1 and out[0]["type"] == "calculation" and "8.42%" in out[0]["summary"]
+    assert len(out[0]["evidence"]) == 3
+
+
+def test_stated_change_against_table_levels():
+    rows = table([("Gizmo spending", ["41.2", "38.0"])])
+    ok = chunk("paragraph", "Gizmo spending rose by 8% in 2031-32.")
+    bad = chunk("paragraph", "Gizmo spending rose by 12% in 2031-32.")
+    assert Q.calculation_issues(Q.facts(rows + [ok])) == []
+    assert types(Q.facts(rows + [bad]), Q.calculation_issues) == ["calculation"]
+
+
+def test_change_direction_counts():
+    bad = chunk("paragraph", "Gizmo spending fell from £38.0m to £41.2m in 2031-32, a fall of 8.4%.")
+    assert types(Q.facts([bad]), Q.calculation_issues) == ["calculation"]
+
+
+# --- units ----------------------------------------------------------------------
+
+def test_two_currencies_for_one_measure():
+    rows = table([("Gizmo spending", ["41.2", "38.0"])], unit="£m")
+    bad = chunk("paragraph", "Gizmo spending was $41.2m in 2031-32.")
+    ok = chunk("paragraph", "Gizmo spending was £41.2m in 2031-32.")
+    assert types(Q.facts(rows + [bad]), Q.unit_issues) == ["unit"]
+    assert Q.unit_issues(Q.facts(rows + [ok])) == []
+
+
+# --- dates ----------------------------------------------------------------------
+
+def test_impossible_dates():
+    bad = chunk("paragraph", "The gizmo review closed on 31 April 2031 and reopened on 29 February 2031.")
+    ok = chunk("paragraph", "The gizmo review closed on 30 April 2031, 29 February 2032 and on "
+                            "the footnote94 March 2031 and 94 March 2031.")
+    assert types([bad], Q.date_issues) == ["date", "date"]
+    assert Q.date_issues([ok]) == []
+
+
+# --- references -----------------------------------------------------------------
+
+def notes(n):
+    return [chunk("heading", f"Note {i} Gizmo item {i}", page=20 + i) for i in range(1, n + 1)]
+
+
+def test_reference_without_a_target():
+    refs = chunk("paragraph", "Costs are explained in Note 2, see Note 3 and Note 9 for details; Note 1 too.")
+    out = Q.reference_issues(notes(3) + [refs])
+    assert [(i["type"], i["details"]["target"]) for i in out] == [("broken_reference", "9")]
+
+
+def test_reference_clean_twin_and_other_documents():
+    refs = chunk("paragraph", "See Note 2 and Note 3, and page 12 of the 2031 gizmo review, and Note 1.")
+    assert Q.reference_issues(notes(3) + [refs]) == []
+
+
+def test_numbered_headings_and_table_titles_are_note_targets():
+    cs = [chunk("heading", "2. Gizmo receivables"), chunk("heading", "3 Gizmo payables")]
+    cs += table(GOOD, title="4. Gizmo costs")
+    refs = chunk("paragraph", "See note 2, note 3 and note 4.")
+    assert Q.reference_issues(cs + [refs]) == []
+
+
+def test_reference_kind_not_kept_by_extraction_is_not_checked():
+    refs = chunk("paragraph", "See Note 5, Note 6 and Note 7; Note 1 is the only one found.")
+    assert Q.reference_issues(notes(1) + [refs]) == []
+
+
+def test_page_references_use_printed_labels():
+    pages = [chunk("paragraph", "Gizmo text.", page=p) for p in range(2, 8)]   # printed 1..6
+    refs = chunk("paragraph", "See page 3, page 5 and page 40.", page=2)
+    out = Q.reference_issues(pages + [refs])
+    assert [i["details"]["target"] for i in out] == ["40"]
+
+
+# --- missing / ambiguous --------------------------------------------------------
+
+def test_unread_cell_above_an_uncheckable_total():
+    rows = [("Gizmo staff", ["10.0", "9.0"]), ("Gizmo rent", [None, "5.0"]), ("Gizmo fees", ["1.0", "2.0"]),
+            ("Total gizmo costs", ["15.5", "16.0"])]
+    out = Q.missing_issues(table(rows, status={"stage1": "NOT_CHECKABLE"}))
+    assert [i["type"] for i in out] == ["missing"]
+    assert Q.missing_issues(table(rows, status={"stage1": "PASS"})) == []
+
+
+def test_repeated_column_name_and_incomplete_headers():
+    out = Q.missing_issues(table(GOOD, cols=("2031-32", "2031-32")))
+    assert [i["type"] for i in out] == ["ambiguous"]
+    out = Q.missing_issues(table(GOOD, headers_complete=False))
+    assert [i["type"] for i in out] == ["ambiguous"]
+    assert Q.missing_issues(table(GOOD)) == []
+
+
+def test_empty_chart_reading_is_missing():
+    ch = chunk("chart", "Chart", meta={"chart": {}})
+    assert types([], lambda c: Q.missing_issues(c, [(ch, {"legible": "no", "values": [], "notes": "blurred"})])) \
+        == ["missing"]
+
+
+# --- all together ---------------------------------------------------------------
+
+def test_validate_clean_twin_gives_nothing_and_counts_by_type():
+    clean = table(GOOD) + notes(2) + [chunk("paragraph", "Gizmo spending rose from £38.0m to £41.2m in 2031-32, "
+                                                         "an increase of 8.4%. See Note 1 and Note 2.")]
+    assert Q.validate(clean)["issues"] == []
+    dirty = table(BAD, status={"stage1": "FAIL"}) + notes(2) + [
+        chunk("paragraph", "Gizmo spending rose from £38.0m to £41.2m in 2031-32, an increase of 18.4%. "
+                           "See Note 1, Note 2 and Note 4. It closed on 31 June 2031.")]
+    r = Q.validate(dirty)
+    assert r["counts"] == {"arithmetic": 1, "calculation": 1, "date": 1, "broken_reference": 1}

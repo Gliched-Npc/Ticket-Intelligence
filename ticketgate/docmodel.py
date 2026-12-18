@@ -344,14 +344,13 @@ def ratio_columns(reading: Reading) -> set[int]:
     return out
 
 
-def check_total_rows(reading: Reading) -> str:
-    """Generic arithmetic check: a row labelled 'total...' should equal the
-    sum of the value rows above it (since the previous total). PASS if every
-    checkable total agrees, FAIL if any disagrees, NOT_CHECKABLE otherwise.
+def total_row_checks(reading: Reading) -> list[dict]:
+    """Every checkable total: a row labelled 'total...' against the sum of
+    the value rows above it (since the previous total). One dict per (total
+    row, column): row index, column index, stated value, sum, ok.
     Percentage/ratio columns are left out (`ratio_columns`): they do not add up."""
     ratio = ratio_columns(reading)
-    checked = 0
-    failed = 0
+    out = []
     start = 0
     for i, row in enumerate(reading.rows):
         if not clean_text(row.label).lower().startswith("total"):
@@ -379,9 +378,16 @@ def check_total_rows(reading: Reading) -> str:
                     break
             if not ok or not vals:
                 continue
-            checked += 1
-            if abs(sum(vals) - cell.value) > 0.5:
-                failed += 1
-    if checked == 0:
+            out.append({"row": i, "column": c, "stated": cell.value, "sum": sum(vals),
+                        "ok": abs(sum(vals) - cell.value) <= 0.5})
+    return out
+
+
+def check_total_rows(reading: Reading) -> str:
+    """Generic arithmetic check: a row labelled 'total...' should equal the
+    sum of the value rows above it (since the previous total). PASS if every
+    checkable total agrees, FAIL if any disagrees, NOT_CHECKABLE otherwise."""
+    checks = total_row_checks(reading)
+    if not checks:
         return "NOT_CHECKABLE"
-    return "FAIL" if failed else "PASS"
+    return "PASS" if all(c["ok"] for c in checks) else "FAIL"

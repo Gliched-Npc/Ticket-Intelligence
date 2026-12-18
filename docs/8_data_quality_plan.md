@@ -203,3 +203,26 @@ hour for a 250-page one.
   graphic 0.4% vs text 0.2%; the -0.9% for 2023-24 is compared and agrees.
   Known limit: only 2 cross-source pairs on the real ticket share an exact
   measure key, so recall depends on documents naming a measure the same way.
+- **Step 3, other checks** (`quality.arithmetic_issues`, `calculation_issues`,
+  `unit_issues`, `date_issues`, `reference_issues`, `missing_issues`,
+  `validate`; `tests/test_quality_checks.py`, 18 tests, each with a clean
+  twin). `docmodel.check_total_rows` now calls the new
+  `docmodel.total_row_checks` (same rule, returns each check) so the failing
+  row and column can be named. Rules settled on the real ticket (general):
+  - arithmetic trusts the stored reading status (the extraction's check
+    knows subtotals; a naive re-sum on the real ticket gave 30+ false
+    failures where a subtotal was counted again). The re-sum only locates a
+    stored FAIL, and is not used when it gives twice the total or zero;
+  - "rose from X to Y" is a movement (X prior, Y current); "ranged from X to
+    Y" is a range and skipped;
+  - a number above 31 before a month is not a day ("£m^94 March 2025" is a
+    footnote marker);
+  - a kind of reference (note, page, figure, annex...) is checked in a
+    document only when most of its distinct targets are found there. On the
+    real ticket most "Note N" headings were not extracted as text, so notes
+    are not checked there (69 false alarms otherwise);
+  - `missing` only for a total that no reading could check, in a column that
+    mostly holds values.
+  Real ticket now: 1 conflict (page 18), 12 arithmetic (stored FAIL), 8
+  missing, 21 ambiguous (repeated or unread column headers). Not built:
+  footnote-marker checks.
