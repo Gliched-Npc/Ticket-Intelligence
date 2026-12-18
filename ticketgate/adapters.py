@@ -21,7 +21,7 @@ from dataclasses import dataclass
 
 from ticketgate import docmodel as D
 
-NATIVE_VERSION = "native-text/1"
+NATIVE_VERSION = "native-text/2"   # 2: XY-cut reading order (N columns, boxed blocks)
 FROZEN_VERSION = "frozen-run/2"   # 2: figure OCR lines kept with boxes (B1); no header promotion (B3)
 
 
@@ -47,42 +47,148 @@ def _read_json(path: str):
 
 
 # ---------------------------------------------------------------------------
-# Reading order (generic: one or two columns, full-width blocks break bands)
+# Reading order: recursive XY-cut (generic: N columns, boxed blocks, bands)
 # ---------------------------------------------------------------------------
 
+def _proj_gaps(spans: list[tuple[float, float]], min_gap: float) -> list[tuple[float, float]]:
+    """Gaps wider than min_gap in the union of 1-D spans, left to right."""
+    spans = sorted(spans)
+    gaps, end = [], spans[0][1]
+    for a, b in spans[1:]:
+        if a - end > min_gap:
+            gaps.append((end, a))
+        end = max(end, b)
+    return gaps
+
+
+def xy_cut(items: list[tuple[list[float], object]], page_width: float, *, min_gutter: float,
+           min_vgap: float, piece_gap: float | None = None, min_col_frac: float = 0.15,
+           min_fill: float = 0.6, min_lines: int = 1) -> list[list[int]]:
+    """Recursive XY-cut by geometry only. items: (box [x0, y0, x1, y1], line
+    key or None). Returns leaves (lists of item indexes) in reading order.
+
+    A node is first cut at vertical whitespace gutters into columns, left to
+    right. A strip only counts as a column when it is at least min_col_frac
+    of the page wide, has min_lines lines, and its lines fill it (median
+    piece width >= min_fill of the strip; a piece is a run of one line's
+    items without a gap > piece_gap). Table columns fail this test (narrow,
+    or short pieces), so a failing strip is merged into its neighbour across
+    the narrower gutter. With no column cut the node is cut at horizontal
+    gaps into bands, each cut again; consecutive bands without columns are
+    merged back into one leaf so a single flow (and a table) stays whole."""
+
+    def lines_of(idx):
+        groups: dict = {}
+        for i in idx:
+            key = items[i][1] if items[i][1] is not None else ("item", i)
+            groups.setdefault(key, []).append(items[i][0])
+        return groups
+
+    def is_column(idx) -> bool:
+        x0 = min(items[i][0][0] for i in idx)
+        x1 = max(items[i][0][2] for i in idx)
+        width = x1 - x0
+        groups = lines_of(idx)
+        if width < min_col_frac * page_width or len(groups) < min_lines:
+            return False
+        pieces = []
+        for boxes in groups.values():
+            boxes = sorted(boxes)
+            a, b = boxes[0][0], boxes[0][2]
+            for bx in boxes[1:]:
+                if piece_gap is not None and bx[0] - b > piece_gap:
+                    pieces.append(b - a)
+                    a = bx[0]
+                b = max(b, bx[2])
+            pieces.append(b - a)
+        return statistics.median(pieces) >= min_fill * width
+
+    def columns(idx: list[int]) -> list[list[int]] | None:
+        gaps = _proj_gaps([(items[i][0][0], items[i][0][2]) for i in idx], min_gutter)
+        if not gaps:
+            return None
+        strips: list[list[int]] = [[] for _ in range(len(gaps) + 1)]
+        for i in idx:
+            strips[sum(1 for g in gaps if items[i][0][0] >= g[1])].append(i)
+        widths = [g[1] - g[0] for g in gaps]
+        while len(strips) > 1:
+            bad = [k for k, s in enumerate(strips) if not is_column(s)]
+            if not bad:
+                break
+            k = bad[0]
+            j = 0 if k == 0 else (k - 1 if k == len(strips) - 1 or widths[k - 1] <= widths[k] else k)
+            strips[j:j + 2] = [strips[j] + strips[j + 1]]
+            del widths[j]
+        return strips if len(strips) > 1 else None
+
+    def rec(idx: list[int]) -> tuple[list[list[int]], bool]:
+        if len(idx) <= 1:
+            return [idx], False
+        strips = columns(idx)
+        if strips is not None:
+            return [leaf for s in strips for leaf in rec(s)[0]], True
+        hg = _proj_gaps([(items[i][0][1], items[i][0][3]) for i in idx], min_vgap)
+        if not hg:
+            return [sorted(idx, key=lambda i: (items[i][0][1], items[i][0][0]))], False
+        bands: list[list[int]] = [[] for _ in range(len(hg) + 1)]
+        for i in idx:
+            bands[sum(1 for g in hg if items[i][0][1] >= g[1])].append(i)
+        done = [(band,) + rec(band) for band in bands]
+        out, split, k = [], False, 0
+        while k < len(done):
+            band, leaves, sp = done[k]
+            if not sp:
+                # consecutive bands without columns are one flow
+                flow = list(leaves[0])
+                while k + 1 < len(done) and not done[k + 1][2]:
+                    k += 1
+                    flow += done[k][1][0]
+                out.append(flow)
+                k += 1
+                continue
+            # consecutive banded columns (a horizontal gap that happens to cross
+            # every column) are read column by column when they share gutters
+            j = k
+            while j + 1 < len(done) and done[j + 1][2]:
+                j += 1
+            union = [i for d in done[k:j + 1] for i in d[0]]
+            strips = columns(union)
+            # the next bands join while the gutters still run through them
+            # (a column that goes on after its neighbour ended)
+            while strips is not None and j + 1 < len(done):
+                bottom = max(items[i][0][3] for i in union)
+                if min(items[i][0][1] for i in done[j + 1][0]) - bottom > 3 * min_vgap:
+                    break                # a far band (a footer) stays a band of its own
+                more = columns(union + done[j + 1][0])
+                if more is None or len(more) < len(strips):
+                    break
+                j += 1
+                union, strips = union + done[j][0], more
+            if strips is not None:
+                out.extend(leaf for s in strips for leaf in rec(s)[0])
+            else:
+                out.extend(leaf for d in done[k:j + 1] for leaf in d[1])
+            split = True
+            k = j + 1
+        return out, split
+
+    if not items:
+        return []
+    return rec(list(range(len(items))))[0]
+
+
 def reading_order(blocks: list[D.Block], page_width: float) -> None:
-    """Set block.order. Full-width blocks split the page into bands; inside a
-    band the left column is read before the right one."""
-    mid = page_width / 2.0
-
-    def col(b: D.Block) -> int:
-        if not b.bbox:
-            return 2
-        x0, _, x1, _ = b.bbox
-        if x1 - x0 > 0.55 * page_width:
-            return 2                     # spanning
-        if (x0 + x1) / 2.0 < mid:
-            return 0
-        return 1
-
+    """Set block.order by recursive XY-cut over the block boxes: columns left
+    to right (any number), boxed side blocks as their own column, full-width
+    blocks as bands. Blocks without a box go last."""
     with_box = [b for b in blocks if b.bbox]
     without = [b for b in blocks if not b.bbox]
-    with_box.sort(key=lambda b: (b.bbox[1], b.bbox[0]))
     ordered: list[D.Block] = []
-    band: list[D.Block] = []
-
-    def flush():
-        band.sort(key=lambda b: (col(b), b.bbox[1], b.bbox[0]))
-        ordered.extend(band)
-        band.clear()
-
-    for b in with_box:
-        if col(b) == 2:
-            flush()
-            ordered.append(b)
-        else:
-            band.append(b)
-    flush()
+    if with_box:
+        leaves = xy_cut([(b.bbox, None) for b in with_box], page_width,
+                        min_gutter=0.01 * page_width, min_vgap=0.012 * page_width,
+                        min_fill=0.0)   # blocks are whole units: no fill test
+        ordered = [with_box[i] for leaf in leaves for i in leaf]
     ordered.extend(without)
     for i, b in enumerate(ordered):
         b.order = i
@@ -101,6 +207,7 @@ class _Seg:
     top: float
     bottom: float
     size: float
+    line: int = -1          # baseline number (words only)
 
 
 @dataclass
@@ -128,8 +235,12 @@ class NativeTextAdapter:
     min_chars characters is reported as needing OCR (no blocks)."""
 
     def __init__(self, *, min_chars: int = 20, column_gap_em: float = 1.5,
-                 heading_ratio: float = 1.2):
+                 heading_ratio: float = 1.2, word_gap_em: float = 0.25,
+                 min_figure_frac: float = 0.02, max_figure_frac: float = 0.6):
         self.min_chars = min_chars
+        self.word_gap_em = word_gap_em
+        self.min_figure_frac = min_figure_frac
+        self.max_figure_frac = max_figure_frac
         self.column_gap_em = column_gap_em
         self.heading_ratio = heading_ratio
 
@@ -145,7 +256,7 @@ class NativeTextAdapter:
                 page = pdf[i]
                 w, h = page.get_size()
                 tp = page.get_textpage()
-                lines = self._lines(tp, pdfium_c, h)
+                words = self._words(tp, pdfium_c, h)
                 n_chars = tp.count_chars()
                 label = None
                 try:
@@ -157,10 +268,11 @@ class NativeTextAdapter:
                             route="TEXT_LAYER" if n_chars >= self.min_chars else "NEEDS_OCR",
                             route_reason=f"text layer has {n_chars} chars (threshold {self.min_chars})",
                             coord_space="pt_top_left", size=[w, h])
-                pg.n_source_words = sum(len(ln.text.split()) for ln in lines)
+                pg.n_source_words = len(words)
                 if n_chars >= self.min_chars:
-                    pg.blocks = self._blocks(i + 1, lines, w)
-                    reading_order(pg.blocks, w)
+                    figs: list[list[float]] = []
+                    pg.blocks = self._page_blocks(i + 1, words, figs, w)
+                    _attach_captions(pg.blocks, [w, h])
                 else:
                     pg.notes.append("no usable text layer: OCR needed, not available in this adapter")
                 pages.append(pg)
@@ -174,16 +286,17 @@ class NativeTextAdapter:
                           adapter_version=NATIVE_VERSION, n_pages=len(pages), pages=pages,
                           binding={"kind": "native_text", "source_sha256": sha})
 
-    # -- characters -> segments -> lines ------------------------------------
-    def _lines(self, tp, pdfium_c, page_h: float) -> list[_Line]:
-        """Characters grouped into lines by baseline (not by the order or the
-        line breaks pdfium generates), then split into segments at wide gaps."""
+    # -- characters -> words ------------------------------------------------------
+    def _words(self, tp, pdfium_c, page_h: float) -> list[_Seg]:
+        """Characters grouped into baselines (not by the order or the line
+        breaks pdfium generates), then into words at whitespace or a gap.
+        Each word carries its baseline number (line)."""
         n = tp.count_chars()
         chars = []
         for i in range(n):
             code = pdfium_c.FPDFText_GetUnicode(tp.raw, i)
             ch = chr(code) if code else ""
-            if ch in ("\r", "\n", "", "\ufffe", "\uffff"):
+            if ch in ("", "\ufffe", "\uffff") or ch.isspace():
                 continue
             l, b, r, t = tp.get_charbox(i, loose=True)
             size = float(pdfium_c.FPDFText_GetFontSize(tp.raw, i)) or (t - b)
@@ -195,53 +308,99 @@ class NativeTextAdapter:
                 groups[-1].append(c)
             else:
                 groups.append([c])
-        lines = []
-        for g in groups:
+        words: list[_Seg] = []
+        for gid, g in enumerate(groups):
             g.sort(key=lambda c: (c[1], c[6]))
-            ln = self._make_line([c[:6] for c in g])
-            if ln.segs:
-                lines.append(ln)
-        lines.sort(key=lambda ln: (round(ln.top, 1), ln.x0))
-        return lines
-
-    def _make_line(self, chars) -> _Line:
-        segs: list[_Seg] = []
-        buf = []
-        for c in chars:
-            ch, l, r, top, bottom, size = c
-            if buf:
-                gap = l - buf[-1][2]
-                if gap > self.column_gap_em * max(size, 1.0):
-                    segs.append(self._seg(buf))
+            buf: list = []
+            for c in g:
+                # a whitespace char was dropped, or the glyphs are a word space apart
+                if buf and (c[6] != buf[-1][6] + 1 or c[1] - buf[-1][2] > self.word_gap_em * max(c[5], 1.0)):
+                    words.append(self._seg(buf, gid))
                     buf = []
-            buf.append(c)
-        if buf:
-            segs.append(self._seg(buf))
-        segs = [s for s in segs if s.text.strip()]
-        return _Line(segs=segs, top=min(s.top for s in segs) if segs else 0.0,
-                     bottom=max(s.bottom for s in segs) if segs else 0.0,
-                     size=statistics.median(s.size for s in segs) if segs else 0.0)
+                buf.append(c)
+            if buf:
+                words.append(self._seg(buf, gid))
+        return words
 
     @staticmethod
-    def _seg(buf) -> _Seg:
-        text = "".join(c[0] for c in buf).strip()
-        return _Seg(text=text, x0=min(c[1] for c in buf), x1=max(c[2] for c in buf),
-                    top=min(c[3] for c in buf), bottom=max(c[4] for c in buf),
-                    size=statistics.median(c[5] for c in buf))
+    def _seg(buf, line: int) -> _Seg:
+        return _Seg(text="".join(c[0] for c in buf), x0=min(c[1] for c in buf),
+                    x1=max(c[2] for c in buf), top=min(c[3] for c in buf),
+                    bottom=max(c[4] for c in buf), size=statistics.median(c[5] for c in buf),
+                    line=line)
 
-    # -- lines -> blocks --------------------------------------------------------
-    def _blocks(self, page_no: int, lines: list[_Line], page_w: float) -> list[D.Block]:
+    def _line(self, words: list[_Seg]) -> _Line:
+        """Words of one baseline -> segments split at wide gaps."""
+        words = sorted(words, key=lambda s: s.x0)
+        segs: list[_Seg] = []
+        buf: list[_Seg] = [words[0]]
+        for wd in words[1:]:
+            if wd.x0 - buf[-1].x1 > self.column_gap_em * max(wd.size, 1.0):
+                segs.append(self._join(buf))
+                buf = []
+            buf.append(wd)
+        segs.append(self._join(buf))
+        return _Line(segs=segs, top=min(s.top for s in segs), bottom=max(s.bottom for s in segs),
+                     size=statistics.median(s.size for s in segs))
+
+    @staticmethod
+    def _join(ws: list[_Seg]) -> _Seg:
+        return _Seg(text=" ".join(x.text for x in ws), x0=min(x.x0 for x in ws), x1=max(x.x1 for x in ws),
+                    top=min(x.top for x in ws), bottom=max(x.bottom for x in ws),
+                    size=statistics.median(x.size for x in ws), line=ws[0].line)
+
+    # -- page: XY-cut leaves -> lines -> blocks ---------------------------------
+    def _page_blocks(self, page_no: int, words: list[_Seg], figs: list[list[float]],
+                     page_w: float) -> list[D.Block]:
+        if not words and not figs:
+            return []
+        body = statistics.median(x.size for x in words) if words else 10.0
+        # words inside an embedded figure belong to the figure, not the text flow
+        fig_words: list[list[_Seg]] = [[] for _ in figs]
+        flow: list[_Seg] = []
+        for wd in words:
+            cx, cy = (wd.x0 + wd.x1) / 2.0, (wd.top + wd.bottom) / 2.0
+            k = next((k for k, f in enumerate(figs) if _inside((cx, cy), f, pad=0.0)), None)
+            if k is None:
+                flow.append(wd)
+            else:
+                fig_words[k].append(wd)
+        items = [([wd.x0, wd.top, wd.x1, wd.bottom], wd.line) for wd in flow] + \
+                [(list(f), None) for f in figs]
+        leaves = xy_cut(items, page_w, min_gutter=1.0 * body, min_vgap=0.5 * body,
+                        piece_gap=self.column_gap_em * body, min_lines=2)
+        counter = [0]
+        out: list[D.Block] = []
+        for leaf in leaves:
+            by_line: dict[int, list[_Seg]] = {}
+            leaf_figs = []
+            for i in leaf:
+                if i < len(flow):
+                    by_line.setdefault(flow[i].line, []).append(flow[i])
+                else:
+                    leaf_figs.append(i - len(flow))
+            lines = sorted((self._line(ws) for ws in by_line.values()),
+                           key=lambda ln: (round(ln.top, 1), ln.x0))
+            blocks = self._blocks(page_no, lines, body, counter)
+            blocks += [self._figure_block(page_no, k, figs[k], fig_words[k]) for k in leaf_figs]
+            blocks.sort(key=lambda b: b.bbox[1])
+            out.extend(blocks)
+        for i, b in enumerate(out):
+            b.order = i
+        return out
+
+    def _blocks(self, page_no: int, lines: list[_Line], body: float,
+                counter: list[int]) -> list[D.Block]:
+        """Blocks of one reading-order leaf; body is the page's body size and
+        counter the page's block number, so ids run on across leaves."""
         if not lines:
             return []
-        body = statistics.median(ln.size for ln in lines)
         blocks: list[D.Block] = []
         i = 0
-        n = 0
 
         def bid() -> str:
-            nonlocal n
-            n += 1
-            return f"p{page_no:04d}-b{n:03d}"
+            counter[0] += 1
+            return f"p{page_no:04d}-b{counter[0]:03d}"
 
         while i < len(lines):
             ln = lines[i]

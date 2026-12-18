@@ -1,0 +1,123 @@
+"""Wave B (chunk-embed): reading order, figures, headings, paragraphs, ticks.
+
+Synthetic, domain-agnostic PDFs and document models only. No database, no
+GPU: the embedder is HashEmbedder (tests only).
+"""
+
+from __future__ import annotations
+
+import os
+import sys
+import zlib
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path[:0] = [HERE, os.path.join(HERE, "fixtures")]
+
+import make_fixtures as F  # noqa: E402
+import pdfbuild  # noqa: E402
+from ticketgate import adapters as A  # noqa: E402
+from ticketgate import docmodel as D  # noqa: E402
+
+FILL = ("lorem ipsum dolor sit amet consectetur adipiscing elit sed do eiusmod tempor "
+        "incididunt ut labore et dolore magna aliqua ut enim ad minim veniam quis nostrud").split()
+
+
+def _line(tag: str, k: int, n_words: int) -> str:
+    words = [f"{tag}{k}"] + [FILL[(k * 3 + i) % len(FILL)] for i in range(n_words - 1)]
+    return " ".join(words)
+
+
+def _pdf(items: list, extra_objs: dict | None = None, xobject: bytes = b"",
+         media=(612, 792)) -> bytes:
+    """One page of text items (font, size, x, y-from-bottom, text), plus an
+    optional image XObject drawn by extra content."""
+    objs: dict[int, bytes] = {
+        1: pdfbuild.CATALOG,
+        2: b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+        5: b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>",
+        6: b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica-Bold /Encoding /WinAnsiEncoding >>",
+    }
+    res = b"/Font << /F1 5 0 R /F2 6 0 R >>"
+    content = F._text_ops(items)
+    if extra_objs:
+        objs.update(extra_objs)
+        res += b" /XObject << /Im0 7 0 R >>"
+        content = xobject + b"\n" + content
+    objs[3] = (b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 %d %d] /Contents 4 0 R "
+               b"/Resources << %s >> >>" % (media[0], media[1], res))
+    objs[4] = pdfbuild.stream_obj(content)
+    return pdfbuild.build_pdf(objs)
+
+
+def _grey_image(w: int = 40, h: int = 30) -> bytes:
+    raw = bytes((x * 5 + y * 3) % 256 for y in range(h) for x in range(w))
+    return pdfbuild.stream_obj(zlib.compress(raw),
+                               b"/Type /XObject /Subtype /Image /Width %d /Height %d "
+                               b"/ColorSpace /DeviceGray /BitsPerComponent 8 /Filter /FlateDecode " % (w, h))
+
+
+def _order_tags(doc: D.Document) -> list[str]:
+    """First token of every line, in block reading order."""
+    out = []
+    for b in doc.pages[0].blocks:
+        for ln in b.text.split("\n"):
+            out.append(ln.split()[0] if ln.split() else "")
+    return out
+
+
+# --- reading order -------------------------------------------------------------------
+
+def test_three_column_paper_reads_column_by_column():
+    items = [("F2", 16, 40, 740, "Synthetic three column paper title")]
+    for c, x in enumerate((40, 230, 420)):
+        tag = "abc"[c]
+        for k in range(12):
+            items.append(("F1", 9, x, 700 - 12 * k, _line(tag, k, 6)))
+    doc = A.NativeTextAdapter().build(_pdf(items))
+    tags = [t for t in _order_tags(doc) if t[:1] in "abc" and t[1:].isdigit()]
+    want = [f"{t}{k}" for t in "abc" for k in range(12)]
+    assert tags == want
+    assert not any(b.kind == D.KIND_TABLE for b in doc.pages[0].blocks)
+    assert doc.pages[0].blocks[0].kind == D.KIND_HEADING
+    assert doc.pages[0].n_source_words == sum(len(b.words) for b in doc.pages[0].blocks)
+
+
+def test_boxed_sidebar_is_read_as_one_unit():
+    items = [("F2", 16, 40, 740, "Synthetic report with a side box")]
+    for k in range(16):
+        items.append(("F1", 9, 40, 700 - 12 * k, _line("m", k, 11)))
+    for k in range(6):
+        items.append(("F1", 9, 420, 690 - 12 * k, _line("s", k, 6)))
+    doc = A.NativeTextAdapter().build(_pdf(items))
+    tags = [t for t in _order_tags(doc) if t[:1] in "ms" and t[1:].isdigit()]
+    assert tags == [f"m{k}" for k in range(16)] + [f"s{k}" for k in range(6)]
+
+
+def test_table_columns_are_not_cut_into_text_columns():
+    items = [("F1", 10, 72, 700, "Table 1: Synthetic values")]
+    rows = [("Item", "Year A", "Year B")] + [(f"Line item {k}", f"{k * 10 + 5}", f"{k * 7 + 3}")
+                                              for k in range(6)]
+    for r, (a, b, c) in enumerate(rows):
+        y = 680 - 16 * r
+        items += [("F1", 10, 72, y, a), ("F1", 10, 300, y, b), ("F1", 10, 400, y, c)]
+    doc = A.NativeTextAdapter().build(_pdf(items))
+    tables = [b for b in doc.pages[0].blocks if b.kind == D.KIND_TABLE]
+    assert len(tables) == 1 and len(tables[0].table.readings["text_layer"].rows) == 6
+
+
+def _blk(i, box, kind=D.KIND_PARAGRAPH):
+    return D.Block(block_id=f"b{i}", kind=kind, label="text", bbox=box, order=0, text=f"t{i}",
+                   text_norm=f"t{i}", provenance=D.PROV_OCR, words=[f"t{i}"])
+
+
+def test_block_reading_order_n_columns_and_spanning_bands():
+    # full-width title, three columns whose paragraph gaps line up, full-width footer
+    blocks = [_blk(0, [100, 50, 1100, 100])]
+    n = 1
+    for c, x in enumerate((100, 450, 800)):
+        for r, y in enumerate((150, 400)):
+            blocks.append(_blk(n, [x, y, x + 300, y + 200]))
+            n += 1
+    blocks.append(_blk(n, [100, 1500, 1100, 1550]))
+    A.reading_order(blocks, 1275.0)
+    assert [b.block_id for b in blocks] == ["b0", "b1", "b2", "b3", "b4", "b5", "b6", "b7"]
