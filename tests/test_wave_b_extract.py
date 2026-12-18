@@ -175,3 +175,24 @@ def test_unique_child_labels_are_not_prefixed():
     import tables_rebuild as T
     assert T.super_header_labels(["A", "B"], [("Group", [0, 1])]) == ["A", "B"]
     assert T.super_header_labels(["X", "X", ""], [("Top", [0, 1, 2]), ("Mid", [1])]) == ["Top X", "Top Mid X", ""]
+
+
+def _dash_table(dash):
+    heads = ["C1", "C2", "C3", "C4", "C5", "C6"]
+    lines = [_line(0, [(t, r - 20, r)]) for t, r in zip(heads, _RIGHTS)]
+    lines += _vals(20, "Alpha", ["1", "2", "3", "4", "5", "6"])
+    lines += _vals(40, "Beta", ["1", "1", "1", "1", "1", "1"])
+    lines += _vals(72, "Other", [None, None, None, None, dash, dash])   # close above the total
+    lines += _vals(80, "Total", ["2", "3", "4", "5", None, None])
+    return lines
+
+
+@pytest.mark.parametrize("dash", ["-", "\u2013", "\u2014"])
+def test_dash_row_is_not_merged_into_the_total_row(dash):
+    import tables_rebuild as T
+    tb = T.rebuild([0, 0, 460, 100], _dash_table(dash))
+    labels = [r["label"] for r in tb["rows"]]
+    assert labels == ["Alpha", "Beta", "Other", "Total"]
+    other = tb["rows"][2]
+    assert [c["kinds"] if c else None for c in other["reading_by_x"]][4:] == [["dash_empty"], ["dash_empty"]]
+    assert tb["rows"][3]["reading_by_x"][4] is None

@@ -229,8 +229,12 @@ def rebuild(table_box, lines, pred_html=None, gray=None):
     body = [r for r in vrows if min(x["box"][1] for x in r) >= body_top - 2]
     rows = [{"own": r, "vals": list(r), "yc": _median([yc(x) for x in r]), "stacked": []} for r in body]
     merged = set()
+    dash_row = lambda r: all(x["kind"] == "dash_empty" for x in r["own"])
     for i, r in enumerate(rows):
-        nb = [j for j in (i - 1, i + 1) if 0 <= j < len(rows) and j not in merged and len(rows[j]["own"]) > len(r["own"])
+        if dash_row(r):  # a row printed as dashes is a row of empty cells, never a second line of another row
+            continue
+        nb = [j for j in (i - 1, i + 1) if 0 <= j < len(rows) and j not in merged and not dash_row(rows[j])
+              and len(rows[j]["own"]) > len(r["own"])
               and abs(rows[j]["yc"] - r["yc"]) <= STACK_GAP * h]
         for j in sorted(nb, key=lambda j: -len(rows[j]["own"])):
             taken = {col_of(x) for x in rows[j]["own"]}
