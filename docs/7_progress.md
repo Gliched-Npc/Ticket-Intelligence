@@ -1072,3 +1072,37 @@ stop list; GDP/CPI as acronyms). Open (user: not now):
   cited a wrong row and dropped the signs. General defect in row alignment.
 - Q2 still has possible-conflict flags against values in a chart whose text
   is one long line (flags only, no downgrade).
+
+### Batch intake: store now, answer later (18 Dec)
+
+Client direction (Prakash): incoming emails are processed and stored first;
+questions are answered later from the database. `scripts/ingest_batch.py`
+runs each `.eml` in a folder through the same stages `answer_ticket.py` runs
+before answering (`gate_record`, `route_extraction`, `run_build`, now callable
+functions; its CLI is unchanged), with no questions and no LLM.
+
+    .venv/Scripts/python -I scripts/ingest_batch.py --folder inbox/ [--user U]
+    .venv/Scripts/python -I scripts/ingest_batch.py --folder inbox/ --watch --interval 30
+    .venv/Scripts/python -I scripts/ingest_batch.py --folder inbox/ --reprocess   # after code changes
+    .venv/Scripts/python -I scripts/answer_ticket.py --eml inbox/x.eml --provider gemini --reuse
+
+- Each email is independent: a failure is written to its folder
+  (`stopped.json`) and the batch goes on; exit code 1 if any failed.
+- Same sha256 already stored for the user: skipped (GREEN with a sealed build,
+  or any other lane). A GREEN ticket left without a build is built without
+  gating again. `--force` gates again (a new ticket).
+- Lanes as in answer_ticket: a ticket that is not GREEN stops at the gate with
+  `out/<ticket>/LATEST` -> `stopped.json`; RED parts are never released or
+  read; AMBER parts are read and their chunks carry the `amber:` flags.
+- `--reprocess` re-extracts and re-indexes stored GREEN tickets: the frozen run
+  under `work/extract_runs/` is moved to `work/superseded_runs/` (never
+  deleted), the PDF is extracted again, and a new build is sealed. A frozen
+  run outside `work/extract_runs/` (the hand-made `work/extract_run`) is
+  refused for that email: move it aside by hand.
+- `--watch` polls the folder; a file is taken once unchanged for `--settle`
+  seconds; Ctrl-C ends the run with the summary written.
+- Summary: `out/_batch/<run-id>/summary.json` and `summary.md` (file, lane,
+  ticket, pages, status, seconds, reason), rewritten after every email.
+Tests: `tests/test_ingest_batch.py` (fakes for gate, database, extraction and
+build): green, failure mid-batch, RED, duplicate; second run, reprocess,
+force, frozen-run supersede.
