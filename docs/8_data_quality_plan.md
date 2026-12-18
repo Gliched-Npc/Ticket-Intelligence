@@ -171,3 +171,17 @@ hour for a 250-page one.
    reports.
 3. Is there a deadline? It decides whether step 7 uses 3 or 5 real
    documents.
+
+## 10. Progress log
+
+- **Step 1, facts** (`ticketgate/quality.py`, `tests/test_quality_facts.py`, 12
+  tests). Facts from prose (subject of the value's clause; a pronoun subject
+  takes the last measure of the paragraph; change words make a signed change;
+  "from / compared with / than" marks the prior value), table rows (row label,
+  period from the column header, the header's other words as scope, cell /
+  column / table unit), figure-text groups, number-only blocks read with the
+  nearest label on their left and a period block above them (infographic
+  tiles), and stored chart readings (model-read). Acronym definitions
+  ("Long Name (LN)") collapse to the acronym. On the real test ticket the
+  page-18 graphic gives 0.4% (FY2024-25) and the text "it increased slightly by
+  0.2%" gets the same measure key through the pronoun rule.
