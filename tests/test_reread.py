@@ -282,11 +282,55 @@ def test_2_of_3_overrides_stage1_quote_typo_when_answer_uses_consensus():
     assert a["asks"][0]["claims"][0]["verified"] is True
     assert "neither is chosen" not in a["answer"]
 
-    # Fail-closed check: if answer itself repeated the typo while 2-of-3 disagreed, still downgrade
-    a_bad = _answer("help.deskk@example.test", answer_text="Contact help.deskk@example.test on page 7.", page=7)
-    a_bad["asks"][0]["claims"][0]["claim"]["quote"] = "Email:help.deskk@example.test"
-    a_bad["unsupported_asks"] = []
-    recs_bad = RR.apply([a_bad], FakePages(lines), FakeReader(text="Email: help.desk@example.test"),
-                        tiebreaker_fn=lambda job: {"text": "help.desk@example.test", "model": "vision-tb"})
-    assert recs_bad and recs_bad[0]["outcome"] == "differ"
-    assert a_bad["status"] == "partly"
+
+
+def test_2_of_3_corrects_a_stage1_typo_the_answer_repeated():
+    """The model copied the Stage-1 OCR typo (the only text it saw); Stage-2 and the
+    tiebreaker agree on another value: the answer and claim take the majority value,
+    the source quote and reading A stay as read, and a flag records the correction."""
+    lines = [{"text": "Email:help.deskk@example.test", "box": [10, 40, 300, 60]}]
+    a = _answer("help.deskk@example.test", answer_text="Contact help.deskk@example.test on page 7.", page=7)
+    a["asks"][0]["claims"][0]["claim"]["quote"] = "Email:help.deskk@example.test"
+    a["unsupported_asks"] = []
+    recs = RR.apply([a], FakePages(lines), FakeReader(text="Email: help.desk@example.test"),
+                    tiebreaker_fn=lambda job: {"text": "help.desk@example.test", "model": "vision-tb"})
+    assert recs[0]["outcome"] == "agree_tiebreak"
+    assert recs[0]["corrected_to"] == "help.desk@example.test"
+    assert recs[0]["reading_a"] == "Email:help.deskk@example.test"
+    assert a["status"] == "answered"
+    assert a["answer"] == "Contact help.desk@example.test on page 7."
+    r = a["asks"][0]["claims"][0]
+    assert r["verified"] is True and a["asks"][0]["status"] == "supported"
+    assert r["claim"]["value"] == "help.desk@example.test"
+    assert "help.desk@example.test" in r["claim"]["text"] and "deskk" not in r["claim"]["text"]
+    assert r["claim"]["quote"] == "Email:help.deskk@example.test"
+    assert any("corrected by 2-of-3 readers" in f and "help.deskk@example.test" in f for f in a["flags"])
+    assert "neither is chosen" not in a["answer"]
+
+
+def test_no_correction_without_a_majority():
+    lines = [{"text": "Email:help.deskk@example.test", "box": [10, 40, 300, 60]}]
+    # Stage-2 and tiebreaker each read something different: no majority, stays differ
+    a = _answer("help.deskk@example.test", answer_text="Contact help.deskk@example.test on page 7.", page=7)
+    a["unsupported_asks"] = []
+    recs = RR.apply([a], FakePages(lines), FakeReader(text="Email: help.desk@example.test"),
+                    tiebreaker_fn=lambda job: {"text": "help.dest@example.test", "model": "vision-tb"})
+    assert recs[0]["outcome"] == "differ"
+    assert a["status"] == "partly"
+    assert "help.deskk@example.test" in a["answer"]
+    # No tiebreaker at all: two readers only, never corrected
+    b = _answer("help.deskk@example.test", answer_text="Contact help.deskk@example.test on page 7.", page=7)
+    recs_b = RR.apply([b], FakePages(lines), FakeReader(text="Email: help.desk@example.test"))
+    assert recs_b[0]["outcome"] == "differ"
+    assert "corrected_to" not in recs_b[0]
+    assert b["status"] == "partly"
+
+
+def test_correction_is_not_applied_to_a_different_kind_of_identifier():
+    # The tiebreaker read a URL, not an email: no shared email value, no correction
+    lines = [{"text": "Email:help.deskk@example.test", "box": [10, 40, 300, 60]}]
+    a = _answer("help.deskk@example.test", answer_text="Contact help.deskk@example.test on page 7.", page=7)
+    recs = RR.apply([a], FakePages(lines), FakeReader(text="Email: help.desk@example.test"),
+                    tiebreaker_fn=lambda job: {"text": "www.example.test/help", "model": "vision-tb"})
+    assert recs[0]["outcome"] == "differ"
+    assert a["status"] == "partly"

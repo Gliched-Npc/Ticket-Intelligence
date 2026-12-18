@@ -470,6 +470,24 @@ def _effect(a: dict, t: dict, rec: dict, *, job: dict | None = None, tiebreaker_
                         f"(overriding Stage-1 OCR typo {v!r})"
                     )
                     return False
+                # The model copied the Stage-1 typo (the only text it saw) and the two other
+                # readers agree on one value: the majority value replaces it in the answer and
+                # claim; the source quote and reading A are kept as read.
+                chosen = next(y for y in b_vals if any(_key(kind, x) == _key(kind, y) for x in c_vals))
+                if not c_matches_v and v_norm in ans_norm:
+                    typo = re.compile(re.escape(v), re.I)
+                    a["answer"] = typo.sub(chosen, a["answer"])
+                    if t["claim"] is not None:
+                        cl = t["claim"]["claim"]
+                        cl["text"] = typo.sub(chosen, cl["text"])
+                        if "value" in cl and cl["value"]:
+                            cl["value"] = typo.sub(chosen, cl["value"])
+                    rec["outcome"] = "agree_tiebreak"
+                    rec["corrected_to"] = chosen
+                    a["flags"].append(
+                        f"OCR identifier corrected by 2-of-3 readers (Stage-2 + tiebreaker): {v!r} -> "
+                        f"{chosen!r}; the Stage-1 OCR line read {rec['reading_a']!r}")
+                    return False
                 tb_note = f"; tiebreaker agreed with reading B ({', '.join(c_vals)})"
             else:
                 tb_note = f"; tiebreaker read {tb_text!r}"

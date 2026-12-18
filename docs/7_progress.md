@@ -996,3 +996,19 @@ need you to" + prepare/provide/explain/summarise/...) into a question,
 `asks_source` says so. Replay of that run's stored reply: Q1 promoted, no
 problems. Tests: 9 new in `tests/test_wave_b_asks_verify.py`; full suite 904
 passed, 4 skipped, 0 failed.
+
+### Identifier re-read: 2-of-3 majority corrects a copied OCR typo (18 Dec)
+
+Fresh real-ticket run `5367d02e` (66 min total, extraction 54 min): 7 answered,
+2 partly, 0 abstain (13 Dec flash-lite: 4/5/0). Q8 stayed partly: Stage-1 OCR at
+150 DPI read q as g (`public.enguiries@...`), the model copied it from the index,
+and the 300 DPI re-read and the tiebreaker both read `enquiries`, but
+`reread._effect` only accepted a majority the answer already matched. Now, when
+Stage-2 and the tiebreaker agree and the answer holds the Stage-1 value, the
+majority value replaces it in the answer and claim (quote and reading A kept),
+receipt `corrected_to`, flag "corrected by 2-of-3 readers". This reverses the
+Wave A fail-closed sub-case of `test_2_of_3_overrides_stage1_quote_typo...`
+(user decision). Tests: +3; backend 907 passed, 4 skipped; UI 71 passed.
+Open (not fixed): Q5 false conflict flag across periods; weak-retrieval note on
+nearly every question; statement tables read as quality "failed"; page-18
+GDP-per-capita 0.4%/0.2% conflict.
