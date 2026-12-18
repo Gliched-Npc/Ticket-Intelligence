@@ -168,3 +168,63 @@ def test_native_figure_is_chunked_and_conserved():
     V.check_chunks(doc, chunks, info["skipped_blocks"])
     chart = [c for c in chunks if c.kind == C.K_CHART]
     assert len(chart) == 1 and "Group one" in chart[0].text
+
+
+# --- frozen run: TEXT / MIXED / BLANK pages ----------------------------------------------
+
+def _frozen_run(tmp_path, pdf_bytes: bytes, files: dict) -> str:
+    import hashlib
+    import json
+    run = tmp_path / "run"
+    base = {"tables_summary.json": [], "selected_readings.json": {"tables": [], "rule": "r"},
+            "audit/a.json": {"ok": True}}
+    for rel, obj in {**base, **files}.items():
+        path = run.joinpath(*rel.split("/"))
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(json.dumps(obj).encode("utf-8"))
+
+    def sha(rel):
+        return hashlib.sha256(run.joinpath(*rel.split("/")).read_bytes()).hexdigest()
+    pinned = [r for r in list(base) + list(files) if r.endswith("result.json")
+              or r in ("tables_summary.json", "selected_readings.json")]
+    frozen = {"pdf_sha256": hashlib.sha256(pdf_bytes).hexdigest(),
+              "outputs": {r: sha(r) for r in pinned}, "audit": {"audit/a.json": sha("audit/a.json")},
+              "n_result_files": sum(1 for r in pinned if r.endswith("result.json")),
+              "stage1_hash": "s1", "analysis_hash": "an"}
+    (run / "FROZEN.json").write_bytes(json.dumps(frozen).encode("utf-8"))
+    return str(run)
+
+
+def test_frozen_run_reads_text_mixed_and_blank_pages(tmp_path):
+    from ticketgate import conservation as V
+    pdf = F._text_pdf_n([[("F1", 10, 72, 700, "page one")], [("F1", 10, 72, 700, "page two")],
+                         [("F1", 10, 72, 700, "page three")]], media=(612, 792))
+
+    def res(p, route, **kw):
+        return {"physical_index": p, "printed_label": None, "printed_label_source": "none",
+                "route": route, "route_reason": "test", **kw}
+    tl1 = {"words": [{"text": t, "box_pt": [72 + 40 * i, 90, 72 + 40 * i + 30, 100]}
+                     for i, t in enumerate(["alpha", "beta", "gamma"])]}
+    ocr_line = {"text": "image words", "score": 0.95, "box": [200.0, 400.0, 400.0, 430.0],
+                "words": [{"text": "image", "box": [200, 400, 290, 430]},
+                          {"text": "words", "box": [300, 400, 400, 430]}]}
+    tl2 = {"words": [{"text": "delta", "box_pt": [72, 90, 110, 100]},
+                     # the same word as the OCR line, inside the image region: not doubled
+                     {"text": "image", "box_pt": [100, 194, 135, 204]}]}
+    files = {
+        "pages/p001/result.json": res(1, "TEXT"),
+        "pages/p001/text_layer.json": tl1,
+        "pages/p002/result.json": res(2, "MIXED", ocr={"n_lines": 1, "orientation": None},
+                                      tables=[], charts=[]),
+        "pages/p002/words.json": {"size": [1275, 1650], "lines": [ocr_line]},
+        "pages/p002/stage1.json": {"stage1_hash": "s1", "layout_regions": []},
+        "pages/p002/text_layer.json": tl2,
+        "pages/p003/result.json": res(3, "BLANK"),
+    }
+    doc = A.FrozenRunAdapter(_frozen_run(tmp_path, pdf, files)).build(pdf)
+    p1, p2, p3 = doc.pages
+    assert " ".join(b.text for b in p1.blocks) == "alpha beta gamma"
+    assert p1.blocks[0].provenance == D.PROV_TEXT_LAYER and p1.size[0] > 1000
+    assert sorted(w for b in p2.blocks for w in b.words) == ["delta", "image", "words"]
+    assert p3.blank and not p3.blocks
+    V.check_model(doc)

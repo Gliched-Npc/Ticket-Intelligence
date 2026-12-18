@@ -710,11 +710,12 @@ class FrozenRunAdapter:
         pdf = pdfium.PdfDocument(pdf_bytes)
         try:
             n = len(pdf)
+            sizes = [list(pdf[i].get_size()) for i in range(n)]
         finally:
             pdf.close()
         if n != fz["n_result_files"]:
             raise FrozenRunMismatch(f"PDF has {n} pages, frozen run has {fz['n_result_files']}")
-        return {"pdf_sha256": sha, "n_pages": n}
+        return {"pdf_sha256": sha, "n_pages": n, "page_sizes_pt": sizes}
 
     # -- model ---------------------------------------------------------------
     def build(self, pdf_bytes: bytes) -> D.Document:
@@ -731,7 +732,8 @@ class FrozenRunAdapter:
         for rel in results:
             pdir = os.path.join(self.run_dir, *rel.split("/")[:-1])
             res = _read_json(os.path.join(pdir, "result.json"))
-            pages.append(self._page(pdir, rel.rsplit("/", 1)[0], res, sel_by, sum_by, aux, sel))
+            pages.append(self._page(pdir, rel.rsplit("/", 1)[0], res, sel_by, sum_by, aux, sel,
+                                    bnd["page_sizes_pt"]))
         pages.sort(key=lambda p: p.physical)
         if [p.physical for p in pages] != list(range(1, len(pages) + 1)):
             raise FrozenRunMismatch("page results are not a complete 1..N sequence")
@@ -764,27 +766,51 @@ class FrozenRunAdapter:
         aux[rel] = _sha256_file(path)
         return _read_json(path)
 
-    def _page(self, pdir, rel_dir, res, sel_by, sum_by, aux, sel) -> D.Page:
+    def _page(self, pdir, rel_dir, res, sel_by, sum_by, aux, sel, sizes_pt) -> D.Page:
+        """One page. A SCANNED page has OCR (words.json, stage1.json); a TEXT
+        page has only its text layer (text_layer.json); a MIXED page has both
+        (OCR of the image regions plus the text layer); a BLANK page neither."""
         fz = self.frozen
         phys = res["physical_index"]
-        words = self._aux(aux, os.path.join(pdir, "words.json"))
-        stage1 = self._aux(aux, os.path.join(pdir, "stage1.json"))
-        tables_path = os.path.join(pdir, "tables.json")
-        tables_file = self._aux(aux, tables_path) if os.path.isfile(tables_path) else None
-        if stage1["stage1_hash"] != fz["stage1_hash"]:
+
+        def opt(name):
+            path = os.path.join(pdir, name)
+            return self._aux(aux, path) if os.path.isfile(path) else None
+
+        words = opt("words.json")
+        stage1 = opt("stage1.json")
+        tables_file = opt("tables.json")
+        tl = opt("text_layer.json")
+        if stage1 is not None and stage1["stage1_hash"] != fz["stage1_hash"]:
             raise FrozenRunMismatch(f"{rel_dir}/stage1.json is from another stage-1 run")
         if tables_file is not None and tables_file["analysis_hash"] != fz["analysis_hash"]:
             raise FrozenRunMismatch(f"{rel_dir}/tables.json is from another analysis run")
-        if len(words["lines"]) != res["ocr"]["n_lines"]:
-            raise FrozenRunMismatch(f"{rel_dir}/words.json has {len(words['lines'])} lines, "
-                                    f"pinned result says {res['ocr']['n_lines']}")
-        size = [float(words["size"][0]), float(words["size"][1])]
+        if "ocr" in res:
+            if words is None:
+                raise FrozenRunMismatch(f"{rel_dir}: the result has OCR but words.json is missing")
+            if len(words["lines"]) != res["ocr"]["n_lines"]:
+                raise FrozenRunMismatch(f"{rel_dir}/words.json has {len(words['lines'])} lines, "
+                                        f"pinned result says {res['ocr']['n_lines']}")
+        scale = _FROZEN_DPI / 72.0
+        if words is not None and "size" in words:
+            size = [float(words["size"][0]), float(words["size"][1])]
+        elif stage1 is not None and "size_upright_150" in stage1:
+            size = [float(v) for v in stage1["size_upright_150"]]
+        else:
+            size = [sizes_pt[phys - 1][0] * scale, sizes_pt[phys - 1][1] * scale]
+        ocr_lines = list(words["lines"]) if words is not None else []
+        tl_lines = _text_layer_lines(tl["words"], scale, ocr_lines) if tl is not None else []
+        all_lines = ocr_lines + tl_lines
         printed = res["printed_label"]
+        orientation = res["ocr"]["orientation"] if "ocr" in res else None
         page = D.Page(physical=phys, printed=None if printed is None else str(printed),
                       printed_source=res["printed_label_source"], route=res["route"],
                       route_reason=res["route_reason"], coord_space="px150_upright",
-                      size=size, orientation=res["ocr"]["orientation"],
-                      n_source_words=len(_words(words["lines"])))
+                      size=size, orientation=orientation,
+                      n_source_words=len(_words(all_lines)))
+        if tl_lines and isinstance(orientation, dict) and "applied_transpose" in orientation \
+                and orientation["applied_transpose"] != "none":
+            page.notes.append("text-layer boxes are in the unrotated page; the OCR image was rotated")
         blocks: list[D.Block] = []
         nb = 0
 
@@ -794,16 +820,19 @@ class FrozenRunAdapter:
             return f"p{phys:04d}-{prefix}{nb:03d}"
 
         # regions that can hold text, from the layout model
-        regions = [r for r in stage1["layout_regions"] if r["label"] not in VISUAL_LABELS]
-        table_boxes = [(t, [float(v) for v in t["box_upright_150"]]) for t in res["tables"]]
-        chart_boxes = [(c, [float(v) for v in c["box_upright_150"]]) for c in res["charts"]]
+        regions = [r for r in stage1["layout_regions"] if r["label"] not in VISUAL_LABELS] \
+            if stage1 is not None else []
+        table_boxes = [(t, [float(v) for v in t["box_upright_150"]])
+                       for t in (res["tables"] if "tables" in res else [])]
+        chart_boxes = [(c, [float(v) for v in c["box_upright_150"]])
+                       for c in (res["charts"] if "charts" in res else [])]
         tables_meta = {}
         if tables_file is not None:
             for t in tables_file["tables"]:
                 tables_meta[t["table_id"]] = t
 
         assigned: dict[tuple, list[dict]] = {}
-        for ln in words["lines"]:
+        for ln in all_lines:
             box = [float(v) for v in ln["box"]]
             centre = ((box[0] + box[2]) / 2.0, (box[1] + box[3]) / 2.0)
             key = None
@@ -895,7 +924,7 @@ class FrozenRunAdapter:
         page.blocks = blocks
         if not blocks:
             page.blank = True
-            page.notes.append("no OCR text, no table and no chart region on this page")
+            page.notes.append("no OCR or text-layer text, no table and no chart region on this page")
         return page
 
     @staticmethod
@@ -908,8 +937,10 @@ class FrozenRunAdapter:
         low = [l["score"] for l in lines if l["score"] < 0.8]
         if low:
             flags.append(f"low_ocr_score_lines:{len(low)}")
+        text_layer = all("source" in l and l["source"] == "text_layer" for l in lines)
         return D.Block(block_id=block_id, kind=kind, label=label, bbox=[float(v) for v in box],
-                       order=0, text=text, text_norm=D.clean_text(text), provenance=D.PROV_OCR,
+                       order=0, text=text, text_norm=D.clean_text(text),
+                       provenance=D.PROV_TEXT_LAYER if text_layer else D.PROV_OCR,
                        words=_words(lines), flags=flags, score=score)
 
     def _table(self, phys, t, meta, sel_entry, sum_entry, sel) -> D.TableData:
@@ -1011,6 +1042,46 @@ class FrozenRunAdapter:
                            alternate=others[0] if others else None, quality_class=q,
                            selection_rule=sel["rule"], selection_class_raw=sel_entry["class"],
                            decision=decision, flags=flags)
+
+
+_FROZEN_DPI = 150          # the run's page images (extraction STAGE1_DPI)
+
+
+def _text_layer_lines(words: list[dict], scale: float, ocr_lines: list[dict]) -> list[dict]:
+    """text_layer.json words (boxes in PDF points) -> line dicts in the run's
+    pixel space, split at wide gaps so neighbouring columns stay apart.
+    Words inside an OCR line (a MIXED page's image regions) are not doubled."""
+    ws = []
+    for w in words:
+        if not w["text"].strip() or w["box_pt"] is None:
+            continue
+        box = [float(v) * scale for v in w["box_pt"]]
+        c = ((box[0] + box[2]) / 2.0, (box[1] + box[3]) / 2.0)
+        if any(_inside(c, l["box"], pad=0.0) for l in ocr_lines):
+            continue
+        ws.append((w["text"], box))
+    ws.sort(key=lambda w: (w[1][3], w[1][0]))
+    rows: list[list] = []
+    for w in ws:
+        h = max(w[1][3] - w[1][1], 1.0)
+        if rows and abs(w[1][3] - rows[-1][0][1][3]) <= 0.5 * h:
+            rows[-1].append(w)
+        else:
+            rows.append([w])
+    out = []
+    for row in rows:
+        row.sort(key=lambda w: w[1][0])
+        run = [row[0]]
+        for w in row[1:] + [None]:
+            if w is not None and w[1][0] - run[-1][1][2] <= 1.5 * max(w[1][3] - w[1][1], 1.0):
+                run.append(w)
+                continue
+            out.append({"text": " ".join(x[0] for x in run), "score": 1.0, "source": "text_layer",
+                        "box": [min(x[1][0] for x in run), min(x[1][1] for x in run),
+                                max(x[1][2] for x in run), max(x[1][3] for x in run)]})
+            if w is not None:
+                run = [w]
+    return out
 
 
 def _words(lines: list[dict]) -> list[str]:
