@@ -600,6 +600,7 @@ def _number_and_label_pages(pages: list[D.Page]) -> None:
 HEADING_LABELS = {"paragraph_title", "doc_title", "figure_title", "chart_title", "table_title"}
 OTHER_LABELS = set(D.FURNITURE_LABELS)    # page furniture: never chunk text or a heading (B3)
 VISUAL_LABELS = {"image", "chart", "header_image", "table"}
+MAX_HEAD_ROWS = 3       # stage-2 header rows (multi-row spanning headers); more are body rows
 
 _CLASS_MAP_PREFIX = [
     ("stage 1 only", D.Q_STAGE1_ONLY),
@@ -984,6 +985,11 @@ class FrozenRunAdapter:
                 if not all("text" in c["kinds"] or "year" in c["kinds"] for c in cells):
                     break
                 head_n += 1
+            # a text-only table is not all header: at most MAX_HEAD_ROWS header
+            # rows, and at least one body row whenever the table has two rows
+            head_n = min(head_n, MAX_HEAD_ROWS)
+            if head_n >= len(rows2):
+                head_n = 1 if len(rows2) > 1 else 0
             cols2: list[str | None] = [None] * n2
             for r in rows2[:head_n]:
                 cells = list(r["reading_by_x"]) + [None] * (n2 - len(r["reading_by_x"]))

@@ -228,3 +228,32 @@ def test_frozen_run_reads_text_mixed_and_blank_pages(tmp_path):
     assert sorted(w for b in p2.blocks for w in b.words) == ["delta", "image", "words"]
     assert p3.blank and not p3.blocks
     V.check_model(doc)
+
+
+def _s2_row(label, cells):
+    return {"label": label, "reading_by_x": [{"raw": c, "kinds": D.parse_number(c)[0],
+                                              "value": D.parse_number(c)[1]} for c in cells]}
+
+
+def _s2_table(rows):
+    t = {"table_id": 0, "title": "Synthetic", "unit": {"unit": None, "raw": None, "source": None},
+         "decision": {"decision": "d", "triggered": []},
+         "stage1": {"reader": "s1", "rows": None, "arithmetic": None},
+         "stage2": {"reader": "s2", "rows": rows, "arithmetic": {"status": "NOT_CHECKABLE"},
+                    "unresolved": False, "row_check": None}}
+    sel = {"class": "stage 2 selected", "selected": "stage2"}
+    return A.FrozenRunAdapter("unused")._table(1, t, None, sel, None, {"rule": "r"})
+
+
+def test_stage2_text_only_table_keeps_body_rows():
+    rows = [_s2_row("Topic", ["Owner", "Status"])] + \
+        [_s2_row(f"Topic {k}", [f"Team {k}", "Open"]) for k in range(5)]
+    r = _s2_table(rows).readings["stage2"]
+    assert r.columns == ["Owner", "Status"] and len(r.rows) == 5
+
+
+def test_stage2_header_rows_are_capped():
+    rows = [_s2_row(f"Head {k}", [f"Col {k}a", f"Col {k}b"]) for k in range(5)] + \
+        [_s2_row("Value row", ["10", "20"])]
+    r = _s2_table(rows).readings["stage2"]
+    assert len(r.rows) == 6 - A.MAX_HEAD_ROWS
