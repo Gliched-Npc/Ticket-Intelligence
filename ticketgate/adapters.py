@@ -990,18 +990,27 @@ class FrozenRunAdapter:
             if head_n >= len(rows2):
                 head_n = 1 if len(rows2) > 1 else 0
             head_n = min(head_n, MAX_HEAD_ROWS)
+            head = [list(r["reading_by_x"]) + [None] * (n2 - len(r["reading_by_x"])) for r in rows2[:head_n]]
+            body_w = max((i + 1 for r in rows2[head_n:] for i, c in enumerate(r["reading_by_x"])
+                          if c is not None), default=0)
+            if head and 0 < body_w < n2:
+                head = _fit_header_to_body(head, body_w)
+                n2 = body_w              # the cut columns hold no body value
             cols2: list[str | None] = [None] * n2
-            for r in rows2[:head_n]:
-                cells = list(r["reading_by_x"]) + [None] * (n2 - len(r["reading_by_x"]))
+            starts: set[int] = set()    # columns where a row above starts a cell
+            for cells in head:
                 filled = sum(1 for c in cells if c is not None and c["raw"])
                 left = None
                 for i, c in enumerate(cells[:n2]):
                     text = c["raw"] if c is not None and c["raw"] else None
+                    if text is None and i in starts:
+                        left = None          # a span never crosses a group boundary above
                     if text is None and left is not None and filled < n2:
                         text = left          # spanning header: empty cell right of a filled one
                     if text is not None:
                         cols2[i] = text if cols2[i] is None else cols2[i] + " " + text
                         left = text
+                starts |= {i for i, c in enumerate(cells) if c is not None and c["raw"]}
             lh = " ".join(r["label"] for r in rows2[:head_n] if r["label"]) or None
             r2 = D.Reading(name="stage2", reader=s2["reader"], provenance=D.PROV_STAGE2,
                            columns=cols2, label_header=lh,
@@ -1098,6 +1107,26 @@ def _words(lines: list[dict]) -> list[str]:
         else:
             out.extend(l["text"].split())
     return out
+
+
+def _fit_header_to_body(head: list[list], body_w: int) -> list[list]:
+    """Header rows (equal-length cell lists, None = empty) wider than every body row
+    carry phantom columns: a column whose every header cell is empty or repeats its left
+    neighbour's text (a group span read too wide, a leaf label read twice) cannot be told
+    from the column before it, so the leftmost such column is removed until the header
+    fits, moving later group labels back over their data; columns no body row fills are cut.
+    Same rule as extraction/tables_rebuild.fit_header_to_body (separate venv)."""
+    def txt(c):
+        return " ".join(c["raw"].casefold().split()) if c is not None and c["raw"] else None
+    head = [list(r) for r in head]
+    while len(head[0]) > body_w:
+        j = next((j for j in range(1, len(head[0]))
+                  if all(txt(r[j]) is None or txt(r[j]) == txt(r[j - 1]) for r in head)), None)
+        if j is None:
+            break
+        for r in head:
+            del r[j]
+    return [r[:body_w] for r in head]
 
 
 def _row(r: dict, n_cols: int, *, stage: int) -> D.Row:
