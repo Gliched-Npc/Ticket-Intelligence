@@ -1012,3 +1012,27 @@ Wave A fail-closed sub-case of `test_2_of_3_overrides_stage1_quote_typo...`
 Open (not fixed): Q5 false conflict flag across periods; weak-retrieval note on
 nearly every question; statement tables read as quality "failed"; page-18
 GDP-per-capita 0.4%/0.2% conflict.
+
+### Manual review of fresh run `20261218T092211Z-3a8673` (18 Dec)
+
+6 answered / 3 partly / 0 abstain. Checked by hand against the page images:
+every value, page and calculation is right (Q3 -1,912 / -4.97%; Q4 reconciles
+to (163,470); Q6 matches the rotated SOPS summary row; Q8 corrected email).
+- Q2 partly, answer correct: "distinguish them from GDP per capita" was split
+  into its own ask (Wave B `ecdeeef`, one ask per clause) and the model tagged
+  it constraint; Wave A's constraint-verb check (`ec5f25b`) then failed it
+  without reading the answer, which does distinguish. Spurious conflict flags
+  (0.2% vs 1.3%/2.4%/... are different measures); the real source
+  self-contradiction (page 17 graphic 0.4% vs text 0.2%) is not flagged.
+- Q6 partly, answer correct: the table header flattener gave two columns the
+  same name, so the cell could not be named.
+- Q7 partly, correct outcome, wrong reason: "distinguish risk from
+  misstatement" is not addressed; the reason shown is the constraint tag.
+- Q8: the fix also rewrote the model's own note about the typo; empty claim.
+- Q5: false conflict flag across years (28,873 vs £30.2bn).
+Root cause (general, not document-specific): downgrades are triggered by
+internal inconsistencies (model's ask labels, our header names) rather than by
+the answer vs the evidence, and their reasons are verifier jargon. Agreed
+direction (not yet built): downgrade only for an unaddressed ask or a value
+not in the source, each with a plain reviewer-checkable reason; internal
+inconsistencies become notes; same-measure same-period conflicts become flags.
