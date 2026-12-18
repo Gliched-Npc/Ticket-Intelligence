@@ -368,14 +368,16 @@ def run(*, conn, user_id: str, ticket_id: str, retriever, client: L.LLMClient,
                 rk = _retrieve(retriever, k["quote"])
                 lk = [h["chunk_id"] for h in rk["hits"] if h["kind"] != "email_message"][:evidence_k]
                 lists.append(lk)
-                ask_recs[k["ask_id"]] = {"query": k["quote"], "top_weak": rk["top_weak"], "hits": lk}
+                ask_recs[k["ask_id"]] = {"query": k["quote"], "top_weak": rk["top_weak"],
+                                         "weak_reason": rk["weak_reason"] if "weak_reason" in rk else None, "hits": lk}
             ids = merge_ranked(lists, evidence_k)
         notes = footnotes_for(ids, chunks) if retrieval_mode == "question+asks" else []
         figs = named_figures(q["quote"], chunks, ids + notes) if retrieval_mode == "question+asks" else []
         ids = figs + ids + notes          # a figure the question names comes first
         ranked[q["qid"]] = ids
         retrieval[q["qid"]] = {"mode": retrieval_mode, "evidence": ids, "asks": ask_recs, "footnotes_added": notes, "named_figures_added": figs,
-                               "top_weak": r["top_weak"], "rounds": len(r["rounds"]),
+                               "top_weak": r["top_weak"], "weak_reason": r["weak_reason"] if "weak_reason" in r else None,
+                               "rounds": len(r["rounds"]),
                                "rerank": r["rerank"], "timings_ms": r["timings_ms"],
                                "round_log": [{k: v for k, v in rd.items() if k != "query"} for rd in r["rounds"]],
                                "hits": [{"rank": h["rank"], "chunk_id": h["chunk_id"], "kind": h["kind"],

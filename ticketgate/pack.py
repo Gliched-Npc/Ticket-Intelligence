@@ -303,16 +303,15 @@ def write(out_dir: str, result: dict, meta: dict, *, conn, user_id: str, ticket_
     if result["answer_model"]["fallback"]:
         limitations.append(f"The answer came from a fallback model ({result['answer_model']['model']}): "
                            + "; ".join(result["answer_model"]["fallback_reasons"]))
-    weak = []
     for q, r in result["retrieval"].items():
-        if r["top_weak"]:
-            weak.append(q)
+        recs = [(q, r)]
         if "asks" in r and isinstance(r["asks"], dict):
-            for aid, ar in r["asks"].items():
-                if isinstance(ar, dict) and "top_weak" in ar and ar["top_weak"]:
-                    weak.append(f"{q}.{aid}")
-    if weak:
-        limitations.append(f"Retrieval's top hit was weak for {weak} (low similarity, no exact match).")
+            recs += [(f"{q}.{aid}", ar) for aid, ar in r["asks"].items() if isinstance(ar, dict)]
+        for name, rec in recs:
+            if "top_weak" in rec and rec["top_weak"]:
+                why = rec["weak_reason"] if "weak_reason" in rec and rec["weak_reason"] else \
+                    "low similarity, no exact match"
+                limitations.append(f"Retrieval was weak for {name}: {why}.")
     earlier = result["extraction"]["earlier_questions"] if "earlier_questions" in result["extraction"] else []
     for q in earlier:
         limitations.append(f"Not answered separately: {q['qid']} from {q['message']} (\"{q['quote'][:160]}\"), "
