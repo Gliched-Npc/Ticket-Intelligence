@@ -474,6 +474,14 @@ def _effect(a: dict, t: dict, rec: dict, *, job: dict | None = None, tiebreaker_
                 # readers agree on one value: the majority value replaces it in the answer and
                 # claim; the source quote and reading A are kept as read.
                 chosen = next(y for y in b_vals if any(_key(kind, x) == _key(kind, y) for x in c_vals))
+                if not c_matches_v and v_norm in ans_norm and b_in_ans:
+                    # The answer already gives the majority value and mentions the Stage-1 reading
+                    # itself (e.g. "X (spelled Y in the source)"): its wording is left as written.
+                    rec["outcome"] = "agree_tiebreak"
+                    a["flags"].append(
+                        f"OCR identifier, 2-of-3 readers agree (Stage-2 + tiebreaker): {chosen}; the answer "
+                        f"also quotes the Stage-1 OCR reading {v!r}")
+                    return False
                 if not c_matches_v and v_norm in ans_norm:
                     typo = re.compile(re.escape(v), re.I)
                     a["answer"] = typo.sub(chosen, a["answer"])

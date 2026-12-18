@@ -308,6 +308,20 @@ def test_2_of_3_corrects_a_stage1_typo_the_answer_repeated():
     assert "neither is chosen" not in a["answer"]
 
 
+def test_an_answer_that_already_names_both_readings_is_left_as_written():
+    """The model gave the right value and itself noted the source's typo: no rewrite."""
+    lines = [{"text": "Email:help.deskk@example.test", "box": [10, 40, 300, 60]}]
+    text = "Contact help.desk@example.test (printed as help.deskk@example.test in the source) on page 7."
+    a = _answer("help.deskk@example.test", answer_text=text, page=7)
+    a["asks"][0]["claims"][0]["claim"]["quote"] = "Email:help.deskk@example.test"
+    a["unsupported_asks"] = []
+    recs = RR.apply([a], FakePages(lines), FakeReader(text="Email: help.desk@example.test"),
+                    tiebreaker_fn=lambda job: {"text": "help.desk@example.test", "model": "vision-tb"})
+    assert recs[0]["outcome"] == "agree_tiebreak" and "corrected_to" not in recs[0]
+    assert a["answer"] == text and a["status"] == "answered"
+    assert any("also quotes the Stage-1 OCR reading" in f for f in a["flags"])
+
+
 def test_no_correction_without_a_majority():
     lines = [{"text": "Email:help.deskk@example.test", "box": [10, 40, 300, 60]}]
     # Stage-2 and tiebreaker each read something different: no majority, stays differ
