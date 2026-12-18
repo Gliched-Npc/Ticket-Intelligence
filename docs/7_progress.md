@@ -931,7 +931,31 @@ QA so far (Docker Desktop was not running, so Postgres/ClamAV down):
   the remaining ones predate Wave B and that folder is outside the guard test).
 - No document-specific markers in any changed file (incl. `extraction/`).
 
-Pending: DB tests, rebuild of `fe89016601a8cee2` into a separate test build,
-`eval_retrieval.py` on the three gold files. Known gaps: skew not applied (needs
+QA with Docker up (Postgres + ClamAV healthy, `CLAMD_TESTS=1 RUN_SLOW=1`):
+- `.venv` full suite: **893 passed, 3 skipped (UI files, run in ui/.venv), 0 failed**.
+- UI suite (`ui/.venv`, `CLAMD_TESTS=1`): **71 passed**.
+- Test builds, none in the live `tickets` DB: `tickets_waveb` and
+  `tickets_waveb_base` are copies of `tickets` made with `createdb -T`.
+  - Real ticket `bee78ddb` rebuilt in `tickets_waveb` from frozen run
+    `work/extract_runs/fe89016601a8cee2`: build `ba8f39ef`, sealed, 3,231 chunks
+    (old 3,247), HNSW recall@10 0.996 / @50 1.0, 7 min (`m6_checks` 257 s).
+  - Synthetic ticket `4cdb09d4` rebuilt in `tickets_test`.
+- `eval_retrieval.py --variants fused,rerank` (worker embedder). Baseline = the
+  pre-Wave-B build queried with the same code (`tickets_waveb_base`):
+
+| Gold | Build | Variant | hit@5 | hit@10 | recall@10 | MRR | failed@10 | partial |
+|---|---|---|---|---|---|---|---|---|
+| gold (26) | base | fused | 0.731 | 0.885 | 0.801 | 0.591 | Q4, E2, E6 | Q3, Q5, Q7, E14 |
+| gold (26) | base | rerank | 0.846 | 0.962 | 0.923 | 0.676 | E6 | Q7, E14 |
+| gold (26) | Wave B | fused | 0.846 | 0.923 | 0.865 | 0.655 | E6, E11 | Q4, Q5, Q7 |
+| gold (26) | Wave B | rerank | **0.923** | **1.000** | **0.962** | **0.786** | none | Q5, Q7 |
+| held-out (9) | base | rerank | 1.000 | 1.000 | 1.000 | 0.815 | none | none |
+| held-out (9) | Wave B | rerank | 1.000 | 1.000 | 1.000 | 0.815 | none | none |
+| synthetic (6) | Wave B | rerank | 1.000 | 1.000 | 1.000 | 1.000 | none | none |
+
+  Held-out fused is identical too (0.944 MRR, H4 partial). Synthetic fused
+  MRR 0.917. Reports: `work/eval_waveb/*_new.json`, `*_base.json`.
+  Not run: answering (LLM) on the new build; GPU Stage-1/2 on a new extraction.
+Known gaps: skew not applied (needs
 `reread.py`/`pack.py`), GPU Stage-1/2 paths and chart prompt not run on the real
 model, frozen-run text pages still not read through `NativeTextAdapter`.
