@@ -55,6 +55,27 @@ WEAK_NOTE = ("The top hit is weak (low dense similarity, no exact match) even af
              "whether the evidence is enough is decided by the answering step.")
 
 
+def weak_reason(best_dense: float | None, any_exact: bool, top_rerank: float | None,
+                cfg: "RetrievalConfig") -> str | None:
+    """Plain reason the evidence is really weak, or None. Weak only when every
+    relevance signal agrees: no candidate is semantically close, no exact term
+    of the question matched, and (reranker on) the reranker scores it low.
+    Rescue signals (question words absent from the top 5, low dense/BM25
+    overlap) only decide extra search rounds: a long question always has
+    words no single passage repeats, so they fired on nearly every question."""
+    if cfg.weak_dense_similarity < 0:
+        return None
+    if any_exact or (best_dense is not None and best_dense >= cfg.weak_dense_similarity):
+        return None
+    if top_rerank is not None and top_rerank >= cfg.weak_rerank_score:
+        return None
+    parts = [f"best similarity {best_dense:.2f} is below {cfg.weak_dense_similarity}" if best_dense is not None
+             else "no semantic match", "no exact term of the question was found"]
+    if top_rerank is not None:
+        parts.append(f"reranker score {top_rerank:.2f} is below {cfg.weak_rerank_score}")
+    return "; ".join(parts)
+
+
 @dataclass
 class RetrievalConfig:
     k: int = 10                     # hits returned
@@ -1327,11 +1348,15 @@ class Retriever:
 
         for i, h in enumerate(hits):
             h["rank"] = i + 1
+        sims = [c["dense_similarity"] for c in merged.values() if c["dense_similarity"] is not None]
+        why_weak = weak_reason(max(sims) if sims else None, any(c["exact_terms"] for c in merged.values()),
+                               top_rerank, cfg)
         tm["total"] = (time.perf_counter() - t_all) * 1000.0
         timings_ms = {k: round(v, 3) for k, v in tm.items()}
         return {
-            "query": query, "status": STATUS_RANKED, "top_weak": not ok, "timings_ms": timings_ms,
-            "note": WEAK_NOTE if not ok else None, "rounds": rounds, "hits": hits,
+            "query": query, "status": STATUS_RANKED, "top_weak": why_weak is not None,
+            "weak_reason": why_weak, "timings_ms": timings_ms,
+            "note": WEAK_NOTE if why_weak else None, "rounds": rounds, "hits": hits,
             "rerank": rerank_info, "email_context": self._email_context(),
             "named_figures_added": figs, "footnotes_added": notes, "parent_tables_added": parents,
             "build_id": self.build_id,

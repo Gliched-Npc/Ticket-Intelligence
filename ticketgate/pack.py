@@ -257,6 +257,7 @@ def write(out_dir: str, result: dict, meta: dict, *, conn, user_id: str, ticket_
                               frozen_page_image=frozen_image_for(frozen_pages, c["part_id"], c["page_physical"])))
         answers_out.append({"qid": a["qid"], "question": a["question"]["quote"],
                             "question_message": a["question"]["message"], "status": a["status"],
+                            "delivery": a["delivery"] if "delivery" in a else "rag",
                             "model_status": a["model_status"],
                             "answer": a["answer"], "answer_model_text": a["answer_model_text"],
                             "calculated_by_python": a["calculated"],
@@ -303,16 +304,15 @@ def write(out_dir: str, result: dict, meta: dict, *, conn, user_id: str, ticket_
     if result["answer_model"]["fallback"]:
         limitations.append(f"The answer came from a fallback model ({result['answer_model']['model']}): "
                            + "; ".join(result["answer_model"]["fallback_reasons"]))
-    weak = []
     for q, r in result["retrieval"].items():
-        if r["top_weak"]:
-            weak.append(q)
+        recs = [(q, r)]
         if "asks" in r and isinstance(r["asks"], dict):
-            for aid, ar in r["asks"].items():
-                if isinstance(ar, dict) and "top_weak" in ar and ar["top_weak"]:
-                    weak.append(f"{q}.{aid}")
-    if weak:
-        limitations.append(f"Retrieval's top hit was weak for {weak} (low similarity, no exact match).")
+            recs += [(f"{q}.{aid}", ar) for aid, ar in r["asks"].items() if isinstance(ar, dict)]
+        for name, rec in recs:
+            if "top_weak" in rec and rec["top_weak"]:
+                why = rec["weak_reason"] if "weak_reason" in rec and rec["weak_reason"] else \
+                    "low similarity, no exact match"
+                limitations.append(f"Retrieval was weak for {name}: {why}.")
     earlier = result["extraction"]["earlier_questions"] if "earlier_questions" in result["extraction"] else []
     for q in earlier:
         limitations.append(f"Not answered separately: {q['qid']} from {q['message']} (\"{q['quote'][:160]}\"), "
@@ -329,6 +329,7 @@ def write(out_dir: str, result: dict, meta: dict, *, conn, user_id: str, ticket_
         "answers": answers_out,
         "status_counts": {s: sum(1 for a in answers_out if a["status"] == s)
                           for s in ("answered", "partly", "abstain")},
+        "delivery_counts": {d: sum(1 for a in answers_out if a["delivery"] == d) for d in ("database", "rag")},
         "thread": [{k: m[k] for k in ("id", "from", "date_as_written", "position", "source",
                                        "message_id_header", "chunk_id")} for m in result["thread"]],
         "extraction": result["extraction"], "schema_status": result["schema_status"],
@@ -386,12 +387,12 @@ def _markdown(doc: dict) -> str:
          f"Answering model: {doc['answer_model']['provider']} `{doc['answer_model']['model']}`"
          + (" (fallback)" if doc["answer_model"]["fallback"] else "")
          + (" (replayed from the record)" if doc["answer_model"]["replayed"] else "") + ".",
-         f"Status: {doc['status_counts']}. Output schema: {doc['schema_status']}. Readback ok: {doc['readback']['ok']}.",
+         f"Status: {doc['status_counts']}. Delivered from: {doc['delivery_counts']}. Output schema: {doc['schema_status']}. Readback ok: {doc['readback']['ok']}.",
          ""]
     for a in doc["answers"]:
         st = a["status"] + (f", model said {a['model_status']}" if a["model_status"] and
                             a["model_status"] != a["status"] else "")
-        L += [f"## {a['qid']} ({st})", "", f"> {a['question']}", ""]
+        L += [f"## {a['qid']} ({st})", "", f"> {a['question']}", "", f"Delivered from: {_delivery(a)}.", ""]
         if a["answer"]:
             L += [("Model's text" if a["calculated_by_python"] else "Answer")
                   + (" (contains approximate values read from a chart)" if a["approximate_sources"] else "")
@@ -483,13 +484,20 @@ def _markdown(doc: dict) -> str:
     return "\n".join(L) + "\n"
 
 
+def _delivery(a: dict) -> str:
+    if a["delivery"] == "database":
+        return "DATABASE (a stored table cell, checked against that cell; no retrieval, no model)"
+    return "RAG (retrieved passages answered by the model, then checked)"
+
+
 def _review(doc: dict, pack: A.Pack) -> str:
     L = [f"# Review sheet: ticket {doc['ticket_id']}", "",
          "Check each answer by eye against the cited page images and cells. Paths are relative to this "
          "folder; `frozen image` is the upright page image of the frozen extraction run.", ""]
     for a in doc["answers"]:
         L += [f"## {a['qid']} ({a['status']})", "", f"Question: {a['question']}", "",
-              f"Model's text: {a['answer'] or '(abstain)'}", ""]
+              f"Delivered from: {_delivery(a)}", "",
+              ("Answer" if a["delivery"] == "database" else "Model's text") + f": {a['answer'] or '(abstain)'}", ""]
         L += [f"Calculated by Python: {t}" for t in a["calculated_by_python"]]
         if a["approximate_sources"]:
             L.append(f"APPROXIMATE (chart read by a model): {', '.join(a['approximate_sources'])}; "

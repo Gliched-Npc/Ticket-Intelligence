@@ -239,3 +239,15 @@ def test_runs_list_marks_latest_and_reads_pending_gates(roots):
     red = [r for r in runs if r["run"].startswith("_pending_")]
     assert red and red[0]["status"] == "gate RED"
     assert sum(1 for r in runs if r["newest"]) == 1
+
+
+def test_pack_view_says_which_path_answered(tmp_path):
+    pack = _pack_with_paths()
+    a = {"qid": "Q1", "question": "q", "question_message": "M1", "status": "answered", "answer": "x",
+         "citations": [], "calculations": [], "flags": []}
+    pack["answers"] = [dict(a, delivery="database"), dict(a, qid="Q2"), dict(a, qid="Q3", delivery="nonsense")]
+    pack["delivery_counts"] = {"database": 1, "rag": 2}
+    (tmp_path / "answers.json").write_text(json.dumps(pack), encoding="utf-8")
+    v = C.pack_view(str(tmp_path))
+    assert [x["delivery"] for x in v["answers"]] == ["database", "rag", "rag"]   # older packs: rag
+    assert v["delivery_counts"] == {"database": 1, "rag": 2}

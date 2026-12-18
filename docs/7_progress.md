@@ -1130,3 +1130,43 @@ with an extra leading name column the header lacks (labels shifted by one,
 as before). Tests: +5; backend 665 passed with DB tests skipped; with the DB,
 failures only "the connection is lost" (shared Postgres busy), unrelated.
 Confirm on the ticket with a re-index of the frozen run (no GPU).
+
+### Database first, RAG second; weak-retrieval note fixed (18 Dec)
+
+Client rule (Prakash): answers from the database are the primary delivery,
+answers from documents (RAG) the secondary. Before this, every question went
+through retrieval + the answering model.
+- `db840e9` Database first (`ticketgate/facts.py`, `answering.run`): right after
+  question extraction, each question is looked up in the stored table-row cells
+  of the sealed build (already in `tg.chunks`, read through the access-checked
+  functions; no migration needed). It qualifies only when it asks for one thing,
+  has no reasoning words (explain, compare, calculate, change, ...), names a row
+  label as a whole phrase, names the period of exactly one numeric column (or
+  the row has one), and every content word of the question is named by the
+  cell's row, column, table title or section headings (so "total revenue" never
+  takes the Total row of a cost table). Rows of unresolved/failed quality, a
+  cell the other reading disputes, or two tables giving different values all go
+  to RAG. The answer is a claim citing the cell (row, column, period, quote of
+  the cell's line) and is checked by `verify.verify_answers` like any model
+  answer; only a clean "answered" is delivered from the database. No retrieval
+  and no model call for those questions; the rest run the RAG path unchanged.
+  Chart readings and figure values are not used: they are model-read and
+  approximate, so they stay RAG evidence.
+- `6c9b154` Weak-retrieval note: `top_weak` reused the rescue-round trigger,
+  and "question words absent from the top 5" fires on every long question (9/9
+  on run `20261218T125203Z-f9906d`, including rerank 7.06 / similarity 0.74).
+  Rescue signals still decide extra search rounds; the note now needs every
+  relevance signal low (best similarity < 0.45, no exact term, and with the
+  reranker on, reranker score < 2.0) and states which, e.g. "Retrieval was weak
+  for Q3: best similarity 0.30 is below 0.45; no exact term of the question was
+  found; reranker score -4.50 is below 2.0." On that run it would fire for none.
+How a reviewer sees which path answered: `answers.md` and `review.md` say
+"Delivered from: DATABASE (a stored table cell ...)" or "RAG (...)" under each
+question, and the header gives the counts; `answers.json` has `delivery` per
+answer and `delivery_counts`; `retrieval[qid]` has `mode: "database"` and the
+`database_cell` (table, row, column, value, page); the UI shows the same line
+under each answer's status badge and the counts in the run summary.
+Tests: backend 918 passed, 6 skipped (+6 new: `tests/test_facts.py`, the
+injection fixture's value question answered from the database end to end);
+UI 70 passed, 2 skipped. Not done: a real-ticket run (the real questions are
+mostly reasoning questions, so most will still go to RAG).

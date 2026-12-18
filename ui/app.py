@@ -419,6 +419,8 @@ def _answers(v: dict, run_dir: str, ticket: str, only_message=None) -> None:
     for a in answers:
         st.subheader(a["qid"] if isinstance(a["qid"], str) and QID_RE.match(a["qid"]) else "Question")
         status_badge(a["status"])
+        st.caption("Delivered from the database (a stored table cell, checked against it; no model)"
+                   if a["delivery"] == "database" else "Delivered by RAG (retrieved passages, model answer, then checked)")
         st.caption("Question")
         st.text(a["question"] or "")
         st.caption("Answer")
@@ -508,7 +510,8 @@ def page_run_view() -> None:
     m = v["answer_model"]
     st.text(f"Generated {v['generated_at']}; model {m['provider']} / {m['model']}"
             f"{' (fallback)' if m['fallback'] else ''}{' (replayed)' if m['replayed'] else ''}; "
-            f"schema {v['schema_status']}; status counts {v['status_counts']}")
+            f"schema {v['schema_status']}; status counts {v['status_counts']}; "
+            f"delivered from {v['delivery_counts'] or 'rag (pack written before delivery was recorded)'}")
     tabs = st.tabs(["Answers", "Email thread", "Documents and conservation", "Model calls and disclosure",
                     "Stages and timings", "Gate"])
     with tabs[0]:

@@ -15,6 +15,7 @@ import re
 import time
 
 from ticketgate import answer as A
+from ticketgate import facts as F
 from ticketgate import llm as L
 from ticketgate import verify as V
 
@@ -339,11 +340,20 @@ def run(*, conn, user_id: str, ticket_id: str, retriever, client: L.LLMClient,
     log(f"extraction: {len(ext.questions)} questions, {len(ext.instructions)} instructions, "
         f"{len(ext.dropped)} items dropped")
 
+    # --- database first: one stored cell per question, verified like any answer
+    t0 = time.perf_counter()
+    db_order, db_answers, db_hits = _database_answers(ext, thread, chunks)
+    rag_qs = [q for q in ext.questions if q["qid"] not in db_answers]
+    if db_answers:
+        log(f"database: {len(db_answers)} question(s) answered from stored table cells: "
+            + ", ".join(db_answers) + "; RAG for the rest")
+    tick("database_answers", t0)
+
     # --- retrieval per question ---------------------------------------------
     t0 = time.perf_counter()
     if hasattr(retriever, "embed_texts"):
         batch_q: list[str] = []
-        for q in ext.questions:
+        for q in rag_qs:
             if q["quote"] not in batch_q:
                 batch_q.append(q["quote"])
             if retrieval_mode == "question+asks" and "asks" in q:
@@ -356,7 +366,16 @@ def run(*, conn, user_id: str, ticket_id: str, retriever, client: L.LLMClient,
         if batch_q:
             retriever.embed_texts(batch_q)
     ranked, retrieval = {}, {}
-    for q in ext.questions:
+    for qid, h in db_hits.items():
+        ranked[qid] = [h["chunk_id"]]
+        retrieval[qid] = {"mode": "database", "evidence": [h["chunk_id"]], "asks": {}, "footnotes_added": [],
+                          "named_figures_added": [], "top_weak": False, "weak_reason": None, "rounds": 0,
+                          "rerank": None, "timings_ms": {}, "round_log": [], "hits": [],
+                          "database_cell": {"table_key": h["row"]["meta"]["table_key"],
+                                            "row_label": h["row"]["meta"]["row_label"],
+                                            "column": h["cell"]["column"], "value": h["cell"]["raw"],
+                                            "page_physical": h["row"]["page_physical"]}}
+    for q in rag_qs:
         r = _retrieve(retriever, q["quote"])
         ids = [h["chunk_id"] for h in r["hits"] if h["kind"] != "email_message"][:evidence_k]
         ask_recs = {}
@@ -368,14 +387,16 @@ def run(*, conn, user_id: str, ticket_id: str, retriever, client: L.LLMClient,
                 rk = _retrieve(retriever, k["quote"])
                 lk = [h["chunk_id"] for h in rk["hits"] if h["kind"] != "email_message"][:evidence_k]
                 lists.append(lk)
-                ask_recs[k["ask_id"]] = {"query": k["quote"], "top_weak": rk["top_weak"], "hits": lk}
+                ask_recs[k["ask_id"]] = {"query": k["quote"], "top_weak": rk["top_weak"],
+                                         "weak_reason": rk["weak_reason"] if "weak_reason" in rk else None, "hits": lk}
             ids = merge_ranked(lists, evidence_k)
         notes = footnotes_for(ids, chunks) if retrieval_mode == "question+asks" else []
         figs = named_figures(q["quote"], chunks, ids + notes) if retrieval_mode == "question+asks" else []
         ids = figs + ids + notes          # a figure the question names comes first
         ranked[q["qid"]] = ids
         retrieval[q["qid"]] = {"mode": retrieval_mode, "evidence": ids, "asks": ask_recs, "footnotes_added": notes, "named_figures_added": figs,
-                               "top_weak": r["top_weak"], "rounds": len(r["rounds"]),
+                               "top_weak": r["top_weak"], "weak_reason": r["weak_reason"] if "weak_reason" in r else None,
+                               "rounds": len(r["rounds"]),
                                "rerank": r["rerank"], "timings_ms": r["timings_ms"],
                                "round_log": [{k: v for k, v in rd.items() if k != "query"} for rd in r["rounds"]],
                                "hits": [{"rank": h["rank"], "chunk_id": h["chunk_id"], "kind": h["kind"],
@@ -390,7 +411,7 @@ def run(*, conn, user_id: str, ticket_id: str, retriever, client: L.LLMClient,
     if chart_reader is not None:
         t0 = time.perf_counter()
         chart_cache: dict[str, dict | None] = {}
-        for q in ext.questions:
+        for q in rag_qs:
             ids = list(ranked[q["qid"]])
             if retrieval_mode == "question":
                 cand_cids = [c for c in ids[:1] if c in chunks and chunks[c]["kind"] == "chart"]
@@ -435,8 +456,8 @@ def run(*, conn, user_id: str, ticket_id: str, retriever, client: L.LLMClient,
 
     # --- call 2: small-batch / per-question answering -----------------------
     t0 = time.perf_counter()
-    global_order: list[str] = []
-    for q in ext.questions:
+    global_order: list[str] = list(db_order)       # database answers keep the labels they were verified with
+    for q in rag_qs:
         for cid in ranked[q["qid"]]:
             if cid not in global_order:
                 global_order.append(cid)
@@ -518,7 +539,8 @@ def run(*, conn, user_id: str, ticket_id: str, retriever, client: L.LLMClient,
         for a in ver:
             verified_by_qid[a["qid"]] = a
 
-    for batch in _batch_questions(ext.questions, ranked, chunks, thread, client):
+    verified_by_qid.update(db_answers)
+    for batch in (_batch_questions(rag_qs, ranked, chunks, thread, client) if rag_qs else []):
         _run_batch(batch)
     tick("call2_answer", t0)
 
@@ -585,6 +607,8 @@ def run(*, conn, user_id: str, ticket_id: str, retriever, client: L.LLMClient,
                 used_cids.append(cid)
     pack.labels = {global_lab[cid]: cid for cid in used_cids}
     answers = [verified_by_qid[q["qid"]] for q in ext.questions]
+    for a in answers:
+        a["delivery"] = F.DELIVERY_DATABASE if a["qid"] in db_answers else F.DELIVERY_RAG
     read_derived = None
     if chart_reader is not None:
         def read_derived(ids):
@@ -593,17 +617,45 @@ def run(*, conn, user_id: str, ticket_id: str, retriever, client: L.LLMClient,
     tick("verify_readback", t0)
     times["answering_total"] = round(time.perf_counter() - t_all, 3)
     combined_prompt_sha = L.sha256_text(prompts_used[0]) if len(prompts_used) == 1 else L.sha256_text("\n---\n".join(prompts_used))
-    assert final_res is not None
     return {"thread": thread, "extraction": {"questions": ext.questions, "instructions": ext.instructions,
                                              "dropped": ext.dropped, "problems": ext.problems,
                                              "earlier_questions": ext.earlier},
             "retrieval": retrieval, "pack": pack, "prompt_sha256": combined_prompt_sha,
             "answers": answers, "schema_status": schema_status, "readback": rb, "calls": calls,
-            "answer_model": {"provider": final_res.provider, "model": final_res.model,
-                             "fallback": any_fallback, "fallback_reasons": all_fallback_reasons,
-                             "replayed": final_res.replayed},
+            "answer_model": ({"provider": final_res.provider, "model": final_res.model,
+                              "fallback": any_fallback, "fallback_reasons": all_fallback_reasons,
+                              "replayed": final_res.replayed} if final_res is not None else
+                             # every question was answered from the database: no answering call
+                             {"provider": F.DELIVERY_DATABASE, "model": "stored table cells", "fallback": False,
+                              "fallback_reasons": [], "replayed": False}),
             "chart_reading": {"enabled": chart_reader is not None, "events": chart_events},
             "times": times}
+
+
+def _database_answers(ext, thread: list[dict], chunks: dict) -> tuple[list[str], dict, dict]:
+    """Questions answered from one stored table cell (facts.lookup), each
+    checked by verify.verify_answers against that cell; only a clean
+    "answered" result is kept. Labels C1, C2, ... go to these cells first so
+    the answers keep them in the final pack."""
+    order: list[str] = []
+    answers, hits = {}, {}
+    for q in ext.questions:
+        h = F.lookup(q, chunks)
+        if h is None:
+            continue
+        cid = h["chunk_id"]
+        lab = f"C{(order.index(cid) if cid in order else len(order)) + 1}"
+        pk = A.Pack(thread=thread, questions=[q], instructions=_instructions_for(ext.instructions, [q]),
+                    ranked={q["qid"]: [cid]}, chunks=chunks, fixed_lab={cid: lab})
+        pk.kept = {q["qid"]: [cid]}
+        prompt = pk.build_prompt()
+        a = V.verify_answers({"answers": [F.answer_obj(q, h, lab)]}, pk, prompt, reduced=set(), fallback=False)[0]
+        if a["status"] != "answered" or _actionable_verify_problems(a):
+            continue                  # the cell did not pass the checks: RAG answers this question
+        if cid not in order:
+            order.append(cid)
+        answers[q["qid"]], hits[q["qid"]] = a, h
+    return order, answers, hits
 
 
 def _parse_extract(text: str, thread):

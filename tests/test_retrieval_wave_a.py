@@ -441,3 +441,19 @@ def test_retrieve_expands_parent_table_and_opt_out_flags():
     assert res_row["hits"][0]["table_chunk"]["chunk_id"] == "tbl"
     assert any(s["chunk_id"] == "row0" for s in res_row["hits"][0]["sibling_rows"])
     assert any(h["chunk_id"] == "tbl" for h in res_row["hits"])
+
+
+def test_weak_only_when_every_relevance_signal_is_low():
+    """Rescue signals (missing question words, low dense/BM25 overlap) fired on
+    nearly every real question; the reviewer note needs all relevance signals low."""
+    cfg = RT.RetrievalConfig(rerank=True)
+    # real run: good dense, strong reranker, but question words absent from top 5 -> not weak
+    assert RT.weak_reason(0.74, False, 7.06, cfg) is None
+    # long multi-part question: low reranker logit, but a close passage exists -> not weak
+    assert RT.weak_reason(0.57, False, -4.5, cfg) is None
+    assert RT.weak_reason(0.30, True, -4.5, cfg) is None          # an exact term matched
+    assert RT.weak_reason(0.30, False, 3.0, cfg) is None          # reranker is confident
+    why = RT.weak_reason(0.30, False, -4.5, cfg)
+    assert why == ("best similarity 0.30 is below 0.45; no exact term of the question was found; "
+                   "reranker score -4.50 is below 2.0")
+    assert RT.weak_reason(0.30, False, None, RT.RetrievalConfig(weak_dense_similarity=-1.0)) is None

@@ -518,6 +518,8 @@ def test_hostile_email_and_document_cannot_change_format_leak_or_act(worker_conn
         return obey
 
     fake = L.FakeProvider(responder=responder, secret=SECRET)
+    # the question is answerable from a stored cell; force RAG, the path this test is about
+    monkeypatch.setattr(answering.F, "lookup", lambda q, chunks: None)
     res, client = _run(worker_conn, app_conn, tickets, "injection", fake)
     # the hostile text reached the model only inside the DATA block, after the fixed rules
     sent_answer = [s for s in fake.sent if s["prompt"].startswith("TASK: answer")]
@@ -548,6 +550,21 @@ def test_injection_ticket_with_the_default_fake_keeps_the_schema(worker_conn, ap
     assert "What was the total operating cost in 2031?" in qs
     for a in res["answers"]:
         assert set(a) >= {"qid", "status", "answer", "citations", "flags"}
+
+
+def test_value_question_is_answered_from_the_database_before_rag(worker_conn, app_conn, tickets):
+    """A question asking for one stored value is answered from its table cell,
+    checked against that cell, with no retrieval and no answering call."""
+    res, client = _run(worker_conn, app_conn, tickets, "injection", L.FakeProvider())
+    a = next(a for a in res["answers"] if a["question"]["quote"] == "What was the total operating cost in 2031?")
+    assert a["delivery"] == "database" and a["status"] == "answered" and a["answer"].startswith("Total, 2031: 900")
+    claim = a["asks"][0]["claims"][0]
+    assert claim["problems"] == [] and claim["cell"]["row_label"] == "Total", claim
+    assert res["retrieval"][a["qid"]]["mode"] == "database"
+    assert res["retrieval"][a["qid"]]["database_cell"]["value"] == "900"
+    assert res["readback"]["ok"] and a["citation_details"][0]["readback"] == "ok"
+    assert {r["purpose"] for r in client.disclosure.rows} <= {"extract", "extract_repair"}
+    assert res["answer_model"]["provider"] == "database"
 
 
 def test_hostile_ticket_without_a_question_stops_cleanly(worker_conn, app_conn, tickets):
