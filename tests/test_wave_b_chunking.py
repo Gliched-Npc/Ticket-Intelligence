@@ -297,3 +297,20 @@ def test_non_running_page_title_kept_running_header_skipped():
     skipped = {s["block_id"] for s in info["skipped_blocks"]}
     assert {"a1", "b1"} <= skipped and "b2" not in skipped
     assert not any("Part two" in c.text for c in chunks)
+
+
+def test_continuation_paragraph_merged_across_layout_boxes():
+    doc = _doc([
+        [_b("a1", D.KIND_PARAGRAPH, "text", "The measured values rose across every", 100),
+         _b("a2", D.KIND_PARAGRAPH, "text", "group in the second period of the study.", 300),
+         _b("a3", D.KIND_PARAGRAPH, "text", "a new sentence never starts in lower case.", 500),
+         _b("a4", D.KIND_PARAGRAPH, "text", "A separate paragraph without a full stop", 700)],
+        [_b("b1", D.KIND_PARAGRAPH, "text", "continues on the next page but is not joined.", 100)],
+    ])
+    chunks, _ = _chunks(doc)
+    paras = {c.meta["block_id"]: c for c in chunks if c.kind == "paragraph"}
+    assert set(paras) == {"a1", "a3", "a4", "b1"}
+    assert paras["a1"].meta["continuation_blocks"] == ["a2"]
+    assert "every\ngroup in the second" in paras["a1"].text
+    assert "continuation_joined" in paras["a1"].quality_flags
+    assert "continuation_blocks" not in paras["a3"].meta

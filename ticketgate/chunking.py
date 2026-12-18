@@ -341,6 +341,13 @@ def semantic_split(sentences: list[str], counts: list[int], vecs: np.ndarray,
     return rec(0, len(sentences))
 
 
+def continues(prev: str, nxt: str) -> bool:
+    """The next block carries on the previous one's sentence: the previous
+    text ends without closing punctuation and the next starts in lower case."""
+    a, b = prev.rstrip(), nxt.lstrip()
+    return bool(a) and bool(b) and a[-1] not in ".!?:;\"'\u201d)]" and b[0].islower()
+
+
 def page_titles(doc: D.Document) -> set[str]:
     """Block ids of page-top titles the layout marked as a page header but
     whose text appears on no other page (a statement or section title, not a
@@ -437,19 +444,31 @@ def document_chunks(ticket_id: str, part_id: str, part_sha: str, doc: D.Document
             end = list_tail(i - 1, page, b)
             group = [b] + [items[k][1] for k in range(i, end + 1)]
             i = end + 1
+            n_list = len(group)
+            # a sentence cut by a layout box (column or box break) goes on in
+            # the next paragraph block of the page: join it
+            while i < len(items) and items[i][0].physical == page.physical \
+                    and items[i][1].kind == D.KIND_PARAGRAPH and continues(group[-1].text, items[i][1].text):
+                group.append(items[i][1])
+                i += 1
             raw = "\n".join(x.text for x in group)
             meta = {"block_id": b.block_id, "label": b.label, "heading_chain": hc,
                     "raw_text": raw, "split": None}
             flags = list(b.flags)
             bbox = b.bbox
             if len(group) > 1:
-                meta["list_blocks"] = [x.block_id for x in group]
-                flags = sorted({f for x in group for f in x.flags} | {"list_joined"})
+                if n_list > 1:
+                    meta["list_blocks"] = [x.block_id for x in group[:n_list]]
+                if len(group) > n_list:
+                    meta["continuation_blocks"] = [x.block_id for x in group[n_list:]]
+                flags = sorted({f for x in group for f in x.flags}
+                               | ({"list_joined"} if n_list > 1 else set())
+                               | ({"continuation_joined"} if len(group) > n_list else set()))
                 boxes = [x.bbox for x in group if x.bbox]
                 bbox = [min(x[0] for x in boxes), min(x[1] for x in boxes),
                         max(x[2] for x in boxes), max(x[3] for x in boxes)] if boxes else None
             chunks.append(_mk(ticket_id, part_id, part_sha,
-                              f"{b.block_id}:" + ("list" if len(group) > 1 else "para"), kind=K_PARAGRAPH,
+                              f"{b.block_id}:" + ("list" if n_list > 1 else "para"), kind=K_PARAGRAPH,
                               text=prefix + raw, provenance=b.provenance, document_key=doc.document_key,
                               page=page, bbox=bbox, flags=flags, meta=meta))
             continue
