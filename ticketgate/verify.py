@@ -1418,8 +1418,10 @@ def _token_unit_scale(text: str, n: dict) -> tuple[str, Decimal, str] | None:
 
 
 def _same_scaled_value(v1: Decimal, u1: tuple | None, s1: str,
-                       v2: Decimal, u2: tuple | None, s2: str, n2_token: dict | None = None) -> tuple[bool, bool]:
-    """Return (compatible_units, equal_after_scaling)."""
+                       v2: Decimal, u2: tuple | None, s2: str, n2_token: dict | None = None,
+                       n1_token: dict | None = None) -> tuple[bool, bool]:
+    """Return (compatible_units, equal_after_scaling). Rounding counts in either
+    direction (£5.2m agrees with £5,187k and £5,200k agrees with £5.2m)."""
     if u1 is not None and u2 is not None:
         if u1[0] != u2[0]:
             return False, False
@@ -1427,10 +1429,10 @@ def _same_scaled_value(v1: Decimal, u1: tuple | None, s1: str,
         sv2 = abs(v2) * u2[1]
         if sv1 == sv2:
             return True, True
-        if n2_token is not None:
-            scaled_1_to_2 = abs(v1) * u1[1] / u2[1]
-            if _rounds_to(n2_token, scaled_1_to_2):
-                return True, True
+        if n2_token is not None and "num_raw" in n2_token and _rounds_to(n2_token, sv1 / u2[1]):
+            return True, True
+        if n1_token is not None and "num_raw" in n1_token and _rounds_to(n1_token, sv2 / u1[1]):
+            return True, True
         return True, False
     if (s1 == "%") != (s2 == "%"):
         return False, False
@@ -1438,7 +1440,56 @@ def _same_scaled_value(v1: Decimal, u1: tuple | None, s1: str,
         return False, False
     if u2 is not None and u2[0] not in ("percent", "count") and u1 is None:
         return False, False
+    if u1 is None and u2 is None and v1 and v2 and s1 != "%":
+        # no unit on either side: values a thousand/million/billion apart are one amount
+        # written at two scales, not a conflict
+        lo, hi = sorted((abs(v1), abs(v2)))
+        if any(abs(hi / lo - f) <= f * Decimal("0.01") for f in (Decimal(10) ** 3, Decimal(10) ** 6, Decimal(10) ** 9)):
+            return False, False
     return True, abs(v1) == abs(v2)
+
+
+# Context words that make two numbers not comparable as one fact: an explicit
+# comparison (the other value is a different period or a change) ...
+_COMPARISON_RX = re.compile(
+    r"\b(?:vs\.?|versus|compared\s+(?:with|to)|relative\s+to|against|"
+    r"(?:up|down|rose|fell|rising|falling|increased|decreased|grew|dropped|moved|changed?)\s+from|"
+    r"from\s+[^.;\n]{0,40}?\bto\b|"
+    r"prior[\s-]+year|previous[\s-]+(?:year|period|quarter)|last[\s-]+year|year[\s-]+earlier|a\s+year\s+ago|"
+    r"same\s+period\s+last)\b", re.I)
+# ... or a different basis or standard for the same measure.
+_BASIS_RX = re.compile(
+    r"\b(?:ifrs|gaap|statutory|underlying|adjusted|restated|pro[\s-]?forma|constant\s+currency|"
+    r"like[\s-]for[\s-]like|organic|nominal|real\s+terms|cash\s+basis|accruals?\s+basis|budget(?:ed)?|"
+    r"forecast|outturn|estimate[sd]?|actuals?|plan(?:ned)?|target)\b", re.I)
+
+
+def _window(text: str, start: int, end: int, before: int = 45, after: int = 30) -> str:
+    """The text around one number, cut at line breaks."""
+    left = text[max(0, start - before):start].rsplit("\n", 1)[-1]
+    right = text[end:end + after].split("\n", 1)[0]
+    return left + " " + text[start:end] + " " + right
+
+
+def _is_comparison(ctx_text: str) -> bool:
+    return bool(_COMPARISON_RX.search(ctx_text or ""))
+
+
+def _basis(ctx_text: str) -> frozenset:
+    return frozenset(re.sub(r"[\s-]+", " ", m.group(0).casefold()) for m in _BASIS_RX.finditer(ctx_text or ""))
+
+
+def _not_comparable(src_ctx: str, other_ctx: str) -> bool:
+    """True when the two values must not be called a conflict: either side is
+    an explicit comparison, or the two name different bases/standards."""
+    return _is_comparison(src_ctx) or _is_comparison(other_ctx) or _basis(src_ctx) != _basis(other_ctx)
+
+
+# A flag ends with this when both sides name the same period, a known unit and
+# the same basis: a confirmed conflict (the status is downgraded and a repair asked).
+CONFIRMED_CONFLICT = "(same measure, period, unit and basis: confirmed)"
+FLAG_CONFIRMED_CONFLICT_DOWNGRADE = ("a confirmed source conflict was not reported: "
+                                     "status downgraded from answered to partly")
 
 
 def _lead_before(text: str, start: int) -> list[str]:
@@ -1476,6 +1527,11 @@ def _same_table(a_ch: dict | None, b_ch: dict | None) -> bool:
 
 def _period_tokens(text: str) -> set[str]:
     return {norm_period(m.group(0)) for m in _PERIOD_TOKEN_RX.finditer(norm_quote(text or ""))}
+
+
+def _confirmed(u1, u2, p1: set, p2: set) -> bool:
+    """Same scope: both sides carry a known unit and name exactly the same period(s)."""
+    return u1 is not None and u2 is not None and bool(p1) and p1 == p2
 
 
 def unreported_conflicts(a: dict, ctx: _Ctx) -> list[str]:
@@ -1568,23 +1624,33 @@ def unreported_conflicts(a: dict, ctx: _Ctx) -> list[str]:
                                 unit_scale(_unit_of(other_ch)) if other_ch is not None else None
                             )
                             compat, eq = _same_scaled_value(
-                                n["value"], n_unit, n["suffix"], o["value"], o_unit, o["suffix"], o_tok
+                                n["value"], n_unit, n["suffix"], o["value"], o_unit, o["suffix"], o_tok, n
                             )
                             if not compat or eq:
+                                continue
+                            src_ctx = _window(q_raw, n["start"], n["end"])
+                            other_ctx = _window(other_norm, m.start("v"), m.end("v"))
+                            if _not_comparable(src_ctx, other_ctx):
                                 continue
                             key = (src_label, n["value"], other_lab, o["value"])
                             if key in seen:
                                 continue
                             seen.add(key)
+                            o_line = other_norm[:m.start("v")].rsplit("\n", 1)[-1] + \
+                                other_norm[m.start("v"):].split("\n", 1)[0]
+                            confirmed = _confirmed(n_unit, o_unit, _period_tokens(q_raw), _period_tokens(o_line))
                             flags.append(f"{FLAG_UNREPORTED_CONFLICT}: {src_label} gives {n['raw']} after "
-                                         f"'{' '.join(lead)}', {other_lab} gives {m.group('v').strip()}")
+                                         f"'{' '.join(lead)}', {other_lab} gives {m.group('v').strip()}"
+                                         + (f" {CONFIRMED_CONFLICT}" if confirmed else ""))
 
             # Path B: metric/subject keywords + period across prose & KPI/table cells/charts on same page
             c_val = parse_operand(cl["value"]) if "value" in cl and cl["value"] else None
             c_unit = None
+            c_tok = None
             if "value" in cl and cl["value"]:
                 c_ns = numbers_in(norm_quote(cl["value"]))
                 if len(c_ns) == 1 and c_ns[0]["value"] is not None:
+                    c_tok = c_ns[0]
                     c_unit = _token_unit_scale(norm_quote(cl["value"]), c_ns[0])
             if c_unit is None:
                 c_unit = src_unit
@@ -1613,6 +1679,13 @@ def unreported_conflicts(a: dict, ctx: _Ctx) -> list[str]:
             ]))
             src_page = (src_ch["part_id"] if src_ch and "part_id" in src_ch else None,
                         src_ch["page_physical"] if src_ch else None)
+            q_hit = [qn for qn in numbers_in(q_masked) if qn["value"] is not None and qn["value"] == abs(c_val).normalize()]
+            src_ctx = " ".join([
+                cl["row_label"] if "row_label" in cl else "",
+                cl["column_header"] if "column_header" in cl else "",
+                cl["period"] if "period" in cl else "",
+                _window(q_raw, q_hit[0]["start"], q_hit[0]["end"]) if q_hit else q_raw,
+            ])
 
             for other_lab, other_ch, other_txt, other_in_prompt in candidates:
                 if other_lab == src_label or other_ch is None:
@@ -1665,16 +1738,21 @@ def unreported_conflicts(a: dict, ctx: _Ctx) -> list[str]:
                             continue
                         compat, eq = _same_scaled_value(
                             abs(c_val).normalize(), c_unit, "", abs(ov).normalize(), o_unit,
-                            o_tok["suffix"] if o_tok else "", o_tok
+                            o_tok["suffix"] if o_tok else "", o_tok, c_tok
                         )
                         if not compat or eq:
+                            continue
+                        other_ctx = " ".join([r_lbl, cell["column"]] + [str(x) for x in heads])
+                        if _not_comparable(src_ctx, other_ctx):
                             continue
                         key = (src_label, abs(c_val).normalize(), other_lab, abs(ov).normalize())
                         if key in seen:
                             continue
                         seen.add(key)
+                        confirmed = _confirmed(c_unit, o_unit, c_periods, cell_periods)
                         flags.append(f"{FLAG_UNREPORTED_CONFLICT}: {src_label} gives {cl['value'] or c_val}, "
-                                     f"{other_lab} ({A.clean(r_lbl)} / {cell['column']}) gives {cell['raw']}")
+                                     f"{other_lab} ({A.clean(r_lbl)} / {cell['column']}) gives {cell['raw']}"
+                                     + (f" {CONFIRMED_CONFLICT}" if confirmed else ""))
                 else:
                     hdr_ctx = ""
                     if "chart" in other_ch["meta"] and "caption" in other_ch["meta"]["chart"] \
@@ -1706,16 +1784,20 @@ def unreported_conflicts(a: dict, ctx: _Ctx) -> list[str]:
                             if c_unit is None or o_unit is None:
                                 continue
                             compat, eq = _same_scaled_value(
-                                abs(c_val).normalize(), c_unit, "", o["value"], o_unit, o["suffix"], o
+                                abs(c_val).normalize(), c_unit, "", o["value"], o_unit, o["suffix"], o, c_tok
                             )
                             if not compat or eq:
+                                continue
+                            if _not_comparable(src_ctx, _window(line, o["start"], o["end"]) + " " + hdr_ctx):
                                 continue
                             key = (src_label, abs(c_val).normalize(), other_lab, o["value"])
                             if key in seen:
                                 continue
                             seen.add(key)
+                            confirmed = _confirmed(c_unit, o_unit, c_periods, l_periods)
                             flags.append(f"{FLAG_UNREPORTED_CONFLICT}: {src_label} gives {cl['value'] or c_val}, "
-                                         f"{other_lab} gives {o['raw']}")
+                                         f"{other_lab} gives {o['raw']}"
+                                         + (f" {CONFIRMED_CONFLICT}" if confirmed else ""))
     return flags
 
 
@@ -1853,7 +1935,8 @@ def verify_answers(obj: dict, pack: A.Pack, prompt: str, *, reduced: set, fallba
         flags += ask_flags
         a["conflicts"], conf_flags, _ = check_conflicts(a, ctx)
         flags += conf_flags
-        flags += unreported_conflicts(a, ctx)
+        unreported = unreported_conflicts(a, ctx)
+        flags += unreported
         n_verified = sum(1 for k in a["asks"] for r in k["claims"] if r["verified"])
         has_verified_support = (n_verified > 0) or any("calc_verified" in k and k["calc_verified"] for k in a["asks"])
         # 3. status integrity
@@ -1876,6 +1959,9 @@ def verify_answers(obj: dict, pack: A.Pack, prompt: str, *, reduced: set, fallba
             a["status"] = "partly"
         if a["status"] == "answered" and any(not cf["verified"] for cf in a["conflicts"]):
             flags.append("a reported conflict could not be verified: status downgraded from answered to partly")
+            a["status"] = "partly"
+        if a["status"] == "answered" and any(f.endswith(CONFIRMED_CONFLICT) for f in unreported):
+            flags.append(FLAG_CONFIRMED_CONFLICT_DOWNGRADE)
             a["status"] = "partly"
         # 5. numbers in the answer text (including explicit scaled equivalents)
         masked, ignored = mask_non_quantities(a["answer"])
@@ -2103,6 +2189,9 @@ def _build_repair_candidates(a: dict, calcs: list[dict], dv: list[str], flags: l
             for pr in cf["problems"]:
                 cands.append({"category": "conflict", "ask_id": None, "citation": None, "detail": pr, "hint": None})
     for f in flags:
+        if f.startswith(FLAG_UNREPORTED_CONFLICT) and f.endswith(CONFIRMED_CONFLICT):
+            cands.append({"category": "unreported_conflict", "ask_id": None, "citation": None, "detail": f,
+                          "hint": "report both values with their citations in conflicts, or explain why they differ"})
         if f in (FLAG_UNCITED, FLAG_NO_CLAIM):
             cands.append({"category": "status_downgrade", "ask_id": None, "citation": None, "detail": f, "hint": None})
     return cands

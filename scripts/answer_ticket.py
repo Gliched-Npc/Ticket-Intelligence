@@ -13,6 +13,10 @@ Stages:
   2. extraction  per released PDF part (bytes through the release gate):
                  a frozen run whose pinned PDF hash matches -> bound as is;
                  else every page has a text layer -> NativeTextAdapter (in stage 3);
+                 per-page routes from the PDF screen (page_routes, when stored)
+                 decide which pages are scanned: TEXT/MIXED/BLANK pages are text
+                 pages, only SCANNED pages need OCR; screens without the field
+                 use the text-layer check as before;
                  else (scanned pages) -> the extraction controller (work/extract)
                  runs on it as a detached process with a time budget; its progress
                  file is polled; then audit --select and freeze; the new frozen run
@@ -190,6 +194,45 @@ def needs_ocr(data: bytes) -> dict:
     with a deadline (ticketgate.isolated); raises isolated.IsolatedFailure."""
     from ticketgate import isolated
     return isolated.pages_needing_ocr(data, TEXT_LAYER_MIN_CHARS)
+
+
+PAGE_ROUTES = ("TEXT", "MIXED", "SCANNED", "BLANK")
+
+
+def screen_page_routes(conn, user: str, ticket: str, part_id: str) -> dict | None:
+    """The per-page routes the PDF screen stored for this part (result ->
+    'page_routes'), or None for screens written before the field existed or
+    whose routing failed."""
+    import uuid
+    row = conn.execute(
+        "SELECT s.result -> 'page_routes' FROM tg.pdf_screens s "
+        "JOIN tg.ticket_access x ON x.ticket_id = s.ticket_id AND x.user_id = %s "
+        "WHERE s.ticket_id = %s AND s.part_id = %s ORDER BY s.created_at DESC LIMIT 1",
+        (user, uuid.UUID(ticket), uuid.UUID(part_id))).fetchone()
+    return row[0] if row is not None else None
+
+
+def hybrid_pages(info: dict, page_routes) -> dict:
+    """Which pages need OCR. A valid page_routes from the screen ({"n_pages",
+    "pages": [{"page", "route"}, ...], ...}, one known route per page) decides
+    per page: only SCANNED pages need OCR, TEXT/MIXED/BLANK pages are read from
+    the text layer. Anything else (absent, None, other page count, unknown
+    route): the text-layer check's own pages_needing_ocr, exactly as before."""
+    n = info["n_pages"]
+    if not (isinstance(page_routes, dict) and "n_pages" in page_routes and page_routes["n_pages"] == n
+            and "pages" in page_routes and isinstance(page_routes["pages"], list)):
+        return info
+    by_page = {}
+    for pg in page_routes["pages"]:
+        if not (isinstance(pg, dict) and "page" in pg and "route" in pg and pg["route"] in PAGE_ROUTES):
+            return info
+        by_page[pg["page"]] = pg["route"]
+    if sorted(by_page) != list(range(1, n + 1)):
+        return info
+    routes = [by_page[i] for i in range(1, n + 1)]
+    ocr = [i for i in range(1, n + 1) if by_page[i] == "SCANNED"]
+    return dict(info, pages_needing_ocr=ocr, page_routes=routes,
+                text_pages=[i for i in range(1, n + 1) if i not in ocr])
 
 
 def run_controller(data: bytes, sha: str, budget_s: float, poll_s: float = 10.0) -> str:
@@ -421,7 +464,7 @@ def main() -> int:
                 frozen_bound.append(known[sha])
                 continue
             try:
-                info = needs_ocr(data)
+                info = hybrid_pages(needs_ocr(data), screen_page_routes(conn, args.user, ticket, p.part_id))
             except IsolatedFailure as e:
                 # not read here; build_index records the part as not read with its own reason
                 routes[p.part_id] = {"filename": p.filename, "sha256": sha, "route": f"not read: {e}"}
@@ -436,7 +479,9 @@ def main() -> int:
             routes[p.part_id]["run"] = os.path.relpath(d, PROJECT_ROOT)
             frozen_bound.append(d)
         for pid, r in routes.items():
-            log(f"extraction: {r['filename']}: {r['route']}")
+            per_page = (f" (per page: {len(r['pages_needing_ocr'])} scanned pages OCR, "
+                        f"{len(r['text_pages'])} text pages from the text layer)") if "text_pages" in r else ""
+            log(f"extraction: {r['filename']}: {r['route']}{per_page}")
         stage_s["extraction"] = round(time.perf_counter() - t0, 3)
         RC.write_extraction_summary(out_dir, routes, stage_s)
         # 3. build
