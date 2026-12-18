@@ -1059,3 +1059,16 @@ Tests: backend 913 passed, 4 skipped; UI 70 passed, 1 skipped (clamd).
 Not fixed: SOPS summary table reading (phantom column, prior-year values under
 a repeated header; extraction); the page-17 graphic-vs-text conflict is still
 only caught if the graphic is cited; the weak-retrieval note.
+
+### Fresh run after the verdict fixes `20261218T125203Z-f9906d` (18 Dec)
+
+8 answered / 1 partly / 0 abstain (85 min; extraction 70 min). Q2, Q6, Q7 now
+answered through the general fixes; Q5 lost its false conflict flag; Q8
+clean. Tailoring scan: no document strings, pages or values in any logic;
+only generic finance words (outturn, estimate, restated... in the conflict
+stop list; GDP/CPI as acronyms). Open (user: not now):
+- Q4 partly, a fair downgrade: the balance-sheet table's second reading is
+  shifted one row (`alternate_row` misaligned), the model mixed the readings,
+  cited a wrong row and dropped the signs. General defect in row alignment.
+- Q2 still has possible-conflict flags against values in a chart whose text
+  is one long line (flags only, no downgrade).
