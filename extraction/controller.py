@@ -8,6 +8,7 @@ so re-running the same command resumes where it stopped. One controller at a tim
 
   python -I controller.py --run RUN_DIR --pdf PDF [--budget-hours 10] [--pages 3,5] [--stage2-all]
 --pages limits OCR to a test subset (every page is still accounted for and routed).
+--no-charts skips the local chart reads (stage-2 model, prompt "Chart Recognition:").
 --stage2-all (test only) sends every table to stage 2 and records what the rules alone
 would have done, to measure what the skip rule would have missed.
 """
@@ -70,6 +71,28 @@ def text_layer_words(page):
     return words
 
 
+def text_page_stage1(run, p, route, page):
+    """TEXT / BLANK page: the same words.json + stage1.json + tables.json shape as an
+    OCR page (lines from the text layer, 150-DPI pixels, no models run), so every page of
+    a run is read the same way. words.json "source" is "text_layer" (reread skips it)."""
+    import analyse as A, tables_rebuild as T
+    if C.stage1_valid(run, p) and C.analysis_valid(run, p):
+        return
+    s = C.STAGE1_DPI / 72
+    W, H = (round(v * s) for v in page.get_size())
+    lines = T.text_layer_lines(text_layer_words(page) if route == "TEXT" else [], s)
+    C.atomic_write(C.page_dir(run, p) / "words.json", {"page": p, "source": "text_layer", "image": None,
+                                                       "size": [W, H], "lines": lines})
+    C.atomic_write(C.page_dir(run, p) / "stage1.json", {
+        "page": p, "stage1_hash": C.stage1_hash(), "finished": C.now_iso(), "source": "text_layer", "route": route,
+        "orientation": {"classifier_label": None, "score": None, "applied_transpose": "none", "guard": None,
+                        "note": "text-layer page: no image, not classified"},
+        "size_upright_150": [W, H], "layout_regions": [], "tables": [], "charts": [],
+        "printed_label": None, "printed_label_source": "not_read: text-layer page", "n_ocr_lines": len(lines),
+        "model_calls": 0, "vram_peak_over_baseline_mb": None, "timings": {"total_s": 0.0}})
+    A.analyse_page(run, p)
+
+
 # ---------------------------------------------------------------- workers
 def run_worker(run, py, script, arg_obj, tag, env_extra):
     jf = run / "queue" / f"{tag}.json"; C.atomic_write(jf, arg_obj)
@@ -97,13 +120,18 @@ def stage1_needed(run, pages):
     return out
 
 
-def stage2_jobs(run, pages, force_all):
+def stage2_jobs(run, pages, force_all, charts=True):
+    import stage2_worker as S2
     jobs = []
     for p in pages:
         an = C.analysis_valid(run, p)
         for t in (an or {}).get("tables", []):
             if (t["decision"]["stage2"] or force_all) and not C.stage2_valid(run, p, t):
                 jobs.append({"page": p, "table_id": t["table_id"], "forced": force_all and not t["decision"]["stage2"]})
+        s1 = C.stage1_valid(run, p) if charts else None
+        for c in (s1["charts"] if s1 else []):  # chart regions: read locally by the stage-2 model
+            if c["label"] in S2.CHART_READ_LABELS and not S2.chart_read_valid(run, p, c):
+                jobs.append({"page": p, "chart_region": c["region"]})
     return jobs
 
 
@@ -119,6 +147,7 @@ def main():
     ap.add_argument("--budget-hours", type=float, default=C.DEFAULT_BUDGET_HOURS)
     ap.add_argument("--pages", default=None, help="test subset, e.g. 3,5,6")
     ap.add_argument("--stage2-all", action="store_true")
+    ap.add_argument("--no-charts", action="store_true", help="do not read chart regions with the local stage-2 model")
     a = ap.parse_args()
     run = pathlib.Path(a.run); run.mkdir(parents=True, exist_ok=True)
     if (run / "FROZEN.json").exists():  # a frozen run is never written again
@@ -236,7 +265,7 @@ def _main(a, run):
     # 3. stage 2 in page order
     C.update_progress(run, {"stage": "stage2"})
     starts = 0
-    while (jobs := stage2_jobs(run, subset, a.stage2_all)) and starts < MAX_WORKER_STARTS:
+    while (jobs := stage2_jobs(run, subset, a.stage2_all, not a.no_charts)) and starts < MAX_WORKER_STARTS:
         starts += 1
         if run_worker(run, PY_TORCH, "stage2_worker.py", jobs, "stage2", {}) == 5:
             print("code changed since start; stopped"); return 5
@@ -261,12 +290,13 @@ def _main(a, run):
                                 "sent_by_test_mode_only": s2["sent_by_test_mode_only"], "unresolved": s2["unresolved"],
                                 "row_check_flags": len(s2["row_check"] or []), "arithmetic": s2["arithmetic"]["status"],
                                 "compare_with_stage1": s2["compare_with_stage1"]}})
-    for p in pages:  # text-layer and blank pages get a result too (never dropped)
+    for p in pages:  # text-layer and blank pages get a result too (never dropped), in the same files as OCR pages
         rec = C.load_record(run, p)
         if rec.get("route") in ("TEXT", "BLANK"):
+            text_page_stage1(run, p, rec["route"], pdf[p - 1])
             A.finalise_page(run, p)
     C.atomic_write(run / "tables_summary.json", summary)
-    left = [p for p in subset if C.load_record(run, p)["status"] != "done"]
+    left = [p for p in subset if C.load_record(run, p)["status"] not in ("done", "done_text_layer", "blank")]
     if left:
         C.update_progress(run, {"stage": f"incomplete: {len(left)} OCR pages not done (see errors); re-run to resume"})
         C.log_event(run, f"controller stopped incomplete: pages not done {left[:30]}")

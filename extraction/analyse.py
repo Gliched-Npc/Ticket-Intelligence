@@ -15,11 +15,13 @@ import tables_rebuild as T
 
 
 def analyse_page(run, p):
-    import numpy as np
-    from PIL import Image
     s1 = C.stage1_valid(run, p)
     w = C.read_json(C.page_dir(run, p) / "words.json")
-    gray = np.asarray(Image.open(C.page_dir(run, p) / "page150_upright.png").convert("L"))
+    gray = None
+    if s1["tables"]:  # the page image is only needed for the ink probe inside tables (a text-layer page has none)
+        import numpy as np
+        from PIL import Image
+        gray = np.asarray(Image.open(C.page_dir(run, p) / "page150_upright.png").convert("L"))
     tables = []
     for t in s1["tables"]:
         tb = T.rebuild(t["box_upright_150"], w["lines"], t["stage1_table_model_html"], gray)
@@ -104,8 +106,15 @@ def finalise_page(run, p, stage2_all=False):
     an = C.analysis_valid(run, p)
     missing = []
     if s1 and an:
-        res["ocr"] = {"source": "ocr", "file": "words.json", "n_lines": s1["n_ocr_lines"], "orientation": s1["orientation"]}
-        res["charts"] = s1["charts"]
+        res["ocr"] = {"source": s1["source"] if "source" in s1 else "ocr", "file": "words.json", "n_lines": s1["n_ocr_lines"], "orientation": s1["orientation"]}
+        import stage2_worker as S2
+        res["charts"] = []
+        for c in s1["charts"]:  # a local chart read, when there is a current one, rides along (approximate)
+            r = S2.chart_read_valid(run, p, c)
+            res["charts"].append(dict(c, local_read=None if r is None else {
+                "source": "ocr", "model": r["model"], "prompt": r["prompt"], "rows": r["rows"], "raw": r["raw"],
+                "flags": r["flags"], "unresolved": r["unresolved"], "file": f"charts/region{c['region']}_read.json",
+                "quality": "approximate, local model read"}))
         res["tables"] = []
         for t in an["tables"]:
             tb = t["rebuild"]
@@ -127,15 +136,21 @@ def finalise_page(run, p, stage2_all=False):
                     g = max(T.otsl_grid(raw) or [[]], key=len)
                     rows = T.grid_reading(g)
                     leaf = tb.get("header_leaf_value_columns")
+                    n_grid = max((len(r) for r in g), default=0)
+                    head_n, s2_labels = T.grid_header_labels(rows)
                     entry["stage2"] = {
                         "reader": s2["model"] + " at %d DPI" % s2["dpi"], "source": "ocr",
                         "escalation_reason": t["decision"]["decision"],
                         "sent_by_test_mode_only": not t["decision"]["stage2"],
                         "attempts": s2["attempts"], "unresolved": s2["unresolved"],
-                        "grid_rows": len(g), "grid_columns": max((len(r) for r in g), default=0),
-                        "column_count_vs_header": (f"grid {max((len(r) for r in g), default=0)} vs header {tb.get('header_columns_total')}"),
-                        "row_check": T.grid_row_check(rows, leaf) if leaf else None,
-                        "arithmetic": T.arithmetic(rows, [c for c in (g[0][1:] if g else [])]),
+                        "grid_rows": len(g), "grid_columns": n_grid,
+                        "column_count_vs_header": f"grid {n_grid} vs header {tb['header_columns_total'] if 'header_columns_total' in tb else None}",
+                        # label column + value columns on both sides; None when stage 1 read no header
+                        "columns_match_header": (n_grid == tb["header_columns_total"]
+                                                 if "header_columns_total" in tb and n_grid else None),
+                        "header_rows": head_n, "column_labels": s2_labels,
+                        "row_check": T.grid_row_check(rows[head_n:], leaf) if leaf else None,
+                        "arithmetic": T.arithmetic(rows, s2_labels),
                         "rows": rows, "compare_with_stage1": compare(tb.get("rows", []), rows)}
             else:
                 entry["stage2"] = "skipped: stage 1 accepted, rules passed"

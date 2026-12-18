@@ -26,7 +26,7 @@ def build_models():
     d = lambda n: str(M / n)
     cfg = load_pipeline_config("table_recognition_v2")
     cfg["SubModules"]["TableOrientationClassify"]["model_dir"] = d("PP-LCNet_x1_0_doc_ori")
-    pipe = TableRecognitionPipelineV2(
+    kw = dict(
         layout_detection_model_name="PP-DocLayout-L", layout_detection_model_dir=d("PP-DocLayout-L"),
         table_classification_model_name="PP-LCNet_x1_0_table_cls", table_classification_model_dir=d("PP-LCNet_x1_0_table_cls"),
         wired_table_structure_recognition_model_name="SLANeXt_wired", wired_table_structure_recognition_model_dir=d("SLANeXt_wired"),
@@ -38,8 +38,68 @@ def build_models():
         text_detection_model_name="PP-OCRv5_server_det", text_detection_model_dir=d("PP-OCRv5_server_det"),
         text_recognition_model_name="PP-OCRv5_server_rec", text_recognition_model_dir=d("PP-OCRv5_server_rec"),
         paddlex_config=cfg)
+    try:  # predict() never uses the page-level orientation / unwarping sub-pipeline: do not load it
+        pipe = TableRecognitionPipelineV2(use_doc_orientation_classify=False, use_doc_unwarping=False, **kw)
+    except TypeError:  # a paddleocr without these constructor options
+        pipe = TableRecognitionPipelineV2(**kw)
     clf = DocImgOrientationClassification(model_name="PP-LCNet_x1_0_doc_ori", model_dir=d("PP-LCNet_x1_0_doc_ori"))
     return pipe, clf
+
+
+def orientation_decision(label, score, vshare):
+    """(rotation to apply, agrees with the pixel detector, guard text or None).
+
+    The pixel detector only tells sideways (90/270) from not sideways (0/180).
+    90/270: applied unless the score is low AND the detector disagrees.
+    180: the detector cannot confirm it, so a low-score 180 is never applied,
+    and a 180 on a page the detector sees as sideways is contradicted."""
+    sideways = vshare >= C.VERTICAL_SHARE_ROTATED
+    agree = (label in (90, 270)) == sideways
+    low = score < C.ORIENT_MIN_SCORE
+    if label == 0:
+        return 0, agree, None
+    if label == 180 and (low or not agree):
+        why = ("the pixel detector cannot confirm 180" if low and agree else
+               f"the pixel detector sees sideways text (vertical share {vshare})")
+        return 0, agree, f"not rotated: classifier 180 deg at score {score:.2f}; {why}"
+    if low and not agree:
+        return 0, agree, (f"not rotated: classifier {label} deg at score {score:.2f} < {C.ORIENT_MIN_SCORE} and the "
+                          f"pixel detector disagrees (vertical share {vshare})")
+    return label, agree, None
+
+
+def estimate_skew(ink, max_deg=5.0, step=0.25, min_gain=0.02):
+    """Small skew of text lines in degrees (positive: lines fall to the right, image y down),
+    by the sharpest row projection over sheared ink. ink: 2-D bool array. 0.0 when the
+    best angle does not beat level by min_gain (no clear lines, or already level)."""
+    import numpy as np
+    ys, xs = np.nonzero(ink)
+    if len(xs) < 50:
+        return 0.0
+    k = max(1, len(xs) // 200_000)              # subsample big pages
+    ys, xs = ys[::k].astype(float), xs[::k].astype(float)
+    xs -= xs.mean()
+    def sharp(a):
+        rows = np.round(ys - xs * np.tan(np.radians(a))).astype(int)
+        h = np.bincount(rows - rows.min())
+        return float((h.astype(float) ** 2).sum())
+    angles = np.arange(-max_deg, max_deg + step / 2, step)
+    scores = [sharp(a) for a in angles]
+    best = int(np.argmax(scores))
+    level = sharp(0.0)
+    if scores[best] <= level * (1 + min_gain):
+        return 0.0
+    return round(float(angles[best]), 2)
+
+
+def merge_text_layer(ocr_lines, regions, text_layer):
+    """MIXED page, one words.json: OCR lines inside the image regions plus the
+    text-layer lines outside them (each line keeps "source"), top to bottom."""
+    ocr = [dict(l, source="ocr") for l in ocr_lines if any(T.inside(l["box"], r) for r in regions)]
+    tl = T.text_layer_lines(text_layer["words"] if text_layer else [], C.STAGE1_DPI / 72,
+                            first_id=max([l["id"] for l in ocr_lines], default=-1) + 1)
+    tl = [l for l in tl if not any(T.inside(l["box"], r) for r in regions)]
+    return sorted(ocr + tl, key=lambda l: (l["box"][1], l["box"][0]))
 
 
 def pixel_vertical_share(page):
@@ -96,17 +156,19 @@ def process(page_no, run, pdf, pipe, clf, vs, base):
     j = list(clf.predict(str(raw_png)))[0].json["res"]; calls += 1
     label, score = int(j["label_names"][0]), float(j["scores"][0])
     vshare = pixel_vertical_share(page)
-    agree = (label in (90, 270)) == (vshare >= C.VERTICAL_SHARE_ROTATED)
-    # guard: a low-confidence rotation that the pixel detector contradicts is not applied
-    guard = label != 0 and score < C.ORIENT_MIN_SCORE and not agree
-    applied = 0 if guard else label
+    applied, agree, guard = orientation_decision(label, score, vshare)
     fix = {0: None, 90: Image.Transpose.ROTATE_90, 180: Image.Transpose.ROTATE_180, 270: Image.Transpose.ROTATE_270}[applied]
     up = img.transpose(fix) if fix is not None else img
     up_png = pdir / "page150_upright.png"; up.save(up_png); raw_png.unlink()
     orient = {"classifier_label": label, "score": round(score, 4), "applied_transpose": fix.name if fix is not None else "none",
               "pixel_vertical_share": vshare, "agree_with_pixel_detector": agree, "low_score": score < C.ORIENT_MIN_SCORE,
-              "guard": (f"not rotated: classifier {label} deg at score {score:.2f} < {C.ORIENT_MIN_SCORE} and the pixel "
-                        f"detector disagrees (vertical share {vshare})") if guard else None}
+              "guard": guard}
+    # skew is measured and recorded, not applied: line boxes must stay in the frame other readers
+    # re-render from the PDF (rotation by the transpose only); a page skewed >= 0.5 deg is flagged
+    import numpy as np
+    skew = estimate_skew(np.asarray(up.convert("L"))[::2, ::2] < 128)
+    orient["skew_deg"] = skew
+    orient["skew_flag"] = abs(skew) >= 0.5
     tm["orientation_s"] = round(time.perf_counter() - t, 3)
     W, H = up.size
     regions = None
@@ -120,7 +182,7 @@ def process(page_no, run, pdf, pipe, clf, vs, base):
         use_textline_orientation=False))[0]; calls += 1
     lines = lines_from_ocr(ocr)
     if regions is not None and fix is None:
-        lines = [l for l in lines if any(T.inside(l["box"], r) for r in regions)]
+        lines = merge_text_layer(lines, regions, C.read_json(pdir / "text_layer.json"))
     tm["ocr_s"] = round(time.perf_counter() - t, 3)
     # layout + table structure, fed the same OCR
     t = time.perf_counter()
@@ -187,6 +249,9 @@ def main():
     if man.get("stage1_hash") != C.stage1_hash():  # code edited on disk since the controller started: do not mix versions
         C.log_event(run, f"stage1_worker.py refused to start: stage1_hash {C.stage1_hash()} != manifest {man.get('stage1_hash')} (code changed mid-run)")
         sys.exit(5)
+    todo = [p for p in pages if not C.stage1_valid(run, p)]
+    if not todo:  # every queued page is already done: no model load, no VRAM baseline wait
+        C.log_event(run, f"stage1 worker pid {os.getpid()}: nothing to do"); return
     pdf = pdfium.PdfDocument(man["pdf"])
     vs = VramSampler(); time.sleep(1.0); base = vs.measure_baseline(2.0)["baseline_mb"]
     pipe, clf = build_models()

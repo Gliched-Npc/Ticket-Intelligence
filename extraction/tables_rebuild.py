@@ -100,6 +100,33 @@ def line_tokens(line):
     return toks
 
 
+def text_layer_lines(words, scale, first_id=0):
+    """Text-layer words ({"text", "box_pt"}, in the text layer's order) as OCR-style lines
+    ({"id", "text", "score", "box", "words", "source"}) in pixels at `scale` px per pt.
+    A new line starts when the next word is not on the same baseline (centre moves more
+    than half a height), runs backwards, or leaves a gap wider than 1.5 heights (a column
+    gap). Later words carry a leading space segment, as OCR words do."""
+    lines, cur = [], []
+    def flush():
+        if cur:
+            box = [min(w[1][0] for w in cur), min(w[1][1] for w in cur),
+                   max(w[1][2] for w in cur), max(w[1][3] for w in cur)]
+            lines.append({"id": first_id + len(lines), "text": " ".join(w[0] for w in cur), "score": 1.0,
+                          "box": box, "source": "text_layer",
+                          "words": [{"text": (" " if k else "") + t, "box": b} for k, (t, b) in enumerate(cur)]})
+            cur.clear()
+    for w in words:
+        b = [v * scale for v in w["box_pt"]]
+        if cur:
+            p = cur[-1][1]
+            h = max(p[3] - p[1], b[3] - b[1], 1e-6)
+            if abs((p[1] + p[3]) / 2 - (b[1] + b[3]) / 2) > 0.5 * h or b[0] < p[0] or b[0] - p[2] > 1.5 * h:
+                flush()
+        cur.append((w["text"], b))
+    flush()
+    return lines
+
+
 def inside(box, region, slack=4):
     cx, cy = (box[0] + box[2]) / 2, (box[1] + box[3]) / 2
     return region[0] - slack <= cx <= region[2] + slack and region[1] - slack <= cy <= region[3] + slack
@@ -134,10 +161,10 @@ def rebuild(table_box, lines, pred_html=None, gray=None):
         lt = []
         for t in line_tokens(l):
             lt.extend(_split_glued(t) if t["kind"] == "text" else [t])
-        # header fragment: a number that directly follows a word in the value area ("under IFRS 4",
+        # header fragment: a number that directly follows a word in the value area ("Standard 4",
         # "Note 7") belongs to that phrase, not to a data cell. Raw text kept; kind becomes text.
-        # Also "Within 1 year", "31 March 2025" (number then word, in the value area) and
-        # "Scope 1 emissions" (number between two words, anywhere).
+        # Also "Within 1 year", "30 June 2030" (number then word, in the value area) and
+        # "Phase 1 results" (number between two words, anywhere).
         lh = (l["box"][3] - l["box"][1]) or 10
         word = lambda t: t is not None and t["kind"] == "text" and re.search(r"[A-Za-z]{2,}", t["text"])
         close = lambda a, b: b["box"][0] - a["box"][2] <= 1.0 * lh
@@ -192,7 +219,10 @@ def rebuild(table_box, lines, pred_html=None, gray=None):
             vrows[-1].append(t)
         else:
             vrows.append([t])
-    first = next((i for i, r in enumerate(vrows) if sum(x["kind"] != "dash_empty" for x in r) >= 2), None)
+    filled = [sum(x["kind"] != "dash_empty" for x in r) for r in vrows]
+    # body starts at the first row with >= 2 values; a one-value-column table (>= 2 such rows) at its first value row
+    need = 2 if any(n >= 2 for n in filled) else (1 if sum(n >= 1 for n in filled) >= 2 else 2)
+    first = next((i for i, n in enumerate(filled) if n >= need), None)
     if first is None:
         out["flags"].append("no_body_rows")
         return out
@@ -229,8 +259,12 @@ def rebuild(table_box, lines, pred_html=None, gray=None):
     body = [r for r in vrows if min(x["box"][1] for x in r) >= body_top - 2]
     rows = [{"own": r, "vals": list(r), "yc": _median([yc(x) for x in r]), "stacked": []} for r in body]
     merged = set()
+    dash_row = lambda r: all(x["kind"] == "dash_empty" for x in r["own"])
     for i, r in enumerate(rows):
-        nb = [j for j in (i - 1, i + 1) if 0 <= j < len(rows) and j not in merged and len(rows[j]["own"]) > len(r["own"])
+        if dash_row(r):  # a row printed as dashes is a row of empty cells, never a second line of another row
+            continue
+        nb = [j for j in (i - 1, i + 1) if 0 <= j < len(rows) and j not in merged and not dash_row(rows[j])
+              and len(rows[j]["own"]) > len(r["own"])
               and abs(rows[j]["yc"] - r["yc"]) <= STACK_GAP * h]
         for j in sorted(nb, key=lambda j: -len(rows[j]["own"])):
             taken = {col_of(x) for x in rows[j]["own"]}
@@ -251,7 +285,7 @@ def rebuild(table_box, lines, pred_html=None, gray=None):
                 text_rows.append({"yc": yc(t), "label_toks": [t], "own": [], "vals": [], "stacked": []})
     allrows = sorted(rows + text_rows, key=lambda r: r["yc"])
     # 5. header leaf columns: header words mapped onto the value columns
-    # header words -> phrases (same OCR line, gap <= 1 height), so "As stated" / "under IFRS 4" map as
+    # header words -> phrases (same OCR line, gap <= 1 height), so "As stated" / "under Standard 4" map as
     # units. A phrase ending left of the first value column is label-column header text.
     zone = [t for t in toks if t["box"][3] <= body_top + 2]
     phrases = []
@@ -265,7 +299,7 @@ def rebuild(table_box, lines, pred_html=None, gray=None):
     label_phr = [q for q in phrases if q["box"][2] <= label_right]
     phrases = [q for q in phrases if q["box"][2] > label_right]
     def map_head():
-        col_head = [[] for _ in cols]; spanning, orphans = [], []
+        col_head = [[] for _ in cols]; spanning, span_cols, orphans = [], [], []
         def hits(t):
             ov = [max(0, min(t["box"][2], c[1]) - max(t["box"][0], c[0])) for c in cols]
             return [j for j, o in enumerate(ov) if o > 0.3 * min(t["box"][2] - t["box"][0], cols[j][1] - cols[j][0])]
@@ -275,7 +309,7 @@ def rebuild(table_box, lines, pred_html=None, gray=None):
         for t in sorted(units, key=lambda t: (t["box"][1], t["box"][0])):
             hit = hits(t)
             if len(hit) >= 2:
-                spanning.append(t["text"])
+                spanning.append(t["text"]); span_cols.append((t["text"], hit))
             elif len(hit) == 1:
                 col_head[hit[0]].append(t["text"])
             else:
@@ -286,16 +320,16 @@ def rebuild(table_box, lines, pred_html=None, gray=None):
                 orph[-1][1] = max(orph[-1][1], t["box"][2]); orph[-1][2].append(t["text"])
             else:
                 orph.append([t["box"][0], t["box"][2], [t["text"]]])
-        return col_head, spanning, orph
-    col_head, spanning, orph = map_head()
+        return col_head, spanning, orph, span_cols
+    col_head, spanning, orph, span_cols = map_head()
     # a header with no data under it, lying between value columns, is a column whose cells OCR did not
     # read (often all dashes): give it a slot so the ink probe can look at its cells
     inner = [o for o in orph if cols[0][0] < (o[0] + o[1]) / 2 < cols[-1][1]]
     out["header_only_columns"] = [" ".join(o[2]) for o in inner]
     if inner:
         cols = sorted(cols + [[o[0], o[1]] for o in inner])
-        col_head, spanning, orph = map_head()
-    col_labels = [" ".join(x) for x in col_head]
+        col_head, spanning, orph, span_cols = map_head()
+    col_labels = super_header_labels([" ".join(x) for x in col_head], span_cols)
     n_leaf = sum(1 for x in col_head if x) + len(orph)
     out.update({"header_leaf_value_columns": n_leaf, "header_columns_total": n_leaf + 1,
                 "column_header_labels": col_labels, "header_spanning_labels": spanning,
@@ -373,6 +407,20 @@ def rebuild(table_box, lines, pred_html=None, gray=None):
     return out
 
 
+def super_header_labels(col_labels, span_cols):
+    """Repeated child labels (each group has "Q1 | Q2 | Total") get the spanning
+    headers above them, top first ("GroupA Q1"). Unique labels are left as read.
+    span_cols: (text, [column indexes it covers]) in top-to-bottom order."""
+    keys = [" ".join((x or "").casefold().split()) for x in col_labels]
+    out = list(col_labels)
+    for j, lab in enumerate(col_labels):
+        if keys[j] and keys.count(keys[j]) > 1:
+            sup = [txt for txt, hit in span_cols if j in hit]
+            if sup:
+                out[j] = " ".join(sup + [lab])
+    return out
+
+
 def ink_probe(gray, cols, j, yc, h):
     """Ink in an empty cell slot (column j's x-range, row band yc +/- 0.4h), clipped away from the
     neighbouring columns. mark: none | dash_mark (short flat stroke: read as an empty cell, value kept None)
@@ -408,7 +456,7 @@ def _close(total, parts, dec):
 
 
 RATIO_HEADER = re.compile(r"%|\bper\s*cent\b|\bpercent(?:age)?\b", re.I)
-# A row that breaks down the row above ("Of which: staff costs") is part of
+# A row that breaks down the row above ("Of which: item costs") is part of
 # that row, not another addend of the total.
 SUB_ROW = re.compile(r"^\W*(?:(?:of\s+which|of\s+whom|including|includes)\b|incl\.)", re.I)
 
@@ -442,6 +490,7 @@ def arithmetic(rows, col_labels):
     is_sub = [bool(SUB_ROW.search(r["label"] or "")) for r in rows]
     ncol = max((len(v) for v in vals), default=0)
     checks = []
+    inner = {}  # (row, col) of a total explained by earlier totals -> every total row inside it
     for i in range(len(rows)):
         if not is_total[i]:
             continue
@@ -457,7 +506,13 @@ def arithmetic(rows, col_labels):
                 k -= 1
             if len(block) >= 2:
                 cands.append(("block", block))
-            prev = [(k, vals[k][j]) for k in range(i - 1, -1, -1) if is_total[k] and vals[k][j] is not None]
+            # earlier totals, newest first; a subtotal already summed into a later
+            # total above this row is inside it and is not counted again
+            prev, skip = [], set()
+            for k in range(i - 1, -1, -1):
+                if is_total[k] and vals[k][j] is not None and k not in skip:
+                    prev.append((k, vals[k][j]))
+                    skip |= inner[(k, j)] if (k, j) in inner else set()
             for n in (2, 3):
                 if len(prev) >= n:
                     cands.append((f"prev{n}_totals", prev[:n]))
@@ -470,6 +525,10 @@ def arithmetic(rows, col_labels):
                 res.append((name, ok, s, parts))
             good = next((x for x in res if x[1]), None)
             best = good or min(res, key=lambda x: abs(x[2] - tot[0]))
+            if good and good[0].startswith("prev"):
+                inner[(i, j)] = set()
+                for k, _ in good[3]:
+                    inner[(i, j)] |= {k} | (inner[(k, j)] if (k, j) in inner else set())
             checks.append({"dir": "row", "row": i, "col": j, "label": rows[i]["label"][:60], "total": tot[0],
                            "sum": round(best[2], 6), "method": best[0], "pass": bool(good),
                            "addend_cells": [[k, j] for k, _ in best[3]]})
@@ -556,6 +615,34 @@ def grid_reading(g):
     return rows
 
 
+def grid_header_labels(rows):
+    """Stage-2 header: the leading grid rows whose filled cells are all words or
+    periods (no values). Returns (number of header rows, one label per value
+    column). An empty cell right of a filled one in a header row that does not
+    fill every column is the spanned part of that cell, so a group label is
+    carried over its children ("GroupA Q1", "GroupA Q2")."""
+    width = max((len(r["reading_by_x"]) for r in rows), default=0)
+    head_n = 0
+    for r in rows:
+        cells = [c for c in r["reading_by_x"] if c is not None]
+        if not cells or any(k in VALUE_KINDS for c in cells for k in c["kinds"]):
+            break
+        head_n += 1
+    if head_n == len(rows):       # nothing but text: no header/body split to make
+        head_n = 0
+    labels = [""] * width
+    for r in rows[:head_n]:
+        cells = list(r["reading_by_x"]) + [None] * (width - len(r["reading_by_x"]))
+        spans = sum(1 for c in cells if c is not None) < width
+        left = None
+        for j, c in enumerate(cells):
+            text = c["raw"] if c is not None else (left if spans else None)
+            if text:
+                labels[j] = (labels[j] + " " + text).strip()
+            left = text if c is not None else left
+    return head_n, labels
+
+
 def numeric_multiset(rows):
     out = []
     for r in rows:
@@ -607,7 +694,7 @@ def escalation(tb, low_conf):
              f"min value-line OCR score {tb['min_line_score']}; printed marks in empty slots not read by OCR: {um}")
         mp = tb["glued_numbers_split"] + tb["unparsed_value_tokens"]
         rule("merged_number_pattern", mp, mp[:8])
-        # Nested headers ("Outturn" over Voted / Non-Voted / Total): word positions
+        # Nested headers ("Group" over A / B / Total): word positions
         # alone cannot say which leaf columns a group header covers, so such a
         # table goes to the structure reader (stage 2) instead of being guessed.
         labs = [" ".join(x.casefold().split()) for x in tb["column_header_labels"] if x and x.strip()]
@@ -623,12 +710,15 @@ def escalation(tb, low_conf):
 def grid_row_check(rows, header_leaf):
     """Stage-2 grid rows: a body row (>= 2 value cells) whose value-cell count (numbers, ranges,
     dashes; label-like text cells such as a line letter or name are not counted) differs from the
-    stage-1 header's leaf value-column count is flagged; nothing is moved or dropped."""
+    stage-1 header's leaf value-column count is flagged; nothing is moved or dropped.
+    Empty grid cells (<ecel>) are empty value slots: a sparse row is flagged only
+    when its values plus empty slots cannot fill the header's columns."""
     out = []
     for r in rows:
         cells = r["reading_by_x"]
         nval = sum(1 for c in cells if c and all(k in VALUE_KINDS for k in c["kinds"]))
-        if nval >= 2 and nval != header_leaf:
+        slots = nval + sum(1 for c in cells if c is None)
+        if nval >= 2 and (nval > header_leaf or slots < header_leaf):
             out.append({"row": r["row"], "label": r["label"], "filled_cells": nval, "header_leaf_columns": header_leaf,
                         "flag": "cell_count_mismatch", "cells": [c["raw"] if c else "" for c in cells]})
     return out

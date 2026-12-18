@@ -39,7 +39,7 @@ RELEASABLE = frozenset({GREEN, APPROVED})
 # release changes, so that a re-uploaded email can tell "checked under the
 # current rules" from "checked under older rules". Tickets stored before
 # this existed have none.
-GATE_RULES = "task7-011"
+GATE_RULES = "task7-012"  # 012: an empty-password PDF is screened, not PDF_ENCRYPTED
 
 C_PDF_SCREEN_MISSING = "PDF_SCREEN_MISSING"
 C_EXECUTABLE = "EXECUTABLE"
