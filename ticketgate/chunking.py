@@ -133,7 +133,8 @@ def align_rows(primary: D.Reading, alt: D.Reading) -> list[int | None]:
     """For each primary row, the matching alternate row (or None). Each
     alternate row is used once; the best label-word overlap wins (an exact
     label scores 1), ties go to the nearest position. Overlap must be above
-    0.5, so 'total assets' does not match 'total assets less liabilities'."""
+    0.5, so 'total assets' does not match 'total assets less liabilities'.
+    A row left unmatched then matches an unused row with identical values."""
     used: set[int] = set()
     out: list[int | None] = []
     alt_tokens = [_label_tokens(r.label) for r in alt.rows]
@@ -159,7 +160,29 @@ def align_rows(primary: D.Reading, alt: D.Reading) -> list[int | None]:
         out.append(best)
         if best is not None:
             used.add(best)
+    # second pass: a row whose label was read differently (or not at all) by
+    # the other reader still matches when every value is the same, nearest first
+    alt_vals = [_numbers(r) for r in alt.rows]
+    for i, r in enumerate(primary.rows):
+        if out[i] is not None:
+            continue
+        mine = _numbers(r)
+        if not mine:
+            continue
+        expect = i * n_a / n_p
+        cands = [j for j in range(len(alt.rows)) if j not in used and alt_vals[j] == mine]
+        if cands:
+            j = min(cands, key=lambda j: (abs(j - expect), j))
+            out[i] = j
+            used.add(j)
     return out
+
+
+def _numbers(row: D.Row) -> tuple:
+    """The row's values in order (None for an empty cell); () when no cell
+    holds a number, so rows of text or dashes never match on values."""
+    vals = tuple(c.value for c in row.cells)
+    return vals if any(v is not None for v in vals) else ()
 
 
 def _row_values(reading: D.Reading, row: D.Row) -> list[str]:

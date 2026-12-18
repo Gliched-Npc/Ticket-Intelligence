@@ -314,3 +314,29 @@ def test_continuation_paragraph_merged_across_layout_boxes():
     assert "every\ngroup in the second" in paras["a1"].text
     assert "continuation_joined" in paras["a1"].quality_flags
     assert "continuation_blocks" not in paras["a3"].meta
+
+
+# --- align_rows across readings ------------------------------------------------------------
+
+def _reading(rows):
+    return D.Reading(name="r", reader="r", provenance=D.PROV_OCR, columns=["a", "b"],
+                     label_header=None, headers_complete=True, arithmetic="NOT_CHECKABLE",
+                     rows=[D.Row(label=l, cells=[D.Cell(raw=v, kinds=D.parse_number(v)[0],
+                                                        value=D.parse_number(v)[1]) for v in vals])
+                           for l, vals in rows])
+
+
+def test_align_rows_matches_misread_labels_by_values():
+    from ticketgate import chunking as C
+    prim = _reading([("Opening balance", ["10", "20"]), ("Movement in yaer", ["5", "(3)"]),
+                     ("", ["15", "17"]), ("Notes", ["-", "-"])])
+    alt = _reading([("Opening balance", ["10", "20"]), ("Total", ["15", "17"]),
+                    ("Movement in the year", ["5", "(3)"]), ("Other", ["-", "-"])])
+    assert C.align_rows(prim, alt) == [0, 2, 1, None]
+
+
+def test_align_rows_values_never_match_different_numbers():
+    from ticketgate import chunking as C
+    prim = _reading([("Item one", ["1", "2"])])
+    alt = _reading([("Item two", ["1", "3"])])
+    assert C.align_rows(prim, alt) == [None]
