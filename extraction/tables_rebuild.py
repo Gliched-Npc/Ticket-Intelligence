@@ -192,7 +192,10 @@ def rebuild(table_box, lines, pred_html=None, gray=None):
             vrows[-1].append(t)
         else:
             vrows.append([t])
-    first = next((i for i, r in enumerate(vrows) if sum(x["kind"] != "dash_empty" for x in r) >= 2), None)
+    filled = [sum(x["kind"] != "dash_empty" for x in r) for r in vrows]
+    # body starts at the first row with >= 2 values; a one-value-column table (>= 2 such rows) at its first value row
+    need = 2 if any(n >= 2 for n in filled) else (1 if sum(n >= 1 for n in filled) >= 2 else 2)
+    first = next((i for i, n in enumerate(filled) if n >= need), None)
     if first is None:
         out["flags"].append("no_body_rows")
         return out
@@ -585,6 +588,34 @@ def grid_reading(g):
     return rows
 
 
+def grid_header_labels(rows):
+    """Stage-2 header: the leading grid rows whose filled cells are all words or
+    periods (no values). Returns (number of header rows, one label per value
+    column). An empty cell right of a filled one in a header row that does not
+    fill every column is the spanned part of that cell, so a group label is
+    carried over its children ("GroupA Q1", "GroupA Q2")."""
+    width = max((len(r["reading_by_x"]) for r in rows), default=0)
+    head_n = 0
+    for r in rows:
+        cells = [c for c in r["reading_by_x"] if c is not None]
+        if not cells or any(k in VALUE_KINDS for c in cells for k in c["kinds"]):
+            break
+        head_n += 1
+    if head_n == len(rows):       # nothing but text: no header/body split to make
+        head_n = 0
+    labels = [""] * width
+    for r in rows[:head_n]:
+        cells = list(r["reading_by_x"]) + [None] * (width - len(r["reading_by_x"]))
+        spans = sum(1 for c in cells if c is not None) < width
+        left = None
+        for j, c in enumerate(cells):
+            text = c["raw"] if c is not None else (left if spans else None)
+            if text:
+                labels[j] = (labels[j] + " " + text).strip()
+            left = text if c is not None else left
+    return head_n, labels
+
+
 def numeric_multiset(rows):
     out = []
     for r in rows:
@@ -652,12 +683,15 @@ def escalation(tb, low_conf):
 def grid_row_check(rows, header_leaf):
     """Stage-2 grid rows: a body row (>= 2 value cells) whose value-cell count (numbers, ranges,
     dashes; label-like text cells such as a line letter or name are not counted) differs from the
-    stage-1 header's leaf value-column count is flagged; nothing is moved or dropped."""
+    stage-1 header's leaf value-column count is flagged; nothing is moved or dropped.
+    Empty grid cells (<ecel>) are empty value slots: a sparse row is flagged only
+    when its values plus empty slots cannot fill the header's columns."""
     out = []
     for r in rows:
         cells = r["reading_by_x"]
         nval = sum(1 for c in cells if c and all(k in VALUE_KINDS for k in c["kinds"]))
-        if nval >= 2 and nval != header_leaf:
+        slots = nval + sum(1 for c in cells if c is None)
+        if nval >= 2 and (nval > header_leaf or slots < header_leaf):
             out.append({"row": r["row"], "label": r["label"], "filled_cells": nval, "header_leaf_columns": header_leaf,
                         "flag": "cell_count_mismatch", "cells": [c["raw"] if c else "" for c in cells]})
     return out

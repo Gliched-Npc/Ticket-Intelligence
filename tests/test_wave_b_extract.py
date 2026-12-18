@@ -231,3 +231,92 @@ def test_wrong_grand_total_still_fails():
              ("Grand total", ["12", "99"])]
     a = T.arithmetic(_arith_rows(table), ["C1", "C2"])
     assert a["status"] == "FAIL"
+
+
+def test_one_value_column_table_is_read_not_unreadable():
+    import tables_rebuild as T
+    lines = [_line(0, [("Value", 120, 150)])] + _vals(20, "a", ["1"]) + _vals(40, "b", ["2"]) \
+        + _vals(60, "Total", ["3"])
+    tb = T.rebuild([0, 0, 460, 100], lines)
+    assert [r["label"] for r in tb["rows"]] == ["a", "b", "Total"]
+    assert tb["column_header_labels"] == ["Value"] and tb["arithmetic"]["status"] == "PASS"
+    assert T.escalation(tb, 0.9)["stage2"] is False
+
+
+@pytest.mark.parametrize("lines", [
+    [],                                                                   # empty region
+    [_line(0, [("note", 0, 60)]), _line(20, [("more words", 0, 90)])],    # annotation text only
+    _vals(20, "a", ["-", "-"]) + _vals(40, "b", ["-", "-"]),             # dashes only
+    _vals(20, "a", ["7"]),                                               # one lone number
+])
+def test_empty_or_annotation_tables_do_not_crash_and_go_to_stage2(lines):
+    import tables_rebuild as T
+    tb = T.rebuild([0, 0, 460, 100], lines)
+    assert "rows" not in tb and tb["flags"]
+    assert T.escalation(tb, 0.9)["triggered"] == ["structure_unreadable"]
+
+
+def test_sparse_stage2_row_with_empty_cells_is_not_a_mismatch():
+    import tables_rebuild as T
+    rows = T.grid_reading(T.otsl_grid("<fcel>x<fcel>1<ecel><fcel>3<nl><fcel>y<fcel>1<fcel>2<fcel>3<fcel>4<nl>")[0])
+    flags = T.grid_row_check(rows, 3)
+    assert [f["label"] for f in flags] == ["y"]        # too many values; the sparse row is fine
+
+
+def test_stage2_header_rows_give_column_labels():
+    import tables_rebuild as T
+    g = T.otsl_grid("<ched><ched>GroupA<lcel><ched>GroupB<lcel><nl>"
+                    "<ched><ched>Q1<ched>Q2<ched>Q1<ched>Q2<nl>"
+                    "<fcel>a<fcel>1<fcel>2<fcel>3<fcel>4<nl>")[0]
+    head_n, labels = T.grid_header_labels(T.grid_reading(g))
+    assert head_n == 2 and labels == ["GroupA Q1", "GroupA Q2", "GroupB Q1", "GroupB Q2"]
+    assert T.grid_header_labels(T.grid_reading([])) == (0, [])
+    assert T.grid_header_labels(T.grid_reading([["only", "text"]]))[0] == 0
+
+
+def _fake_page(tmp_path, tables, words_lines):
+    import common as C
+    run = tmp_path / "run"
+    pd = C.page_dir(run, 1)
+    C.atomic_write(pd / "record.json", {"physical_index": 1, "route": "SCANNED", "route_reason": "test",
+                                        "status": "stage1_done", "sources": ["ocr"]})
+    C.atomic_write(pd / "words.json", {"page": 1, "source": "ocr", "size": [460, 120], "lines": words_lines})
+    C.atomic_write(pd / "stage1.json", {"page": 1, "stage1_hash": C.stage1_hash(), "source": "ocr",
+                                        "orientation": {"applied_transpose": "none"}, "tables": tables,
+                                        "charts": [], "layout_regions": [], "n_ocr_lines": len(words_lines)})
+    return run
+
+
+def test_text_layer_page_analysis_needs_no_image(tmp_path):
+    import analyse as A
+    run = _fake_page(tmp_path, [], [_line(0, [("hello", 0, 40)])])
+    assert A.analyse_page(run, 1)["tables"] == []
+    res = A.finalise_page(run, 1)
+    assert res["tables"] == [] and res["stage2_missing_tables"] == []
+
+
+def test_finalise_uses_stage2_header_rows_and_counts_columns(tmp_path):
+    import analyse as A
+    import common as C
+    import tables_rebuild as T
+    run = _fake_page(tmp_path, [], _grouped_table())
+    tb = T.rebuild([0, 0, 460, 100], _grouped_table())
+    entry = {"table_id": 0, "box_upright_150": [0, 0, 460, 100], "word_extent_150": None, "layout_score": 0.9,
+             "title": None, "unit": T.find_unit([]), "source": "ocr", "rebuild": tb,
+             "decision": T.escalation(tb, C.LOW_CONF)}
+    pd = C.page_dir(run, 1)
+    C.atomic_write(pd / "tables.json", {"page": 1, "analysis_hash": C.analysis_hash(),
+                                        "stage1_hash": C.stage1_hash(), "tables": [entry]})
+    raw = ("<ched><ched>GroupA<lcel><lcel><ched>GroupB<lcel><lcel><nl>"
+           "<ched><ched>Q1<ched>Q2<ched>Total<ched>Q1<ched>Q2<ched>Total<nl>"
+           "<fcel>Alpha<fcel>1<fcel>2<fcel>3<fcel>10<fcel>20<fcel>30<nl>"
+           "<fcel>Beta<fcel>4<fcel>5<fcel>9<fcel>40<ecel><fcel>90<nl>")
+    C.atomic_write(pd / "stage2_t0_attempt0.txt", raw, text=True)
+    C.atomic_write(pd / "stage2_t0.json", {"stage2_hash": C.stage2_hash(), "box_upright_150": [0, 0, 460, 100],
+                                           "word_extent_150": None, "model": "m", "dpi": 200, "unresolved": False,
+                                           "attempts": [{"raw_file": "stage2_t0_attempt0.txt"}], "final_attempt": 0})
+    res = A.finalise_page(run, 1)
+    s2 = res["tables"][0]["stage2"]
+    assert s2["header_rows"] == 2 and s2["column_labels"][2] == "GroupA Total"
+    assert s2["columns_match_header"] is True and s2["row_check"] == []
+    assert s2["arithmetic"]["status"] == "PASS"
