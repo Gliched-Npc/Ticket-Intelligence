@@ -44,7 +44,7 @@ def main() -> int:
     read = db.connect(s, database=database, role="worker")
     app = db.connect(s, database=database, role="app")
     try:
-        reread = None
+        reread = crops = None
         if args.reread:
             import importlib.util
             from ticketgate import ragstore as R
@@ -67,8 +67,9 @@ def main() -> int:
             reread = QS.make_reread([
                 ("text_layer", QS.text_layer_reader(pdf_bytes, dpi, pages.orientation_for)),
                 ("paddleocr_vl", QS.ocr_reader(pdf_bytes, dpi, RR.WorkerReader(PROJECT_ROOT, log=print), pages))])
+            crops = QS.crop_writer(pdf_bytes, dpi, pages)
         res = QS.run(read, app, args.user, args.ticket, args.build, out_dir=args.out_dir,
-                     store_rows=not args.no_store, reread=reread)
+                     store_rows=not args.no_store, reread=reread, crops=crops)
     finally:
         read.close()
         app.close()

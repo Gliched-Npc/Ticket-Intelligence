@@ -74,11 +74,12 @@ def _classes(issues: list[dict]) -> dict:
 
 
 def run(read_conn, app_conn, user_id: str, ticket_id: str, build_id: str | None = None, *,
-        out_dir: str | None = None, reread=None, similar=None, store_rows: bool = True) -> dict:
+        out_dir: str | None = None, reread=None, similar=None, store_rows: bool = True, crops=None) -> dict:
     """Validate a ticket's sealed build: read its chunks (and chart readings),
     run every check, optionally re-read the evidence (reread: callable(issues,
     chunks) -> receipt dict, which sets each issue's class), store a run and
-    write quality_issues.json to out_dir. Returns the result."""
+    write quality_issues.json to out_dir (crops: callable(issues, out_dir)
+    that saves page crops of the evidence spots next to it). Returns the result."""
     t0 = time.perf_counter()
     chunks = R.read_chunks(read_conn, user_id, ticket_id, build_id=build_id)
     if not chunks:
@@ -95,6 +96,8 @@ def run(read_conn, app_conn, user_id: str, ticket_id: str, build_id: str | None 
         res["validation_id"] = store(app_conn, user_id, ticket_id, build_id, res)
     if out_dir is not None:
         os.makedirs(out_dir, exist_ok=True)
+        if crops is not None:
+            crops(res["issues"], out_dir)
         with open(os.path.join(out_dir, "quality_issues.json"), "w", encoding="utf-8", newline="\n") as fh:
             json.dump({k: v for k, v in res.items()}, fh, ensure_ascii=False, indent=1, default=str)
     return res
@@ -204,3 +207,40 @@ def make_reread(readers: list):
     def reread(issues: list[dict], chunks: list[dict]) -> dict:
         return Q.run_reread(issues, readers)
     return reread
+
+
+CROP_DPI = 150
+CROP_PAD = 40
+
+
+def crop_writer(pdf_bytes_fn, dpi: dict, pages=None):
+    """Saves a page crop around every evidence spot as quality/<key>_<n>.png
+    in the run folder and names it on the evidence ('crop'). A spot that
+    cannot be rendered gets no crop."""
+    import base64
+    from ticketgate import reread as RR
+
+    def write(issues: list[dict], out_dir: str) -> None:
+        d = os.path.join(out_dir, "quality")
+        cache: dict = {}
+        for i in issues:
+            for k, e in enumerate(i["evidence"]):
+                loc = e["location"] if "location" in e else None
+                if loc is None or not loc["bbox"] or loc["page_physical"] is None or loc["document_id"] not in dpi:
+                    continue
+                if loc["part_id"] not in cache:
+                    cache[loc["part_id"]] = pdf_bytes_fn(loc["part_id"])
+                data = cache[loc["part_id"]]
+                if data is None:
+                    continue
+                rot = pages.orientation_for(loc["part_id"], loc["page_physical"]) if pages is not None else None
+                b64 = RR._render_pdf_crop_b64(data, int(loc["page_physical"]), loc["bbox"], CROP_PAD,
+                                              dpi[loc["document_id"]], CROP_DPI, rot)
+                if b64 is None:
+                    continue
+                os.makedirs(d, exist_ok=True)
+                name = f"{i['key']}_{k}.png"
+                with open(os.path.join(d, name), "wb") as fh:
+                    fh.write(base64.b64decode(b64))
+                e["crop"] = f"quality/{name}"
+    return write

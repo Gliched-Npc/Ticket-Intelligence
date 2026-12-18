@@ -269,3 +269,32 @@ hour for a 250-page one.
     with no Non-voted amount);
   - 8 failed totals where the other reading passes: `extraction_error`;
     2 with no locatable cell: `uncertain`.
+
+- **Step 6 (UI panel, answering flags, review file).**
+  - **Answering** (`answering.run(..., quality_issues=...)`, a separate hook; the retrieval logic is untouched):
+    - every chunk an issue touches gets `known_source_issues` in the prompt (one line per issue);
+      an issue on a table row touches the whole table and all its rows;
+    - an answer that cites such a chunk gets a `document issue: ...` flag and the issue keys in
+      `document_issues`. It is never downgraded, since an answer can be right about what the document says;
+    - the copies are annotated (`QI.annotate_chunks`), so the stored build rows never change;
+    - in the ask box, `ui/backend.py` reads the latest stored validation for the same build.
+  - **Pack**:
+    - `answers.json` carries `document_quality` (status, validation id, counts by class) and `document_issues`;
+    - `review.md` gains a "Document issues" section: counts by type × class, and each issue with both spots
+      and the reason for its class.
+  - **Crops**: each spot of an issue is cropped to `quality/<key>_<n>.png` (150 DPI, 40 px pad) from the
+    original PDF bytes.
+  - **UI**: a "Document issues" tab in the run view:
+    - counts table;
+    - per issue: a class box (fixed strings), the summary and reason via `st.text`, an evidence table,
+      both crops side by side, and a readings table;
+    - `core.quality_view` whitelists types, classes and sources, and scrubs text;
+    - `core.quality_crop_bytes` serves only `^[0-9a-f]{16}_\d{1,2}\.png$` from the run's own `quality/`
+      folder, with a PNG signature check and a size limit.
+  - **Tests**:
+    - `tests/test_quality_answering.py` (4);
+    - `tests/test_ui_quality.py` (3);
+    - an AppTest render check (`test_document_issues_tab_is_inert_and_shows_crops`: an XSS payload in an
+      issue stays plain text, the crop renders);
+    - `test_receipts.py` full run now asserts the validation completed and was stored, plus
+      `quality_issues.json` and the review section.

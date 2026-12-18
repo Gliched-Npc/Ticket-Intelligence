@@ -383,7 +383,8 @@ def validate_document(conn, app, user: str, ticket: str, build_id: str, out_dir:
         pages = RR.FrozenOcrPages(runs or {})
         readers = [("text_layer", QS.text_layer_reader(pdf_bytes, dpi, pages.orientation_for)),
                    ("paddleocr_vl", QS.ocr_reader(pdf_bytes, dpi, RR.WorkerReader(PROJECT_ROOT, log=log), pages))]
-        res = QS.run(conn, app, user, ticket, build_id, out_dir=out_dir, reread=QS.make_reread(readers))
+        res = QS.run(conn, app, user, ticket, build_id, out_dir=out_dir, reread=QS.make_reread(readers),
+                     crops=QS.crop_writer(pdf_bytes, dpi, pages))
     except Exception as exc:      # recorded and shown; the run goes on
         log(f"document validation FAILED: {type(exc).__name__}: {exc}")
         return {"status": "failed", "reason": f"{type(exc).__name__}: {exc}", "issues": []}
@@ -577,7 +578,7 @@ def main() -> int:
                                        client=client, evidence_k=args.evidence_k, log=log,
                                        after_retrieval=release_workers, chart_reader=reader,
                                        earlier_questions=args.earlier_questions,
-                                       retrieval_mode=args.retrieval)
+                                       retrieval_mode=args.retrieval, quality_issues=quality["issues"])
             except (answering.AnsweringError, L.AllModelsFailed) as exc:
                 _, _, stop = RC.stop_run(args.out_root, ticket, "answering", client.scrub(str(exc)), run=run,
                                          extra={"ticket": ticket, "build_id": build_id,

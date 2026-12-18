@@ -1397,3 +1397,95 @@ def run_reread(issues: list[dict], readers: list) -> dict:
     rec["readers"] = [n for n, _ in readers]
     rec["seconds"] = seconds
     return rec
+
+
+# ---------------------------------------------------------------------------
+# Step 6: shown during answering
+# ---------------------------------------------------------------------------
+
+CLASS_TEXT = {"source_inconsistency": "the document itself states this",
+              "extraction_error": "a reading error in our extraction, not in the document",
+              "uncertain": "not confirmed by a second reading",
+              "unchecked": "not read again"}
+
+
+def issue_line(i: dict) -> str:
+    """One plain line for a person or a prompt."""
+    return f"{i['summary']} [{CLASS_TEXT[i['class']]}]"
+
+
+def chunk_index(issues: list[dict], chunks: dict) -> dict:
+    """chunk_id -> issues that touch it. An issue on a table (or a row of it)
+    touches every row and the whole-table chunk of that table."""
+    table_of = {}
+    for cid, c in chunks.items():
+        m = c["meta"] if "meta" in c and c["meta"] else {}
+        if c["kind"] == "table_row" and "table_chunk_id" in m:
+            table_of[cid] = m["table_chunk_id"]
+        elif c["kind"] == "table":
+            table_of[cid] = cid
+    out: dict = {}
+    for i in issues:
+        ids = set(i["chunk_ids"])
+        tables = {table_of[x] for x in ids if x in table_of}
+        if i["type"] in ("arithmetic", "missing", "ambiguous"):
+            ids |= {cid for cid, t in table_of.items() if t in tables}
+        for cid in ids:
+            out.setdefault(cid, []).append(i)
+    return out
+
+
+def annotate_chunks(chunks: dict, issues: list[dict]) -> dict:
+    """Copies of the chunks that carry issues, with meta['quality_issues'] (one
+    line each), so the prompt lists them as known source issues. The build's
+    own rows are never changed."""
+    idx = chunk_index(issues, chunks)
+    out = dict(chunks)
+    for cid, iss in idx.items():
+        if cid in out:
+            c = out[cid]
+            out[cid] = dict(c, meta=dict(c["meta"], quality_issues=[issue_line(i) for i in iss]))
+    return out
+
+
+def flag_answers(answers: list[dict], issues: list[dict], chunks: dict) -> int:
+    """Every answer that cites a chunk with an issue gets a flag per issue
+    (never a downgrade: an answer can be right about what the document says)
+    and the issue keys in a['document_issues']. Returns the number flagged."""
+    idx = chunk_index(issues, chunks)
+    n = 0
+    for a in answers:
+        cited = [d["chunk_id"] for d in a["citation_details"]] if "citation_details" in a else []
+        hit, seen = [], set()
+        for cid in cited:
+            for i in (idx[cid] if cid in idx else []):
+                if i["key"] not in seen:
+                    seen.add(i["key"])
+                    hit.append(i)
+        a["document_issues"] = [i["key"] for i in hit]
+        for i in hit:
+            a["flags"].append("document issue: " + issue_line(i))
+        n += bool(hit)
+    return n
+
+
+def review_lines(issues: list[dict]) -> list[str]:
+    """The review file's 'Document issues' section (markdown lines)."""
+    if not issues:
+        return ["No document issues found."]
+    counts: dict = {}
+    for i in issues:
+        k = (i["type"], i["class"])
+        counts[k] = (counts[k] if k in counts else 0) + 1
+    out = ["| type | class | count |", "|---|---|---|"]
+    out += [f"| {t} | {c} | {n} |" for (t, c), n in sorted(counts.items())]
+    out.append("")
+    for i in issues:
+        out.append(f"- **{i['type']}** ({i['class']}): {i['summary']}")
+        if "class_reason" in i:
+            out.append(f"  - why this class: {i['class_reason']}")
+        for e in i["evidence"]:
+            if e["raw"] is not None:
+                out.append(f"  - {SOURCE_NAMES[e['source']] if e['source'] in SOURCE_NAMES else e['source']}, "
+                           f"{where(e['location'])}: {e['raw']} — \"{(e['context'] or '')[:160]}\"")
+    return out

@@ -577,6 +577,9 @@ def chunk_label_text(c: dict, *, has_chart_reading: bool = False) -> dict:
     if c["kind"] == "chart_reading":
         e["warning"] = ("chart reading, approximate, model-read: values a model read from the chart "
                         "image; any answer using them is approximate and must say so")
+    if "quality_issues" in m and m["quality_issues"]:
+        # Task 8: issues the document checks found on this item; say so when the answer uses it
+        e["known_source_issues"] = list(m["quality_issues"])
     return e
 
 

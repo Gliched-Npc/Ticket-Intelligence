@@ -223,6 +223,31 @@ def test_xss_payload_in_email_and_document_text_is_inert(env, monkeypatch):
     assert any("image" in t.lower() for t in element_types(at)), sorted(set(element_types(at)))
 
 
+def test_document_issues_tab_is_inert_and_shows_crops(env, monkeypatch):
+    out, _ = env
+    d = write_pack(out)
+    key = "0123456789abcdef"
+    (d / "quality").mkdir()
+    (d / "quality" / f"{key}_0.png").write_bytes(png_bytes())
+    issue = {"key": key, "type": "conflict", "class": "source_inconsistency", "summary": "Summary " + PAYLOAD,
+             "class_reason": "both read the same", "match": "exact", "readings": [],
+             "evidence": [{"source": "text", "raw": "0.2%", "context": "Context " + PAYLOAD,
+                           "crop": f"quality/{key}_0.png", "location": {"page_physical": 18}}]}
+    (d / "quality_issues.json").write_text(json.dumps({"n_facts": 3, "seconds": 1.0, "issues": [issue]}))
+    monkeypatch.setattr(C, "backend", lambda args, timeout=120.0: {"texts": {}})
+    at = open_run(login(AppTest.from_file(APP, default_timeout=60)), TICKET, RUN)
+    r = rendered(at)
+    assert not at.exception
+    assert "Summary <script>alert(" in "\n".join(r["text"])  # verbatim; scrub turns the URL tail into [path]
+    assert "Context <script>alert(" in "\n".join(r["dataframe"])
+    assert r["warning"] == ["The document itself states both"]
+    assert any("image" in t.lower() for t in element_types(at))
+    for kind, vals in r.items():
+        if kind not in ("text", "dataframe"):
+            assert all("<script" not in v for v in vals), kind
+    assert "html" not in r
+
+
 # --- RED ticket ---------------------------------------------------------------------------------
 
 def test_red_ticket_shows_verdict_only(env):

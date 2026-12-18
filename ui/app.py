@@ -509,11 +509,13 @@ def page_run_view() -> None:
     st.text(f"Generated {v['generated_at']}; model {m['provider']} / {m['model']}"
             f"{' (fallback)' if m['fallback'] else ''}{' (replayed)' if m['replayed'] else ''}; "
             f"schema {v['schema_status']}; status counts {v['status_counts']}")
-    tabs = st.tabs(["Answers", "Email thread", "Documents and conservation", "Model calls and disclosure",
-                    "Stages and timings", "Gate"])
+    tabs = st.tabs(["Answers", "Document issues", "Email thread", "Documents and conservation",
+                    "Model calls and disclosure", "Stages and timings", "Gate"])
     with tabs[0]:
         _answers(v, run_dir, sel["ticket"])
     with tabs[1]:
+        document_issues(run_dir)
+    with tabs[2]:
         ids = tuple(sorted(m2["chunk_id"] for m2 in v["thread"]
                            if "chunk_id" in m2 and isinstance(m2["chunk_id"], str) and C.UUID_RE.match(m2["chunk_id"])))
         texts = fetch_texts(sel["ticket"], v["build_id"] or "", ids, C.ui_user(), C.ui_database() or "")
@@ -529,7 +531,7 @@ def page_run_view() -> None:
             else:
                 st.text("message text not available" + (": " + texts["error"] if "error" in texts else ""))
             st.divider()
-    with tabs[2]:
+    with tabs[3]:
         cons = v["conservation"]
         st.caption("Extraction routes")
         table(v["routes"])
@@ -551,7 +553,7 @@ def page_run_view() -> None:
             table([{"stage": k, "chunks": n} for k, n in cons["stages"].items()])
         st.text(f"Email: {v['email']['bytes']} bytes, sha256 {v['email']['sha256']}, "
                 f"unchanged after the run: {v['email']['unchanged_after_run']}")
-    with tabs[3]:
+    with tabs[4]:
         st.caption("Model calls")
         table(v["calls"])
         st.caption("Data sent (disclosure record)")
@@ -563,15 +565,57 @@ def page_run_view() -> None:
         st.caption("Limitations")
         for x in v["limitations"]:
             st.text(f"- {x}")
-    with tabs[4]:
+    with tabs[5]:
         st.caption("Receipt per stage in this run folder")
         table(C.stage_receipts(v))
         st.caption("Stage timings (seconds)")
         table([{"Stage": k, "Seconds": x} for k, x in v["stage_seconds"].items()])
         st.caption("Models")
         table([{"role": k} | x for k, x in v["models"].items()])
-    with tabs[5]:
+    with tabs[6]:
         render_gate(gv)
+
+
+ISSUE_BOX = {"source_inconsistency": ("warning", "The document itself states both"),
+             "extraction_error": ("info", "Reading error in our extraction, not in the document"),
+             "uncertain": ("info", "Not confirmed by a second reading"),
+             "unchecked": ("info", "Not read again")}
+
+
+def document_issues(run_dir: str) -> None:
+    """Task 8: issues the document checks found before answering. Values are
+    shown as stored; nothing was corrected."""
+    q = C.quality_view(run_dir)
+    if q is None:
+        st.text("No document validation in this run folder.")
+        return
+    st.text(f"{len(q['issues'])} issues from {q['n_facts']} stated values checked ({q['seconds']} s). "
+            "Each issue points at stored values; nothing was corrected.")
+    table(q["counts"], "no issues found")
+    for n, i in enumerate(q["issues"]):
+        st.subheader(f"{n + 1}. {i['type'].replace('_', ' ')}")
+        kind, label = ISSUE_BOX[i["class"]]
+        _box(kind, label)
+        st.text(i["summary"])
+        if i["reason"]:
+            st.caption("Why this class")
+            st.text(i["reason"])
+        st.caption("Evidence")
+        table([{k: e[k] for k in ("source", "value", "page", "printed", "context")} for e in i["evidence"]])
+        crops = [e for e in i["evidence"] if e["crop_id"]]
+        if crops:
+            cols = st.columns(len(crops))
+            for col, e in zip(cols, crops):
+                with col:
+                    try:
+                        st.image(C.quality_crop_bytes(run_dir, e["crop_id"]), width="stretch")
+                    except C.UnsafePath:
+                        st.text("crop refused or missing")
+                    st.caption(f"{e['source']}, page {e['page']}")
+        if i["readings"]:
+            st.caption("Readings (the stored value and each second reader)")
+            table(i["readings"])
+        st.divider()
 
 
 def page_ask() -> None:

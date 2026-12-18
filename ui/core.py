@@ -30,6 +30,10 @@ UUID_RE = re.compile(r"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]
 RUN_RE = re.compile(r"^\d{8}T\d{6}Z-[0-9a-f]{6}$")
 PENDING_RE = re.compile(r"^_pending_[0-9a-f]{12}_[A-Za-z0-9_]{1,40}$")
 IMAGE_RE = re.compile(r"^[0-9a-f]{8}_p\d{3,5}\.png$")
+QUALITY_CROP_RE = re.compile(r"^[0-9a-f]{16}_\d{1,2}\.png$")
+ISSUE_TYPES = ("conflict", "arithmetic", "calculation", "unit", "date", "broken_reference", "missing", "ambiguous")
+ISSUE_CLASSES = ("source_inconsistency", "extraction_error", "uncertain", "unchecked")
+ISSUE_SOURCES = ("text", "table", "figure", "chart_reading", "email")
 SHA_RE = re.compile(r"^[0-9a-f]{64}$")
 JOB_RE = re.compile(r"^[0-9a-f]{32}$")
 LEGACY = "legacy"
@@ -611,6 +615,71 @@ def pack_view(run_dir: str) -> dict:
         "limitations": _strs(_f(a, "limitations", [])),
     })
     return v
+
+
+def quality_crop_bytes(run_dir: str, crop_id: str) -> bytes:
+    """A document-issue crop by id, only from the run's own quality/ folder."""
+    if not isinstance(crop_id, str) or not QUALITY_CROP_RE.match(crop_id):
+        raise UnsafePath("bad crop id")
+    d = os.path.join(run_dir, "quality")
+    path = os.path.join(d, crop_id)
+    if not _inside(d, path) or os.path.islink(path) or not os.path.isfile(path):
+        raise UnsafePath("crop not found")
+    if os.path.getsize(path) > MAX_IMAGE_BYTES:
+        raise UnsafePath("crop too large")
+    with open(path, "rb") as fh:
+        data = fh.read()
+    if not data.startswith(PNG_SIG):
+        raise UnsafePath("not a PNG")
+    return data
+
+
+def _crop_id(crop) -> str | None:
+    if not isinstance(crop, str):
+        return None
+    parts = crop.replace("\\", "/").split("/")
+    return parts[1] if len(parts) == 2 and parts[0] == "quality" and QUALITY_CROP_RE.match(parts[1]) else None
+
+
+def quality_view(run_dir: str) -> dict | None:
+    """The run's document issues (Task 8, quality_issues.json), whitelisted;
+    None when the run has no validation record."""
+    q = load_json(os.path.join(run_dir, "quality_issues.json"))
+    if not isinstance(q, dict):
+        return None
+    issues = []
+    for i in _f(q, "issues", []) or []:
+        if not isinstance(i, dict) or _f(i, "type") not in ISSUE_TYPES or _f(i, "class") not in ISSUE_CLASSES:
+            continue
+        ev = []
+        for e in _f(i, "evidence", []) or []:
+            if not isinstance(e, dict):
+                continue
+            loc = _f(e, "location", {}) or {}
+            ev.append({"source": _f(e, "source") if _f(e, "source") in ISSUE_SOURCES else "?",
+                       "value": scrub(_f(e, "raw")) if _f(e, "raw") is not None else "",
+                       "page": _f(loc, "page_physical") if isinstance(_f(loc, "page_physical"), int) else None,
+                       "printed": scrub(_f(loc, "page_printed")), "context": scrub(_f(e, "context")),
+                       "crop_id": _crop_id(_f(e, "crop"))})
+        reads = []
+        for r in _f(i, "readings", []) or []:
+            if not isinstance(r, dict):
+                continue
+            for x in _f(r, "reads", []) or []:
+                if isinstance(x, dict):
+                    reads.append({"spot": _f(r, "spot"), "stored": scrub(_f(r, "stored")),
+                                  "outcome": scrub(_f(r, "outcome")), "reader": scrub(_f(x, "reader")),
+                                  "read": scrub(_f(x, "text") if "text" in x else "error: " + str(_f(x, "error")))})
+        issues.append({"type": i["type"], "class": i["class"], "summary": scrub(_f(i, "summary")),
+                       "reason": scrub(_f(i, "class_reason")), "match": scrub(_f(i, "match")),
+                       "evidence": ev, "readings": reads})
+    count = {}
+    for i in issues:
+        count[(i["type"], i["class"])] = (count[(i["type"], i["class"])] if (i["type"], i["class"]) in count else 0) + 1
+    return {"n_facts": _f(q, "n_facts") if isinstance(_f(q, "n_facts"), int) else None,
+            "seconds": _f(q, "seconds") if isinstance(_f(q, "seconds"), (int, float)) else None,
+            "counts": [{"type": t, "class": c, "issues": n} for (t, c), n in sorted(count.items())],
+            "issues": issues}
 
 
 def stage_receipts(v: dict) -> list[dict]:
