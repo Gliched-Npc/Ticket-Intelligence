@@ -207,6 +207,18 @@ def read_embeddings(conn, user_id: str, ticket_id: str, *, build_id: str | None 
     return {str(r[0]): (parse_vector(r[1]), r[2]) for r in rows}
 
 
+def no_search_words(conn, texts: dict[str, str]) -> set[str]:
+    """Ids whose text has no searchable word (a lone dash or bullet, '(a)',
+    stop words only): the full-text vector is empty by design, the same
+    expression as the chunks' generated tsv column."""
+    if not texts:
+        return set()
+    return {str(r[0]) for r in conn.execute(
+        "SELECT id FROM unnest(%s::text[], %s::text[]) AS t(id, txt) "
+        "WHERE length(to_tsvector('english'::regconfig, txt)) = 0",
+        (list(texts), list(texts.values()))).fetchall()}
+
+
 def readback_check(conn, user_id: str, ticket_id: str, build_id: str,
                    chunks: list[C.Chunk], vectors: np.ndarray) -> dict:
     """Read every chunk and vector back by id; compare hashes."""
@@ -225,10 +237,13 @@ def readback_check(conn, user_id: str, ticket_id: str, build_id: str,
         v, vsha = embs[c.chunk_id]
         if vector_sha256(v) != vsha or vsha != vector_sha256(vectors[i]):
             vec_bad.append(c.chunk_id)
+    # Nothing to index is not a failure; recomputed, so a chunk with words but no vector still fails.
+    no_words = no_search_words(conn, {cid: s["text_search"] for cid, s in stored.items()})
     return {"n_read_back": len(stored), "n_vectors_read_back": len(embs),
             "n_missing": len(missing), "n_text_mismatch": len(text_bad),
-            "n_vector_mismatch": len(vec_bad), "stored_ids": set(stored), "embedded_ids": set(embs),
-            "indexed_ids": {cid for cid, s in stored.items() if s["has_tsv"] and cid in embs},
+            "n_vector_mismatch": len(vec_bad), "n_no_search_words": len(no_words),
+            "stored_ids": set(stored), "embedded_ids": set(embs),
+            "indexed_ids": {cid for cid, s in stored.items() if (s["has_tsv"] or cid in no_words) and cid in embs},
             "stored_hashes": {cid: s["text_sha256"] for cid, s in stored.items()}}
 
 

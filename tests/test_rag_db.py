@@ -290,3 +290,12 @@ def test_b2_query_finds_a_chunk_whose_date_has_an_ocr_confusable(canal, worker_c
     res = rt.retrieve("year ended 3l March 2025")
     terms = res["rounds"][0]["text_terms"] + res["rounds"][0]["text_ignored_common"]
     assert "31" in terms and "3l" not in terms, res["rounds"][0]
+
+
+def test_chunk_with_no_searchable_word_counts_as_indexed(app_conn):
+    """A lone dash or bullet, '(a)' or stop words only has an empty full-text
+    vector by design; the build's identity check must not fail on it, while a
+    chunk with words still needs its vector."""
+    texts = {"dash": "–", "bullet": "•", "marker": "(a)", "stop": "It is", "words": "Revenue 2024", "num": "2024"}
+    assert R.no_search_words(app_conn, texts) == {"dash", "bullet", "marker", "stop"}
+    assert R.no_search_words(app_conn, {}) == set()

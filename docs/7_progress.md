@@ -1170,3 +1170,15 @@ Tests: backend 918 passed, 6 skipped (+6 new: `tests/test_facts.py`, the
 injection fixture's value question answered from the database end to end);
 UI 70 passed, 2 skipped. Not done: a real-ticket run (the real questions are
 mostly reasoning questions, so most will still go to RAG).
+
+### Reader fixes from the unseen reports (2026-12-19, branch test-all)
+
+- Build check on chunks with no searchable word: a paragraph that is only a
+  dash or a bullet, '(a)', or stop words only gets an empty full-text vector by
+  design (Postgres keeps no lexeme), and `build_index` counted it as "not
+  indexed", so the identity check failed and the whole report could not be
+  stored (HSE 13 chunks, Montanaro 7, Ofgem 303 unindexed). `readback_check`
+  now recomputes which chunks have no searchable word with the same
+  `to_tsvector('english', ...)` expression as the column and counts them as
+  indexed; a chunk with words but no vector still fails. The count is in the
+  report as `n_no_search_words`. Test: `test_chunk_with_no_searchable_word_counts_as_indexed`.
