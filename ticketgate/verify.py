@@ -1529,6 +1529,20 @@ def _period_tokens(text: str) -> set[str]:
     return {norm_period(m.group(0)) for m in _PERIOD_TOKEN_RX.finditer(norm_quote(text or ""))}
 
 
+def _value_periods(line: str, o: dict) -> set[str]:
+    """The period a number on a line belongs to: the nearest period written
+    before it on that line ("in 2024-25 (£28.9bn, 2023-24 £30.2bn)": 28.9 is
+    2024-25, 30.2 is 2023-24); the line's periods when none comes before it."""
+    before = list(_PERIOD_TOKEN_RX.finditer(line[:o["start"]]))
+    return {norm_period(before[-1].group(0))} if before else _period_tokens(line)
+
+
+def _named_alike(src_ctx: str, other_ctx: str) -> bool:
+    """A conflict is confirmed only when the words next to both values name the
+    same measure (at least two subject words in common)."""
+    return len(_subject_words(src_ctx) & _subject_words(other_ctx)) >= 2
+
+
 def _confirmed(u1, u2, p1: set, p2: set) -> bool:
     """Same scope: both sides carry a known unit and name exactly the same period(s)."""
     return u1 is not None and u2 is not None and bool(p1) and p1 == p2
@@ -1749,7 +1763,8 @@ def unreported_conflicts(a: dict, ctx: _Ctx) -> list[str]:
                         if key in seen:
                             continue
                         seen.add(key)
-                        confirmed = _confirmed(c_unit, o_unit, c_periods, cell_periods)
+                        confirmed = _confirmed(c_unit, o_unit, c_periods, cell_periods) \
+                            and _named_alike(src_ctx, other_ctx)
                         flags.append(f"{FLAG_UNREPORTED_CONFLICT}: {src_label} gives {cl['value'] or c_val}, "
                                      f"{other_lab} ({A.clean(r_lbl)} / {cell['column']}) gives {cell['raw']}"
                                      + (f" {CONFIRMED_CONFLICT}" if confirmed else ""))
@@ -1758,13 +1773,13 @@ def unreported_conflicts(a: dict, ctx: _Ctx) -> list[str]:
                     if "chart" in other_ch["meta"] and "caption" in other_ch["meta"]["chart"] \
                             and other_ch["meta"]["chart"]["caption"]:
                         hdr_ctx = str(other_ch["meta"]["chart"]["caption"])
-                    hdr_words = _subject_words(hdr_ctx)
                     hdr_periods = _period_tokens(hdr_ctx)
                     hdr_acros = _acronyms(hdr_ctx)
                     for raw_line in other_txt.splitlines():
                         line = norm_quote(raw_line)
                         line_masked = mask_non_quantities(line)[0]
-                        l_words = _subject_words(line_masked) | hdr_words
+                        # a caption names the whole chart, not each value on it: the measure comes from the line
+                        l_words = _subject_words(line_masked)
                         if len(subj_words & l_words) < 2:
                             continue
                         if len(row_words) >= 2 and len(row_words & l_words) < 2:
@@ -1772,13 +1787,13 @@ def unreported_conflicts(a: dict, ctx: _Ctx) -> list[str]:
                         l_acros = _acronyms(raw_line) | hdr_acros
                         if subj_acros and l_acros and not (subj_acros & l_acros):
                             continue
-                        l_periods = _period_tokens(line) | hdr_periods
-                        if c_periods and l_periods and not (c_periods & l_periods):
-                            continue
-                        if not same_page and not (c_periods & l_periods):
-                            continue
                         for o in numbers_in(line_masked):
                             if o["value"] is None or o["value"] in reported:
+                                continue
+                            l_periods = _value_periods(line, o) or hdr_periods
+                            if c_periods and l_periods and not (c_periods & l_periods):
+                                continue
+                            if not same_page and not (c_periods & l_periods):
                                 continue
                             o_unit = _token_unit_scale(line, o) or other_unit_def
                             if c_unit is None or o_unit is None:
@@ -1788,13 +1803,15 @@ def unreported_conflicts(a: dict, ctx: _Ctx) -> list[str]:
                             )
                             if not compat or eq:
                                 continue
-                            if _not_comparable(src_ctx, _window(line, o["start"], o["end"]) + " " + hdr_ctx):
+                            o_ctx = _window(line, o["start"], o["end"])
+                            if _not_comparable(src_ctx, o_ctx + " " + hdr_ctx):
                                 continue
                             key = (src_label, abs(c_val).normalize(), other_lab, o["value"])
                             if key in seen:
                                 continue
                             seen.add(key)
-                            confirmed = _confirmed(c_unit, o_unit, c_periods, l_periods)
+                            confirmed = _confirmed(c_unit, o_unit, c_periods, l_periods) \
+                                and _named_alike(src_ctx, o_ctx)
                             flags.append(f"{FLAG_UNREPORTED_CONFLICT}: {src_label} gives {cl['value'] or c_val}, "
                                          f"{other_lab} gives {o['raw']}"
                                          + (f" {CONFIRMED_CONFLICT}" if confirmed else ""))

@@ -335,3 +335,35 @@ def test_ask_kind_follows_the_verb_not_the_model_label():
     assert A.ask_kind({"ask": "distinguish X from Y", "quote": "Distinguish X from Y", "kind": "constraint"}) == "deliverable"
     assert A.ask_kind({"ask": "keep signs", "quote": "Keep the signs correct", "kind": "constraint"}) == "constraint"
     assert A.ask_kind({"ask": "do not compare", "quote": "Do not compare across years", "kind": "constraint"}) == "constraint"
+
+
+def test_a_value_on_a_two_year_line_belongs_to_the_year_written_before_it():
+    """'in 2031 (£1.2bn, 2030 £1.5bn)': £1.5bn is the 2030 figure, not a 2031 conflict."""
+    out, hits = _run("Operating profit in 2031 (£1.2bn, 2030 £1.5bn)")
+    assert hits == [], out["flags"]
+    out, hits = _run("Operating profit in 2030 (£0.9bn, 2031 £1.5bn)")
+    assert len(hits) == 1, out["flags"]
+
+
+def test_a_chart_caption_does_not_name_every_value_on_the_chart():
+    cap = {"chart": {"caption": "Operating profit and other indicators 2031"}}
+    pack, prompt = _pack([_chunk("c1", SRC), _chunk("c2", "Staff turnover 2031 4.5\nSite count 2031 17", kind="chart", meta=cap)])
+    cl = _claim("C1", "Operating profit in 2031 was £1,200m", text="Operating profit was £1,200m.", value="1,200")
+    (out,) = V.verify_answers({"answers": [_ans(answer="Operating profit was £1,200m.", citations=["C1"],
+                                                asks=[{"ask_id": "A1", "status": "supported", "claims": [cl]}])]},
+                              pack, prompt, reduced=set(), fallback=False)
+    assert not [f for f in out["flags"] if f.startswith(V.FLAG_UNREPORTED_CONFLICT)], out["flags"]
+
+
+def test_a_conflict_is_confirmed_only_when_both_values_are_named_alike():
+    """The measure named in another sentence than the value: possible, never confirmed."""
+    pack, prompt = _pack([_chunk("c1", "Operating profit was reviewed by the board at its spring meeting. In 2031 the figure was £1,200m."),
+                          _chunk("c2", "Operating profit in 2031: £1.5bn")])
+    cl = _claim("C1", "Operating profit was reviewed by the board at its spring meeting. In 2031 the figure was £1,200m",
+                text="Operating profit was £1,200m in 2031.", value="1,200")
+    (out,) = V.verify_answers({"answers": [_ans(answer="Operating profit was £1,200m in 2031.", citations=["C1"],
+                                                asks=[{"ask_id": "A1", "status": "supported", "claims": [cl]}])]},
+                              pack, prompt, reduced=set(), fallback=False)
+    hits = [f for f in out["flags"] if f.startswith(V.FLAG_UNREPORTED_CONFLICT)]
+    assert hits and not any(h.endswith(V.CONFIRMED_CONFLICT) for h in hits), out["flags"]
+    assert out["status"] == "answered"
