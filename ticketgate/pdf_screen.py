@@ -33,7 +33,9 @@ Lane rules:
           agrees with pdfid's, and it lies inside stream data or is the key
           of a harmless /OpenAction.
   AMBER : anything else. That includes a parsed hit, a pdfid or parser
-          error, a timeout, an encrypted file, an unreadable object, any
+          error, a timeout, an encrypted file that does not open with an empty
+          password (one that does is screened like a plain file), an
+          unreadable object, any
           problem pypdf reports while parsing (even one it worked around), or
           a raw token that is not accounted for.
 
@@ -271,9 +273,19 @@ def structural_check(pdf_bytes: bytes) -> dict:
             try:
                 reader = PdfReader(io.BytesIO(pdf_bytes), strict=False)
                 res["encrypted"] = bool(reader.is_encrypted)
+                res["empty_password"] = False
                 if res["encrypted"]:
-                    res["error"] = "file is encrypted"
-                    return res
+                    # Opens with an empty user password (no password prompt for
+                    # anyone): screen it like a plain file. Any other password: stop.
+                    from pypdf import PasswordType
+                    try:
+                        res["empty_password"] = reader.decrypt("") != PasswordType.NOT_DECRYPTED
+                    except Exception as exc:  # unsupported handler / missing crypto lib
+                        res["error"] = f"file is encrypted: {exc!r}"
+                        return res
+                    if not res["empty_password"]:
+                        res["error"] = "file is encrypted"
+                        return res
 
                 parsed: list[tuple[str, str, object]] = []   # (object id, source, obj)
                 stream_ranges: list[tuple[int, int, str, str]] = []  # (start, end, objid, filter)
@@ -629,7 +641,7 @@ def decide_lane_coded(pdfid_res: dict, struct_res: dict) -> tuple[str, list[str]
         found.append((C_PDFID_FAILED, f"pdfid failed: {pdfid_res['error']}"))
     if not struct_res["ok"]:
         found.append((C_PARSE_FAILED, f"structural check failed: {struct_res['error']}"))
-    if struct_res["encrypted"]:
+    if struct_res["encrypted"] and not ("empty_password" in struct_res and struct_res["empty_password"]):
         found.append((C_ENCRYPTED, "file is encrypted"))
     if struct_res["parser_message_count"]:
         first = struct_res["parser_messages"][0] if struct_res["parser_messages"] else ""
