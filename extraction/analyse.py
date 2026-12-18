@@ -107,7 +107,14 @@ def finalise_page(run, p, stage2_all=False):
     missing = []
     if s1 and an:
         res["ocr"] = {"source": s1["source"] if "source" in s1 else "ocr", "file": "words.json", "n_lines": s1["n_ocr_lines"], "orientation": s1["orientation"]}
-        res["charts"] = s1["charts"]
+        import stage2_worker as S2
+        res["charts"] = []
+        for c in s1["charts"]:  # a local chart read, when there is a current one, rides along (approximate)
+            r = S2.chart_read_valid(run, p, c)
+            res["charts"].append(dict(c, local_read=None if r is None else {
+                "source": "ocr", "model": r["model"], "prompt": r["prompt"], "rows": r["rows"], "raw": r["raw"],
+                "flags": r["flags"], "unresolved": r["unresolved"], "file": f"charts/region{c['region']}_read.json",
+                "quality": "approximate, local model read"}))
         res["tables"] = []
         for t in an["tables"]:
             tb = t["rebuild"]

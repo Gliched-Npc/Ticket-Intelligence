@@ -4,8 +4,11 @@ Greedy decoding, bf16, per-region token cap, loop stop that ends the region and 
 (text produced so far is kept as is). If the first attempt is flagged (loop stop, token
 cap, empty, or no table grid), one retry on a tighter crop (word-box extent + 2 pt).
 Both stage-1 and stage-2 readings are kept, with the escalation reason.
+Chart regions (layout label "chart") are read locally by the same model with the
+prompt "Chart Recognition:" into pages/pNNN/charts/regionK_read.json (raw text +
+rows); nothing leaves the machine.
 Usage: python -I stage2_worker.py RUN_DIR JOBS_JSON
-JOBS_JSON: [{"page": p, "table_id": k}, ...] in page order.
+JOBS_JSON: [{"page": p, "table_id": k} | {"page": p, "chart_region": k}, ...] in page order.
 """
 import json, os, pathlib, re, sys, time, traceback
 
@@ -14,6 +17,34 @@ import common as C
 import tables_rebuild as T
 
 PROMPT = "Table Recognition:"
+CHART_PROMPT = "Chart Recognition:"
+CHART_READ_LABELS = {"chart"}   # photos, seals and logos are not charts: not read
+
+
+def chart_read_path(run, p, region):
+    return C.page_dir(run, p) / "charts" / f"region{region}_read.json"
+
+
+def chart_read_valid(run, p, chart):
+    """chart: a stage-1 chart entry. The read must match the code and the crop it was made from."""
+    r = C.read_json(chart_read_path(run, p, chart["region"]))
+    if r and r["stage2_hash"] == C.stage2_hash() and r["box_upright_150"] == chart["box_upright_150"]:
+        return r
+    return None
+
+
+def chart_rows(text):
+    """A chart read as rows of cells: lines with "|" separators (markdown-style
+    table), separator lines (---) dropped; anything else is kept only as raw text."""
+    rows = []
+    for line in (text or "").splitlines():
+        if "|" not in line:
+            continue
+        cells = [c.strip() for c in line.strip().strip("|").split("|")]
+        if all(re.fullmatch(r":?-{2,}:?", c) for c in cells if c) and any(cells):
+            continue
+        rows.append(cells)
+    return rows
 LOOP_LINES, LOOP_REPEAT, MAX_CELLS_PER_ROW = 5, 8, 64
 
 
@@ -62,10 +93,10 @@ def load_model():
     return proc, model, LoopStop
 
 
-def read_region(proc, model, LoopStop, image):
+def read_region(proc, model, LoopStop, image, prompt=PROMPT):
     import torch
     from transformers import StoppingCriteriaList
-    msgs = [{"role": "user", "content": [{"type": "image"}, {"type": "text", "text": PROMPT}]}]
+    msgs = [{"role": "user", "content": [{"type": "image"}, {"type": "text", "text": prompt}]}]
     text = proc.apply_chat_template(msgs, add_generation_prompt=True)
     inputs = proc(text=[text], images=[image], return_tensors="pt").to("cuda")
     n_in = int(inputs["input_ids"].shape[1])
@@ -77,6 +108,33 @@ def read_region(proc, model, LoopStop, image):
     gen = out[0, n_in:]
     torch.cuda.synchronize()
     return proc.batch_decode([gen], skip_special_tokens=True)[0], n_in, int(gen.shape[0]), stop.reason
+
+
+def read_chart(run, job, proc, model, LoopStop, page_image):
+    p, k = job["page"], job["chart_region"]
+    s1 = C.stage1_valid(run, p)
+    chart = next((c for c in (s1["charts"] if s1 else []) if c["region"] == k), None)
+    if chart is None or chart_read_valid(run, p, chart):
+        return
+    t0 = time.perf_counter()
+    try:
+        img = page_image(p, s1)
+        s = C.STAGE2_DPI / C.STAGE1_DPI
+        b = chart["box_upright_150"]
+        box = [max(0, int(b[0] * s)), max(0, int(b[1] * s)), min(img.width, int(b[2] * s)), min(img.height, int(b[3] * s))]
+        text, n_in, n_out, reason = read_region(proc, model, LoopStop, img.crop(box), CHART_PROMPT)
+        flags = ([f"LOOP_STOP:{reason}"] if reason else []) + (["REGION_TOKEN_CAP"] if n_out >= C.REGION_TOKEN_CAP else []) \
+            + (["EMPTY"] if not text.strip() else [])
+        C.atomic_write(chart_read_path(run, p, k), {
+            "page": p, "region": k, "label": chart["label"], "stage2_hash": C.stage2_hash(), "finished": C.now_iso(),
+            "source": "ocr", "model": "PaddlePaddle/PaddleOCR-VL@" + C.PINS["PaddlePaddle/PaddleOCR-VL"],
+            "prompt": CHART_PROMPT, "dpi": C.STAGE2_DPI, "box_upright_150": b, "box_200": box,
+            "raw": text, "rows": chart_rows(text), "flags": flags, "unresolved": bool(flags),
+            "input_tokens": n_in, "output_tokens": n_out, "seconds": round(time.perf_counter() - t0, 2),
+            "note": "local model read of a chart image: approximate values"})
+        C.log_event(run, f"p{p} chart {k} read {round(time.perf_counter() - t0, 1)} s, flags {flags}")
+    except Exception as e:
+        C.log_event(run, f"p{p} chart {k} read ERROR {type(e).__name__}: {e}")
 
 
 def main():
@@ -93,7 +151,18 @@ def main():
     proc, model, LoopStop = load_model()
     C.log_event(run, f"stage2 worker pid {os.getpid()} loaded PaddleOCR-VL; {len(jobs)} regions queued")
     cache = {}
+    def page_image(p, s1):  # 200-DPI render, upright like stage 1; one page kept
+        if p not in cache:
+            cache.clear()
+            img = pdf[p - 1].render(scale=C.STAGE2_DPI / 72).to_pil().convert("RGB")
+            tr = s1["orientation"]["applied_transpose"]
+            cache[p] = img.transpose(getattr(Image.Transpose, tr)) if tr != "none" else img
+        return cache[p]
     for job in jobs:
+        if "chart_region" in job:
+            read_chart(run, job, proc, model, LoopStop, page_image)
+            C.update_progress(run)
+            continue
         p, k = job["page"], job["table_id"]
         out_f = C.page_dir(run, p) / f"stage2_t{k}.json"
         s1 = C.stage1_valid(run, p); an = C.analysis_valid(run, p)
@@ -104,12 +173,7 @@ def main():
             continue
         t_all = time.perf_counter(); t0 = vs.now(); calls = 0; attempts = []
         try:
-            if p not in cache:
-                cache.clear()
-                img = pdf[p - 1].render(scale=C.STAGE2_DPI / 72).to_pil().convert("RGB")
-                tr = s1["orientation"]["applied_transpose"]
-                cache[p] = img.transpose(getattr(Image.Transpose, tr)) if tr != "none" else img
-            img = cache[p]
+            img = page_image(p, s1)
             s = C.STAGE2_DPI / C.STAGE1_DPI
             def crop(box, pad_pt):
                 pad = pad_pt * C.STAGE2_DPI / 72

@@ -447,3 +447,36 @@ def test_text_page_gets_words_stage1_and_result(tmp_path):
     res = A.finalise_page(run, 1)
     assert res["ocr"]["source"] == "text_layer" and res["ocr"]["n_lines"] == len(w["lines"])
     assert res["tables"] == [] and res["charts"] == []
+
+
+# --- local stage-2 chart reads -----------------------------------------------
+
+def test_chart_rows_parse_a_markdown_style_read():
+    import stage2_worker as S2
+    text = "| Period | Series A | Series B |\n| --- | --- | --- |\n| P1 | 10 | 12 |\n| P2 | 11 | 9 |\nfree text"
+    assert S2.chart_rows(text) == [["Period", "Series A", "Series B"], ["P1", "10", "12"], ["P2", "11", "9"]]
+    assert S2.chart_rows("") == [] and S2.chart_rows("no table here") == []
+
+
+def test_chart_regions_are_queued_for_a_local_read_and_reach_the_result(tmp_path):
+    import analyse as A
+    import common as C
+    import controller as K
+    import stage2_worker as S2
+    charts = [{"region": 0, "label": "chart", "box_upright_150": [0, 0, 100, 80], "crop": "c0.png",
+               "status": "chart: not yet read"},
+              {"region": 1, "label": "image", "box_upright_150": [0, 90, 100, 180], "crop": "c1.png",
+               "status": "chart: not yet read"}]
+    run = _fake_page(tmp_path, [], [])
+    s1 = C.read_json(C.page_dir(run, 1) / "stage1.json")
+    C.atomic_write(C.page_dir(run, 1) / "stage1.json", dict(s1, charts=charts))
+    A.analyse_page(run, 1)
+    assert K.stage2_jobs(run, [1], False) == [{"page": 1, "chart_region": 0}]     # photos are not read
+    assert K.stage2_jobs(run, [1], False, charts=False) == []
+    C.atomic_write(S2.chart_read_path(run, 1, 0), {
+        "stage2_hash": C.stage2_hash(), "box_upright_150": [0, 0, 100, 80], "model": "m", "prompt": S2.CHART_PROMPT,
+        "raw": "| a | 1 |", "rows": [["a", "1"]], "flags": [], "unresolved": False})
+    assert K.stage2_jobs(run, [1], False) == []
+    res = A.finalise_page(run, 1)
+    assert res["charts"][0]["local_read"]["rows"] == [["a", "1"]] and res["charts"][1]["local_read"] is None
+    assert res["charts"][0]["status"] == "chart: not yet read"      # the stage-1 status is unchanged

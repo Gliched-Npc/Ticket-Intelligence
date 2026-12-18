@@ -8,6 +8,7 @@ so re-running the same command resumes where it stopped. One controller at a tim
 
   python -I controller.py --run RUN_DIR --pdf PDF [--budget-hours 10] [--pages 3,5] [--stage2-all]
 --pages limits OCR to a test subset (every page is still accounted for and routed).
+--no-charts skips the local chart reads (stage-2 model, prompt "Chart Recognition:").
 --stage2-all (test only) sends every table to stage 2 and records what the rules alone
 would have done, to measure what the skip rule would have missed.
 """
@@ -119,13 +120,18 @@ def stage1_needed(run, pages):
     return out
 
 
-def stage2_jobs(run, pages, force_all):
+def stage2_jobs(run, pages, force_all, charts=True):
+    import stage2_worker as S2
     jobs = []
     for p in pages:
         an = C.analysis_valid(run, p)
         for t in (an or {}).get("tables", []):
             if (t["decision"]["stage2"] or force_all) and not C.stage2_valid(run, p, t):
                 jobs.append({"page": p, "table_id": t["table_id"], "forced": force_all and not t["decision"]["stage2"]})
+        s1 = C.stage1_valid(run, p) if charts else None
+        for c in (s1["charts"] if s1 else []):  # chart regions: read locally by the stage-2 model
+            if c["label"] in S2.CHART_READ_LABELS and not S2.chart_read_valid(run, p, c):
+                jobs.append({"page": p, "chart_region": c["region"]})
     return jobs
 
 
@@ -141,6 +147,7 @@ def main():
     ap.add_argument("--budget-hours", type=float, default=C.DEFAULT_BUDGET_HOURS)
     ap.add_argument("--pages", default=None, help="test subset, e.g. 3,5,6")
     ap.add_argument("--stage2-all", action="store_true")
+    ap.add_argument("--no-charts", action="store_true", help="do not read chart regions with the local stage-2 model")
     a = ap.parse_args()
     run = pathlib.Path(a.run); run.mkdir(parents=True, exist_ok=True)
     if (run / "FROZEN.json").exists():  # a frozen run is never written again
@@ -258,7 +265,7 @@ def _main(a, run):
     # 3. stage 2 in page order
     C.update_progress(run, {"stage": "stage2"})
     starts = 0
-    while (jobs := stage2_jobs(run, subset, a.stage2_all)) and starts < MAX_WORKER_STARTS:
+    while (jobs := stage2_jobs(run, subset, a.stage2_all, not a.no_charts)) and starts < MAX_WORKER_STARTS:
         starts += 1
         if run_worker(run, PY_TORCH, "stage2_worker.py", jobs, "stage2", {}) == 5:
             print("code changed since start; stopped"); return 5
