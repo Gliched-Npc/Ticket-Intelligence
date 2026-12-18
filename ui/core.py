@@ -9,7 +9,6 @@ from __future__ import annotations
 import datetime as dt
 import glob
 import hashlib
-import hmac
 import json
 import os
 import re
@@ -50,7 +49,6 @@ GEMINI_KEY_MISSING = ("GEMINI_API_KEY is not set (environment or .env): Gemini c
 _PROVIDER_LABELS = {"gemini": "Gemini", "ollama": "Ollama (small tickets only)", "fake": "fake (UI_DEV only)"}
 STATUSES = ("answered", "partly", "abstain")
 NO_RECEIPT = "no receipt recorded"
-MIN_TOKEN_LEN = 16
 MAX_JSON_BYTES = 64 * 1024 * 1024
 MAX_IMAGE_BYTES = 20 * 1024 * 1024
 PNG_SIG = b"\x89PNG\r\n\x1a\n"
@@ -83,21 +81,6 @@ def env(key: str, default: str | None = None) -> str | None:
     if key in os.environ:
         return os.environ[key]
     return default
-
-
-def configured_token() -> str | None:
-    """UI_TOKEN from the environment, else from .env. Empty means not configured."""
-    v = os.environ["UI_TOKEN"] if "UI_TOKEN" in os.environ else _env_file_value("UI_TOKEN")
-    return v if v else None
-
-
-def token_ok(given, expected: str | None) -> bool:
-    """Constant-time comparison; fails closed on a missing or short token."""
-    if not expected or len(expected) < MIN_TOKEN_LEN:
-        return False
-    if not isinstance(given, str) or not given:
-        return False
-    return hmac.compare_digest(given.encode("utf-8"), expected.encode("utf-8"))
 
 
 def out_root() -> str:

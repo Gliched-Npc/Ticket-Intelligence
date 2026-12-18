@@ -20,6 +20,35 @@ showErrorDetails = "none"
 toolbarMode = "minimal"
 showErrorLinks = false
 
+[theme]
+baseRadius = "0.5rem"
+showWidgetBorder = true
+showSidebarBorder = true
+headingFontWeights = [600, 600, 600, 600, 600, 600]
+metricValueFontSize = "1.75rem"
+
+[theme.light]
+primaryColor = "#2563EB"
+backgroundColor = "#FFFFFF"
+secondaryBackgroundColor = "#F4F5F7"
+textColor = "#1F2328"
+borderColor = "#E2E4E8"
+
+[theme.light.sidebar]
+backgroundColor = "#F7F8FA"
+secondaryBackgroundColor = "#ECEEF1"
+
+[theme.dark]
+primaryColor = "#60A5FA"
+backgroundColor = "#0F1115"
+secondaryBackgroundColor = "#1A1D23"
+textColor = "#E6E7EA"
+borderColor = "#2A2E36"
+
+[theme.dark.sidebar]
+backgroundColor = "#14171C"
+secondaryBackgroundColor = "#1F232A"
+
 [runner]
 magicEnabled = false
 

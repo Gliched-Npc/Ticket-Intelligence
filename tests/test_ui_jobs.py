@@ -28,7 +28,6 @@ from streamlit import config as st_config  # noqa: E402
 from streamlit.testing.v1 import AppTest  # noqa: E402
 
 APP = os.path.join(UI, "app.py")
-TOKEN = "test-token-" + "0123456789abcdef"
 TICKET = "11111111-2222-4333-8444-555555555555"
 RUN = "20261212T120000Z-abc123"
 
@@ -60,7 +59,6 @@ def env(tmp_path, monkeypatch):
     vault.mkdir()
     monkeypatch.setenv("UI_OUT_ROOT", str(out))
     monkeypatch.setenv("UI_VAULT", str(vault))
-    monkeypatch.setenv("UI_TOKEN", TOKEN)
     monkeypatch.delenv("UI_DEV", raising=False)
     monkeypatch.setenv("GEMINI_API_KEY", "test-key-not-real")
     runner = tmp_path / "fake_answer.py"
@@ -74,10 +72,8 @@ def env(tmp_path, monkeypatch):
 
 
 def login(at):
-    at.run()
-    at.text_input(key="token_input").input(TOKEN)
-    at.button(key="token_open").click().run()
-    return at
+    """The dashboard has no token screen: it opens straight away on 127.0.0.1."""
+    return at.run()
 
 
 def app():

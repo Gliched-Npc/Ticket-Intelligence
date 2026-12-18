@@ -4,7 +4,7 @@ pipeline's run packs and database receipts, with .eml upload.
 Run (from the project root):
     ui/.venv/Scripts/streamlit run ui/app.py --server.address 127.0.0.1
 
-Rules kept here: nothing renders before the token check; untrusted text (email,
+Rules kept here: nothing renders unless bound to 127.0.0.1; untrusted text (email,
 documents, model output) is shown only with st.text / st.dataframe, never as
 markdown or HTML; labels are fixed strings or validated ids; every value comes
 through the whitelists in core.py; no download of raw email bytes; no paths.
@@ -12,7 +12,6 @@ through the whitelists in core.py; no download of raw email bytes; no paths.
 
 from __future__ import annotations
 
-import hashlib
 import os
 import re
 import sys
@@ -32,8 +31,16 @@ QID_RE = re.compile(r"^Q\d{1,4}$")
 CITE_RE = re.compile(r"^[CM]\d{1,5}$")
 LANE_BOX = {"GREEN": ("success", "GREEN"), "AMBER": ("warning", "AMBER"), "RED": ("error", "RED"),
             "NEEDS_ATTENTION": ("error", "NEEDS_ATTENTION")}
-STATUS_BOX = {"answered": ("success", "answered"), "partly": ("warning", "partly"),
-              "abstain": ("info", "abstain")}
+STATUS_BADGE = {"answered": ("green", ":material/check_circle:", "Answered"),
+                "partly": ("orange", ":material/error:", "Partly answered"),
+                "abstain": ("gray", ":material/do_not_disturb_on:", "Abstained")}
+LANE_TILE = {"GREEN": (":green[:material/verified_user:] Green", "Passed the security gate; read normally."),
+             "AMBER": (":orange[:material/warning:] Amber", "Not sure: read, with flags on every answer that cites it."),
+             "RED": (":red[:material/block:] Red", "Unsafe: never read."),
+             "NEEDS_ATTENTION": (":red[:material/report:] Attention", "The gate could not decide; nothing is read.")}
+NAV = {"Upload": ":material/upload_file: Upload", "Runs": ":material/list_alt: Runs",
+       "Run view": ":material/description: Run view", "Ask": ":material/forum: Ask",
+       "Security board": ":material/shield: Security"}
 _EVENT_LABELS = {
     "gate: reused a GREEN ticket": "Reused verified ticket (GREEN)",
     "gate: scan, intake, lanes": "Security scan & email intake",
@@ -77,30 +84,11 @@ def _box(kind: str, text: str) -> None:
     {"success": st.success, "warning": st.warning, "error": st.error, "info": st.info}[kind](text)
 
 
-def require_access() -> None:
-    addr = st.get_option("server.address")
-    if addr != "127.0.0.1":
+def require_local() -> None:
+    """Only this computer can reach the dashboard: it refuses any address but 127.0.0.1."""
+    if st.get_option("server.address") != "127.0.0.1":
         st.error("Refusing to run: the server must be bound to 127.0.0.1 (server.address).")
         st.stop()
-    expected = C.configured_token()
-    if expected is None or len(expected) < C.MIN_TOKEN_LEN:
-        st.error(f"UI_TOKEN is not configured (set it in .env, at least {C.MIN_TOKEN_LEN} characters). "
-                 "Nothing is shown.")
-        st.stop()
-    marker = hashlib.sha256(("ui-session:" + expected).encode("utf-8")).hexdigest()
-    if "authed" in st.session_state and st.session_state["authed"] == marker:
-        return
-    st.title("Ticket intelligence")
-    tok = st.text_input("Access token", type="password", key="token_input")
-    if st.button("Open", key="token_open"):
-        if C.token_ok(tok, expected):
-            st.session_state["authed"] = marker
-            if "token_input" in st.session_state:
-                del st.session_state["token_input"]
-            st.rerun()
-        time.sleep(1.0)
-        st.error("Wrong token.")
-    st.stop()
 
 
 # --- small renderers -------------------------------------------------------------
@@ -111,8 +99,20 @@ def lane_badge(lane) -> None:
 
 
 def status_badge(status) -> None:
-    kind, text = STATUS_BOX[status] if status in STATUS_BOX else ("error", "unknown status")
-    _box(kind, f"Status: {text}")
+    """Fixed label and icon per status, so it never relies on colour alone."""
+    color, icon, text = STATUS_BADGE[status] if status in STATUS_BADGE else ("red", ":material/help:", "Unknown status")
+    st.badge(text, icon=icon, color=color)
+
+
+def delivery_badge(delivery) -> None:
+    if delivery == "database":
+        st.badge("From database", icon=":material/database:", color="blue")
+    else:
+        st.badge("From documents (RAG)", icon=":material/manage_search:", color="gray")
+
+
+def _count(d, key) -> int:
+    return d[key] if isinstance(d, dict) and key in d and isinstance(d[key], int) else 0
 
 
 def text_lines(title: str, items: list, empty: str = "none") -> None:
@@ -340,7 +340,8 @@ def _key_ok(provider: str) -> bool:
 # --- pages ---------------------------------------------------------------------------------
 
 def page_upload() -> None:
-    st.header("Upload a ticket (.eml)")
+    st.header(":material/upload_file: Upload a ticket")
+    st.caption("Drop an .eml file. It goes through the security gate, document reading and indexing, then the questions in the email are answered.")
     if st.session_state["demo"]:
         st.info("Demo mode is read-only. Leave demo mode to upload.")
         return
@@ -366,7 +367,8 @@ def page_upload() -> None:
             st.error(C.scrub(str(exc)))
             return False
 
-    if st.button("Start", key="up_start", disabled=up is None or running or not key_ok):
+    if st.button("Start", key="up_start", type="primary", icon=":material/play_arrow:",
+                 disabled=up is None or running or not key_ok):
         data = up.getvalue()
         try:
             sha = C.save_eml(data)
@@ -389,10 +391,10 @@ def page_upload() -> None:
 
 
 def page_runs() -> None:
-    st.header("Runs")
+    st.header(":material/list_alt: Runs")
     runs = C.list_runs()
     if not runs:
-        st.text("No runs yet.")
+        st.info("No runs yet. Upload an .eml file to start your first one.", icon=":material/upload_file:")
         return
     rows = [{"ticket": r["ticket"], "run": r["run"], "time": r["time"], "provider": r["provider"],
              "status": r["status"],
@@ -404,7 +406,8 @@ def page_runs() -> None:
     if "openable" in runs[i] and not runs[i]["openable"]:
         st.text(runs[i]["not_open_reason"] or "still running")
         return
-    st.button("Open", key="runs_open", on_click=_open, args=(runs[i]["ticket"], runs[i]["run"]))
+    st.button("Open run", key="runs_open", on_click=_open, args=(runs[i]["ticket"], runs[i]["run"]),
+              type="primary", icon=":material/open_in_new:")
 
 
 def _answers(v: dict, run_dir: str, ticket: str, only_message=None) -> None:
@@ -416,18 +419,36 @@ def _answers(v: dict, run_dir: str, ticket: str, only_message=None) -> None:
                     and C.UUID_RE.match(c["chunk_id"])})
     texts = fetch_texts(ticket, v["build_id"] or "", tuple(cited), C.ui_user(), C.ui_database() or "")
     tmap = texts["texts"] if "texts" in texts else {}
+    if not answers:
+        st.info("No answers here yet.")
     for a in answers:
-        st.subheader(a["qid"] if isinstance(a["qid"], str) and QID_RE.match(a["qid"]) else "Question")
+        with st.container(border=True):
+            _answer_card(a, run_dir, tmap, texts)
+
+
+def _answer_card(a: dict, run_dir: str, tmap: dict, texts: dict) -> None:
+    """Question and answer first; evidence, calculations and checks one tab away."""
+    with st.container(horizontal=True, vertical_alignment="center", gap="small"):
+        st.subheader(a["qid"] if isinstance(a["qid"], str) and QID_RE.match(a["qid"]) else "Question",
+                     width="content")
         status_badge(a["status"])
+        delivery_badge(a["delivery"])
+    st.caption("Question")
+    st.text(a["question"] or "")
+    st.caption("Answer")
+    st.text(a["answer"] or "(no answer text)")
+    if a["withheld"]:
+        st.warning("The model's output was withheld by the leak guard.")
+    if a["status"] != "answered" and a["flags"]:
+        text_lines("Why it isn't fully answered", a["flags"])
+    conflicts = C._strs(a["conflicts"]) if a["conflicts"] else []
+    n_checks = len(a["flags"]) + len(a["missing_evidence"]) + len(conflicts) + len(a["numbers_unsupported"])
+    ev, calc, checks = st.tabs([f":material/format_quote: Evidence ({len(a['citations'])})",
+                                f":material/calculate: Calculations ({len(a['calculations'])})",
+                                f":material/rule: Checks and flags ({n_checks})"])
+    with ev:
         st.caption("Delivered from the database (a stored table cell, checked against it; no model)"
                    if a["delivery"] == "database" else "Delivered by RAG (retrieved passages, model answer, then checked)")
-        st.caption("Question")
-        st.text(a["question"] or "")
-        st.caption("Answer")
-        st.text(a["answer"] or "(no answer text)")
-        if a["withheld"]:
-            st.warning("The model's output was withheld by the leak guard.")
-        st.caption(f"Model's own status: {a['model_status'] if a['model_status'] in C.STATUSES else 'unknown'}")
         st.caption("Claims and verbatim quotes")
         if a["claims"] is None:
             st.text("no claim list in this pack (written before claims were recorded)")
@@ -435,10 +456,10 @@ def _answers(v: dict, run_dir: str, ticket: str, only_message=None) -> None:
             table(a["claims"], "no claims")
         st.caption("Citations")
         table([{k: c[k] for k in c if k != "image_id"} for c in a["citations"]], "no citations")
-        for n, c in enumerate(a["citations"]):
+        for c in a["citations"]:
             cid = c["citation"] if "citation" in c and isinstance(c["citation"], str) and CITE_RE.match(c["citation"]) \
                 else "citation"
-            with st.expander(f"{cid}: page image and chunk text", expanded=False):
+            with st.expander(f":material/image: {cid}: page image and chunk text", expanded=False):
                 left, right = st.columns(2)
                 with left:
                     if c["image_id"]:
@@ -454,34 +475,36 @@ def _answers(v: dict, run_dir: str, ticket: str, only_message=None) -> None:
                         st.text(tmap[ch]["text"])
                     else:
                         st.text("chunk text not available" + (": " + texts["error"] if "error" in texts else ""))
-        text_lines("Flags", a["flags"])
-        text_lines("Missing evidence", a["missing_evidence"])
-        st.caption("Calculations: Python result beside the model's")
+    with calc:
+        st.caption("Python result beside the model's")
         table([{k: x[k] for k in x if k not in ("operands", "problems", "conversions")}
                | {"problems": "; ".join(x["problems"]), "conversions": "; ".join(x["conversions"]),
                   "operands": "; ".join(f"{o['role'] if 'role' in o else '?'}={o['value'] if 'value' in o else '?'}"
                                         f" {o['unit'] if 'unit' in o else ''} ({o['chunk'] if 'chunk' in o else '?'})"
                                         for o in x["operands"])}
                for x in a["calculations"]], "no calculations")
+    with checks:
+        st.caption(f"Model's own status: {a['model_status'] if a['model_status'] in C.STATUSES else 'unknown'}")
+        text_lines("Flags", a["flags"])
+        text_lines("Missing evidence", a["missing_evidence"])
         st.caption("Conflicts")
         if not a["has_asks"] and a["conflicts"] is None:
             st.text("no conflict record in this pack")
-        elif not a["conflicts"]:
+        elif not conflicts:
             st.text("none")
         else:
-            for x in C._strs(a["conflicts"]):
+            for x in conflicts:
                 st.text(f"- {x}")
         text_lines("Numbers not found in a cited chunk", a["numbers_unsupported"])
         if a["low_confidence"]:
             st.caption("Low-confidence source readings")
             table(a["low_confidence"])
-        st.divider()
 
 
 def page_run_view() -> None:
-    st.header("Run view")
+    st.header(":material/description: Run view")
     if "sel" not in st.session_state:
-        st.text("No run selected. Open one from Runs, or use Demo mode.")
+        st.info("No run selected. Open one from Runs, or open the demo run.", icon=":material/list_alt:")
         return
     sel = st.session_state["sel"]
     try:
@@ -508,12 +531,23 @@ def page_run_view() -> None:
             st.text("No answers in this run folder.")
         return
     m = v["answer_model"]
-    st.text(f"Generated {v['generated_at']}; model {m['provider']} / {m['model']}"
-            f"{' (fallback)' if m['fallback'] else ''}{' (replayed)' if m['replayed'] else ''}; "
-            f"schema {v['schema_status']}; status counts {v['status_counts']}; "
-            f"delivered from {v['delivery_counts'] or 'rag (pack written before delivery was recorded)'}")
-    tabs = st.tabs(["Answers", "Document issues", "Email thread", "Documents and conservation",
-                    "Model calls and disclosure", "Stages and timings", "Gate"])
+    sc, dc = v["status_counts"], v["delivery_counts"]
+    q = C.quality_view(run_dir)
+    with st.container(horizontal=True):
+        st.metric(":material/check_circle: Answered", _count(sc, "answered"), border=True)
+        st.metric(":material/error: Partly", _count(sc, "partly"), border=True)
+        st.metric(":material/do_not_disturb_on: Abstained", _count(sc, "abstain"), border=True)
+        st.metric(":material/database: From database", _count(dc, "database"), border=True)
+        st.metric(":material/report: Document issues", "not run" if q is None else len(q["issues"]), border=True)
+    with st.expander(":material/info: Run details", expanded=False):
+        st.text(f"Generated {v['generated_at']}; model {m['provider']} / {m['model']}"
+                f"{' (fallback)' if m['fallback'] else ''}{' (replayed)' if m['replayed'] else ''}; "
+                f"schema {v['schema_status']}; status counts {v['status_counts']}; "
+                f"delivered from {v['delivery_counts'] or 'rag (pack written before delivery was recorded)'}")
+    tabs = st.tabs([":material/question_answer: Answers", ":material/report: Document issues",
+                    ":material/mail: Email thread", ":material/folder_open: Documents and conservation",
+                    ":material/smart_toy: Model calls and disclosure", ":material/timer: Stages and timings",
+                    ":material/shield: Gate"])
     with tabs[0]:
         _answers(v, run_dir, sel["ticket"])
     with tabs[1]:
@@ -524,16 +558,16 @@ def page_run_view() -> None:
         texts = fetch_texts(sel["ticket"], v["build_id"] or "", ids, C.ui_user(), C.ui_database() or "")
         tmap = texts["texts"] if "texts" in texts else {}
         for msg in v["thread"]:
-            st.caption(f"Message {msg['id'] if 'id' in msg and isinstance(msg['id'], str) and CITE_RE.match(msg['id']) else ''}"
-                       f" · position {msg['position'] if 'position' in msg and isinstance(msg['position'], int) else '?'}")
-            st.text(f"From: {msg['from'] if 'from' in msg else ''}")
-            st.text(f"Date (as written): {msg['date_as_written'] if 'date_as_written' in msg else ''}")
-            ch = msg["chunk_id"] if "chunk_id" in msg else None
-            if isinstance(ch, str) and ch in tmap:
-                st.text(tmap[ch]["text"])
-            else:
-                st.text("message text not available" + (": " + texts["error"] if "error" in texts else ""))
-            st.divider()
+            with st.container(border=True):
+                st.caption(f"Message {msg['id'] if 'id' in msg and isinstance(msg['id'], str) and CITE_RE.match(msg['id']) else ''}"
+                           f" · position {msg['position'] if 'position' in msg and isinstance(msg['position'], int) else '?'}")
+                st.text(f"From: {msg['from'] if 'from' in msg else ''}")
+                st.text(f"Date (as written): {msg['date_as_written'] if 'date_as_written' in msg else ''}")
+                ch = msg["chunk_id"] if "chunk_id" in msg else None
+                if isinstance(ch, str) and ch in tmap:
+                    st.text(tmap[ch]["text"])
+                else:
+                    st.text("message text not available" + (": " + texts["error"] if "error" in texts else ""))
     with tabs[3]:
         cons = v["conservation"]
         st.caption("Extraction routes")
@@ -596,33 +630,33 @@ def document_issues(run_dir: str) -> None:
             "Each issue points at stored values; nothing was corrected.")
     table(q["counts"], "no issues found")
     for n, i in enumerate(q["issues"]):
-        st.subheader(f"{n + 1}. {i['type'].replace('_', ' ')}")
-        kind, label = ISSUE_BOX[i["class"]]
-        _box(kind, label)
-        st.text(i["summary"])
-        if i["reason"]:
-            st.caption("Why this class")
-            st.text(i["reason"])
-        st.caption("Evidence")
-        table([{k: e[k] for k in ("source", "value", "page", "printed", "context")} for e in i["evidence"]])
-        crops = [e for e in i["evidence"] if e["crop_id"]]
-        if crops:
-            cols = st.columns(len(crops))
-            for col, e in zip(cols, crops):
-                with col:
-                    try:
-                        st.image(C.quality_crop_bytes(run_dir, e["crop_id"]), width="stretch")
-                    except C.UnsafePath:
-                        st.text("crop refused or missing")
-                    st.caption(f"{e['source']}, page {e['page']}")
-        if i["readings"]:
-            st.caption("Readings (the stored value and each second reader)")
-            table(i["readings"])
-        st.divider()
+        with st.container(border=True):
+            st.subheader(f"{n + 1}. {i['type'].replace('_', ' ')}")
+            kind, label = ISSUE_BOX[i["class"]]
+            _box(kind, label)
+            st.text(i["summary"])
+            if i["reason"]:
+                st.caption("Why this class")
+                st.text(i["reason"])
+            st.caption("Evidence")
+            table([{k: e[k] for k in ("source", "value", "page", "printed", "context")} for e in i["evidence"]])
+            crops = [e for e in i["evidence"] if e["crop_id"]]
+            if crops:
+                cols = st.columns(len(crops))
+                for col, e in zip(cols, crops):
+                    with col:
+                        try:
+                            st.image(C.quality_crop_bytes(run_dir, e["crop_id"]), width="stretch")
+                        except C.UnsafePath:
+                            st.text("crop refused or missing")
+                        st.caption(f"{e['source']}, page {e['page']}")
+            if i["readings"]:
+                st.caption("Readings (the stored value and each second reader)")
+                table(i["readings"])
 
 
 def page_ask() -> None:
-    st.header("Ask a question on an existing ticket")
+    st.header(":material/forum: Ask a question")
     if st.session_state["demo"]:
         st.info("Demo mode is read-only. Leave demo mode to ask.")
         return
@@ -639,7 +673,8 @@ def page_ask() -> None:
     provider, model, embedder = _advanced("ask", "must match the ticket's build")
     key_ok = _key_ok(provider)
     running = "ask_job" in st.session_state and C.job_returncode(st.session_state["ask_job"]) is None
-    if st.button("Ask", key="ask_go", disabled=running or not q.strip() or not key_ok):
+    if st.button("Ask", key="ask_go", type="primary", icon=":material/send:",
+                 disabled=running or not q.strip() or not key_ok):
         try:
             st.session_state["ask_job"] = C.start_ask_job(ticket, q, provider, embedder, model=model)
             st.session_state["ask_result"] = None
@@ -672,14 +707,14 @@ def page_ask() -> None:
 
 
 def page_board() -> None:
-    st.header("Security board")
+    st.header(":material/shield: Security")
     b = C.backend(["board"])
     if "error" in b:
         st.error("Board not available.")
         st.text(C.scrub(b["error"]))
         return
     tickets = b["tickets"]
-    cols = st.columns(4)
+    cols = st.columns(4, border=True)
     groups = {"GREEN": [t for t in tickets if t["lane"] == "GREEN"],
               "AMBER": [t for t in tickets if t["lane"] == "GREEN" and t["parts"]
                         and any(p["lane"] == "AMBER" for p in t["parts"])],
@@ -687,8 +722,7 @@ def page_board() -> None:
               "NEEDS_ATTENTION": [t for t in tickets if t["lane"] not in ("GREEN", "RED")]}
     for col, lane in zip(cols, ("GREEN", "AMBER", "RED", "NEEDS_ATTENTION")):
         with col:
-            lane_badge(lane)
-            st.text(f"{len(groups[lane])} ticket(s)")
+            st.metric(LANE_TILE[lane][0], len(groups[lane]), help=LANE_TILE[lane][1])
             for t in groups[lane]:
                 st.text(f"{t['ticket'][:8]}  {t['created_at']}")
                 if lane in ("RED", "NEEDS_ATTENTION"):
@@ -725,8 +759,8 @@ def page_board() -> None:
 # --- main ------------------------------------------------------------------------------------
 
 def main() -> None:
-    st.set_page_config(page_title="Ticket intelligence", layout="wide")
-    require_access()
+    st.set_page_config(page_title="Ticket intelligence", page_icon=":material/mark_email_read:", layout="wide")
+    require_local()
     for k, default in (("demo", False), ("page", "Runs")):
         if k not in st.session_state:
             st.session_state[k] = default
@@ -735,8 +769,10 @@ def main() -> None:
         del st.session_state["goto"]
         _open(g["ticket"], g["run"], g["kind"])
     with st.sidebar:
-        st.title("Ticket intelligence")
-        st.radio("Page", PAGES, key="page")
+        st.title(":material/mark_email_read: Ticket intelligence")
+        st.caption("Email and attachment answers with evidence. Runs on this computer only.")
+        st.radio("Go to", PAGES, key="page", format_func=lambda p: NAV[p], label_visibility="collapsed")
+        st.divider()
         if st.session_state["demo"]:
             st.info("Demo mode (read-only)")
             if st.button("Leave demo mode", key="demo_off"):
@@ -745,7 +781,8 @@ def main() -> None:
                     del st.session_state["sel"]
                 st.rerun()
         else:
-            st.button("Demo mode: the real ticket run", key="demo_on", on_click=_demo)
+            st.button("Open the demo run", key="demo_on", on_click=_demo, icon=":material/play_circle:",
+                      help="Read-only view of the real ticket run.", width="stretch")
     {"Upload": page_upload, "Runs": page_runs, "Run view": page_run_view, "Ask": page_ask,
      "Security board": page_board}[st.session_state["page"]]()
 

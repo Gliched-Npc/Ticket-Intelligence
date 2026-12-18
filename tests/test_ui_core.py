@@ -63,16 +63,6 @@ def test_ui_files_have_lf_endings():
             assert b"\r\n" not in fh.read(), f
 
 
-def test_token_comparison_fails_closed():
-    good = "a" * 20
-    assert C.token_ok(good, good)
-    assert not C.token_ok("a" * 19 + "b", good)
-    assert not C.token_ok("", good)
-    assert not C.token_ok(None, good)
-    assert not C.token_ok(good, None)
-    assert not C.token_ok("short", "short")            # configured token too short: nothing opens
-
-
 def test_child_processes_never_get_the_ui_token(monkeypatch):
     monkeypatch.setenv("UI_TOKEN", "x" * 20)
     e = C.child_env()

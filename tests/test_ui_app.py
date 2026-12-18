@@ -1,4 +1,4 @@
-"""The dashboard rendered through Streamlit's AppTest: token gate, inert
+"""The dashboard rendered through Streamlit's AppTest: loopback-only, inert
 untrusted text, RED tickets, and one end-to-end run (upload -> Fake answers ->
 run view -> ask box) against a separate test database.
 
@@ -33,7 +33,6 @@ from streamlit import config as st_config  # noqa: E402
 from streamlit.testing.v1 import AppTest  # noqa: E402
 
 APP = os.path.join(UI, "app.py")
-TOKEN = "test-token-" + "0123456789abcdef"
 TICKET = "11111111-2222-4333-8444-555555555555"
 RUN = "20261212T120000Z-abc123"
 CHUNK = "aaaaaaaa-2222-4333-8444-555555555555"
@@ -57,7 +56,6 @@ def env(tmp_path, monkeypatch):
     vault.mkdir()
     monkeypatch.setenv("UI_OUT_ROOT", str(out))
     monkeypatch.setenv("UI_VAULT", str(vault))
-    monkeypatch.setenv("UI_TOKEN", TOKEN)
     st_config.set_option("server.address", "127.0.0.1")
     st.cache_data.clear()
     return out, vault
@@ -98,11 +96,9 @@ def rendered(at) -> dict[str, list[str]]:
     return out
 
 
-def login(at, token=TOKEN):
-    at.run()
-    at.text_input(key="token_input").input(token)
-    at.button(key="token_open").click().run()
-    return at
+def login(at):
+    """The dashboard has no token screen: it opens straight away on 127.0.0.1."""
+    return at.run()
 
 
 def write_pack(out, ticket=TICKET, run=RUN, question="What is the total?", answer="The total is 42.",
@@ -145,54 +141,31 @@ def open_run(at, ticket, run, kind="out"):
     return at
 
 
-# --- token gate ------------------------------------------------------------------------
-
-def test_missing_token_shows_nothing(env, monkeypatch):
-    out, _ = env
-    write_pack(out)
-    monkeypatch.setenv("UI_TOKEN", "")
-    at = AppTest.from_file(APP, default_timeout=60).run()
-    r = rendered(at)
-    assert any("UI_TOKEN is not configured" in e for e in r["error"])
-    assert set(r) == {"error"}
-    assert len(at.text_input) == 0 and len(at.radio) == 0
-
-
-def test_short_token_counts_as_missing(env, monkeypatch):
-    monkeypatch.setenv("UI_TOKEN", "short")
-    at = AppTest.from_file(APP, default_timeout=60).run()
-    assert set(rendered(at)) == {"error"}
-
-
-def test_wrong_token_shows_nothing(env):
-    out, _ = env
-    write_pack(out)
-    at = login(AppTest.from_file(APP, default_timeout=60), token=TOKEN + "x")
-    r = rendered(at)
-    assert "Wrong token." in r["error"]
-    assert len(at.radio) == 0 and len(at.dataframe) == 0
-    assert TICKET not in json.dumps(r)
-    at.session_state["sel"] = {"ticket": TICKET, "run": RUN, "kind": "out"}   # a forged selection
-    at.run()
-    assert TICKET not in json.dumps(rendered(at)) and len(at.dataframe) == 0
-
+# --- loopback only ----------------------------------------------------------------------
 
 def test_not_bound_to_loopback_refuses(env):
+    out, _ = env
+    write_pack(out)
     st_config.set_option("server.address", "0.0.0.0")
     try:
         at = AppTest.from_file(APP, default_timeout=60).run()
-        assert set(rendered(at)) == {"error"} and len(at.text_input) == 0
+        r = rendered(at)
+        assert set(r) == {"error"} and len(at.radio) == 0
+        assert TICKET not in json.dumps(r)
+        at.session_state["sel"] = {"ticket": TICKET, "run": RUN, "kind": "out"}   # a forged selection
+        at.run()
+        assert TICKET not in json.dumps(rendered(at)) and len(at.dataframe) == 0
     finally:
         st_config.set_option("server.address", "127.0.0.1")
 
 
-def test_right_token_opens_and_the_token_is_never_rendered(env):
+def test_opens_on_runs_without_a_token(env):
     out, _ = env
     write_pack(out)
     at = login(AppTest.from_file(APP, default_timeout=60))
+    assert not at.exception and len(at.text_input) == 0
     assert at.radio(key="page").value == "Runs"
     assert TICKET in at.dataframe[0].value.to_csv()
-    assert TOKEN not in json.dumps(rendered(at))
 
 
 # --- untrusted text --------------------------------------------------------------------------
@@ -338,8 +311,8 @@ def test_upload_to_answer_end_to_end_with_the_fake_provider(env, monkeypatch):
     r = rendered(at)
     assert not at.exception
     assert "Q1" in r["subheader"]
-    badges = [s for k in ("success", "warning", "info") if k in r for s in r[k] if s.startswith("Status: ")]
-    assert badges and all(b in ("Status: answered", "Status: partly", "Status: abstain") for b in badges)
+    badges = [s for s in r["markdown"] if "-badge[" in s and ("answered" in s.lower() or "abstained" in s.lower())]
+    assert badges
     texts = "\n".join(r["text"])
     assert "Please use the attached summary" in texts           # thread text read from the database
     assert "Sender note: " + PAYLOAD in texts                    # the email body, verbatim and inert
