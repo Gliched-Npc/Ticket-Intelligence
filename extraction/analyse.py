@@ -106,7 +106,7 @@ def finalise_page(run, p, stage2_all=False):
     an = C.analysis_valid(run, p)
     missing = []
     if s1 and an:
-        res["ocr"] = {"source": "ocr", "file": "words.json", "n_lines": s1["n_ocr_lines"], "orientation": s1["orientation"]}
+        res["ocr"] = {"source": s1["source"] if "source" in s1 else "ocr", "file": "words.json", "n_lines": s1["n_ocr_lines"], "orientation": s1["orientation"]}
         res["charts"] = s1["charts"]
         res["tables"] = []
         for t in an["tables"]:

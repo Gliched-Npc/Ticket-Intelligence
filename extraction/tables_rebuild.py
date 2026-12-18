@@ -100,6 +100,33 @@ def line_tokens(line):
     return toks
 
 
+def text_layer_lines(words, scale, first_id=0):
+    """Text-layer words ({"text", "box_pt"}, in the text layer's order) as OCR-style lines
+    ({"id", "text", "score", "box", "words", "source"}) in pixels at `scale` px per pt.
+    A new line starts when the next word is not on the same baseline (centre moves more
+    than half a height), runs backwards, or leaves a gap wider than 1.5 heights (a column
+    gap). Later words carry a leading space segment, as OCR words do."""
+    lines, cur = [], []
+    def flush():
+        if cur:
+            box = [min(w[1][0] for w in cur), min(w[1][1] for w in cur),
+                   max(w[1][2] for w in cur), max(w[1][3] for w in cur)]
+            lines.append({"id": first_id + len(lines), "text": " ".join(w[0] for w in cur), "score": 1.0,
+                          "box": box, "source": "text_layer",
+                          "words": [{"text": (" " if k else "") + t, "box": b} for k, (t, b) in enumerate(cur)]})
+            cur.clear()
+    for w in words:
+        b = [v * scale for v in w["box_pt"]]
+        if cur:
+            p = cur[-1][1]
+            h = max(p[3] - p[1], b[3] - b[1], 1e-6)
+            if abs((p[1] + p[3]) / 2 - (b[1] + b[3]) / 2) > 0.5 * h or b[0] < p[0] or b[0] - p[2] > 1.5 * h:
+                flush()
+        cur.append((w["text"], b))
+    flush()
+    return lines
+
+
 def inside(box, region, slack=4):
     cx, cy = (box[0] + box[2]) / 2, (box[1] + box[3]) / 2
     return region[0] - slack <= cx <= region[2] + slack and region[1] - slack <= cy <= region[3] + slack

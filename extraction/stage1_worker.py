@@ -88,6 +88,16 @@ def estimate_skew(ink, max_deg=5.0, step=0.25, min_gain=0.02):
     return round(float(angles[best]), 2)
 
 
+def merge_text_layer(ocr_lines, regions, text_layer):
+    """MIXED page, one words.json: OCR lines inside the image regions plus the
+    text-layer lines outside them (each line keeps "source"), top to bottom."""
+    ocr = [dict(l, source="ocr") for l in ocr_lines if any(T.inside(l["box"], r) for r in regions)]
+    tl = T.text_layer_lines(text_layer["words"] if text_layer else [], C.STAGE1_DPI / 72,
+                            first_id=max([l["id"] for l in ocr_lines], default=-1) + 1)
+    tl = [l for l in tl if not any(T.inside(l["box"], r) for r in regions)]
+    return sorted(ocr + tl, key=lambda l: (l["box"][1], l["box"][0]))
+
+
 def pixel_vertical_share(page):
     import numpy as np, pixfeat
     gray = np.asarray(page.render(scale=pixfeat.FEAT_DPI / 72, grayscale=True, no_smoothpath=True,
@@ -168,7 +178,7 @@ def process(page_no, run, pdf, pipe, clf, vs, base):
         use_textline_orientation=False))[0]; calls += 1
     lines = lines_from_ocr(ocr)
     if regions is not None and fix is None:
-        lines = [l for l in lines if any(T.inside(l["box"], r) for r in regions)]
+        lines = merge_text_layer(lines, regions, C.read_json(pdir / "text_layer.json"))
     tm["ocr_s"] = round(time.perf_counter() - t, 3)
     # layout + table structure, fed the same OCR
     t = time.perf_counter()

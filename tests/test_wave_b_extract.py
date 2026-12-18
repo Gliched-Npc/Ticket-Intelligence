@@ -398,3 +398,52 @@ def test_estimate_skew_without_lines_is_zero():
     np = pytest.importorskip("numpy")
     import stage1_worker as S
     assert S.estimate_skew(np.zeros((50, 50), bool)) == 0.0
+
+
+# --- unified per-page output: TEXT / MIXED pages in the same files as OCR pages ---
+
+def _tl_word(t, x0, y0, x1, y1):
+    return {"text": t, "box_pt": [x0, y0, x1, y1]}
+
+
+def test_text_layer_lines_group_words_by_baseline_and_column_gap():
+    import tables_rebuild as T
+    words = [_tl_word("one", 10, 10, 30, 20), _tl_word("two", 34, 10, 54, 20),
+             _tl_word("far", 200, 10, 220, 20),                       # column gap: new line
+             _tl_word("next", 10, 30, 40, 40)]                        # next baseline
+    lines = T.text_layer_lines(words, 2.0, first_id=5)
+    assert [l["text"] for l in lines] == ["one two", "far", "next"]
+    assert [l["id"] for l in lines] == [5, 6, 7] and lines[0]["box"] == [20, 20, 108, 40]
+    assert [w["text"] for w in lines[0]["words"]] == ["one", " two"]
+    toks = T.line_tokens(dict(lines[0]))
+    assert [t["text"] for t in toks] == ["one", "two"]
+
+
+def test_mixed_page_words_merge_ocr_regions_and_text_layer():
+    import stage1_worker as S
+    ocr = [{"id": 0, "text": "in image", "score": 0.9, "box": [110, 110, 190, 130], "words": []},
+           {"id": 1, "text": "ocr outside", "score": 0.9, "box": [10, 300, 90, 320], "words": []}]
+    tl = {"words": [_tl_word("caption", 5, 5, 40, 15), _tl_word("dup", 60, 60, 80, 70)]}
+    lines = S.merge_text_layer(ocr, [[100, 100, 200, 200]], tl)   # region in 150-DPI px
+    assert [(l["text"], l["source"]) for l in lines] == [("caption", "text_layer"), ("in image", "ocr")]
+    assert len({l["id"] for l in lines}) == 2
+
+
+def test_text_page_gets_words_stage1_and_result(tmp_path):
+    pdfium = pytest.importorskip("pypdfium2")
+    import analyse as A
+    import common as C
+    import controller as K
+    run = tmp_path / "run"
+    C.atomic_write(C.page_dir(run, 1) / "record.json", {"physical_index": 1, "route": "TEXT",
+                                                        "route_reason": "t", "status": "done_text_layer"})
+    doc = pdfium.PdfDocument(mixed_pdf())
+    try:
+        K.text_page_stage1(run, 1, "TEXT", doc[0])
+    finally:
+        doc.close()
+    w = C.read_json(C.page_dir(run, 1) / "words.json")
+    assert w["source"] == "text_layer" and w["lines"] and "lorem" in w["lines"][0]["text"]
+    res = A.finalise_page(run, 1)
+    assert res["ocr"]["source"] == "text_layer" and res["ocr"]["n_lines"] == len(w["lines"])
+    assert res["tables"] == [] and res["charts"] == []
