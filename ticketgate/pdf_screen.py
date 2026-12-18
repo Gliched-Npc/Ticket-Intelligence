@@ -39,8 +39,11 @@ Lane rules:
           problem pypdf reports while parsing (even one it worked around), or
           a raw token that is not accounted for.
 
-Each step runs in a separate process with its own deadline. A timeout or
-crash in that process gives AMBER.
+Both steps run in one separate process (the file's bytes are sent to it
+once); each step has its own deadline. A timeout or crash gives AMBER (a
+failed pdfid step gets the structural check in a fresh process). The same
+process then routes each page (page_routes: TEXT / MIXED / SCANNED / BLANK) so
+a reader OCRs only the pages that need it; routes never change the lane.
 """
 
 from __future__ import annotations
@@ -573,9 +576,13 @@ def _object_span(pdf_bytes: bytes, source: str) -> tuple[int, int] | None:
 # Isolation: run a step in a separate process with a deadline
 # ---------------------------------------------------------------------------
 
-def _child(conn, fn, args) -> None:
+def _child(conn, fn, args, steps: bool = False) -> None:
     try:
-        conn.send(("ok", fn(*args)))
+        if steps:                       # fn is a generator: one message per step
+            for item in fn(*args):
+                conn.send(("ok", item))
+        else:
+            conn.send(("ok", fn(*args)))
     except BaseException as exc:  # report anything, including MemoryError
         try:
             conn.send(("error", repr(exc)))
@@ -585,37 +592,56 @@ def _child(conn, fn, args) -> None:
         conn.close()
 
 
-def run_isolated(fn, args: tuple, timeout_s: float) -> tuple[str, object]:
-    """Run fn(*args) in a fresh process. Returns (status, payload).
+def _recv(parent, proc, timeout_s: float) -> tuple[str, object]:
+    # Wait for a result OR for the worker to die, whichever comes first,
+    # so a crashed worker is reported at once instead of at the deadline.
+    ready = multiprocessing.connection.wait([parent, proc.sentinel], timeout_s)
+    if not ready:
+        return "timeout", f"no result within {timeout_s:g}s"
+    if parent in ready or parent.poll(0.5):
+        try:
+            return parent.recv()
+        except (EOFError, OSError):
+            pass
+    proc.join(5)
+    return "crashed", f"worker exited without a result (exit code {proc.exitcode})"
 
-    status: "ok", "error", "timeout" or "crashed".
-    """
+
+def _run(fn, args: tuple, timeouts: tuple, steps: bool) -> list[tuple[str, object]]:
     ctx = multiprocessing.get_context("spawn")
     parent, child = ctx.Pipe(duplex=False)
-    proc = ctx.Process(target=_child, args=(child, fn, args), daemon=True)
+    proc = ctx.Process(target=_child, args=(child, fn, args, steps), daemon=True)
     proc.start()
     child.close()
+    out: list[tuple[str, object]] = []
     try:
-        # Wait for a result OR for the worker to die, whichever comes first,
-        # so a crashed worker is reported at once instead of at the deadline.
-        ready = multiprocessing.connection.wait([parent, proc.sentinel], timeout_s)
-        if not ready:
-            return "timeout", f"no result within {timeout_s:g}s"
-        if parent in ready or parent.poll(0.5):
-            try:
-                status, payload = parent.recv()
-            except (EOFError, OSError):
-                proc.join(5)
-                return "crashed", f"worker exited without a result (exit code {proc.exitcode})"
+        for t in timeouts:          # each step has its own deadline, counted from the previous result
+            out.append(_recv(parent, proc, t))
+            if out[-1][0] != "ok":
+                break
+        else:
             proc.join(5)
-            return status, payload
-        proc.join(5)
-        return "crashed", f"worker exited without a result (exit code {proc.exitcode})"
+        return out
     finally:
         if proc.is_alive():
             proc.kill()
             proc.join(5)
         parent.close()
+
+
+def run_isolated(fn, args: tuple, timeout_s: float) -> tuple[str, object]:
+    """Run fn(*args) in a fresh process. Returns (status, payload).
+
+    status: "ok", "error", "timeout" or "crashed".
+    """
+    return _run(fn, args, (timeout_s,), False)[0]
+
+
+def run_isolated_steps(fn, args: tuple, timeouts: tuple) -> list[tuple[str, object]]:
+    """Run the generator fn(*args) in ONE fresh process (the arguments are sent
+    once); step k must yield within timeouts[k] of step k-1. Returns one
+    (status, payload) per step up to and including the first that is not ok."""
+    return _run(fn, args, timeouts, True)
 
 
 # ---------------------------------------------------------------------------
@@ -685,15 +711,114 @@ def _failed_step(tool: str, status: str, payload) -> dict:
             "counts": {}}
 
 
+# ---------------------------------------------------------------------------
+# Per-page routes (not part of the lane: tells a reader which pages need OCR)
+# ---------------------------------------------------------------------------
+
+ROUTE_TEXT = "TEXT"        # real text layer, no large images: read the text layer
+ROUTE_MIXED = "MIXED"      # real text layer plus images: text layer + OCR of the images
+ROUTE_SCANNED = "SCANNED"  # little or no text layer, has images: OCR the page
+ROUTE_BLANK = "BLANK"      # no text, no images
+# Same thresholds as the extraction router (extraction/common.py ROUTE_*); a test keeps them equal.
+ROUTE_TEXT_MIN_CHARS = 100
+ROUTE_MIXED_MIN_IMAGE_FRAC = 0.05
+_ROUTE_GRID = 100          # image cover is measured on a 100 x 100 grid, as the extraction router does
+
+
+def page_route(text_chars: int, image_objects: int, image_area_frac: float) -> str:
+    """One page's route from its text-layer size and embedded images."""
+    if text_chars >= ROUTE_TEXT_MIN_CHARS:
+        return ROUTE_MIXED if image_area_frac >= ROUTE_MIXED_MIN_IMAGE_FRAC else ROUTE_TEXT
+    if image_objects:
+        return ROUTE_SCANNED
+    return ROUTE_TEXT if text_chars else ROUTE_BLANK
+
+
+def image_area_frac(boxes, width: float, height: float) -> float:
+    """Share of the page covered by image boxes (PDF points, any origin), union on a grid."""
+    if not boxes or width <= 0 or height <= 0:
+        return 0.0
+    g, cells = _ROUTE_GRID, set()
+    for x0, y0, x1, y1 in boxes:
+        x0, x1 = max(0.0, min(x0, x1)), min(width, max(x0, x1))
+        y0, y1 = max(0.0, min(y0, y1)), min(height, max(y0, y1))
+        if x1 <= x0 or y1 <= y0:
+            continue
+        for i in range(int(x0 / width * g), min(g, int(x1 / width * g) + 1)):
+            for j in range(int(y0 / height * g), min(g, int(y1 / height * g) + 1)):
+                cells.add((i, j))
+    return len(cells) / (g * g)
+
+
+def page_routes(pdf_bytes: bytes) -> dict:
+    """Route every page (pypdfium2; no rendering).
+
+    Returns {"n_pages", "pages": [{"page", "route", "text_chars", "image_objects",
+    "image_area_frac"}], "ocr_pages": pages routed SCANNED or MIXED,
+    "scanned_pages": pages routed SCANNED}. Page numbers start at 1.
+    """
+    import pypdfium2 as pdfium
+    doc = pdfium.PdfDocument(pdf_bytes)
+    pages = []
+    try:
+        for i in range(len(doc)):
+            pg = doc[i]
+            w, h = pg.get_size()
+            tp = pg.get_textpage()
+            chars = sum(1 for ch in tp.get_text_range() if not ch.isspace())
+            tp.close()
+            boxes = [obj.get_bounds() for obj in pg.get_objects(filter=[pdfium.raw.FPDF_PAGEOBJ_IMAGE],
+                                                                max_depth=4)]
+            frac = image_area_frac(boxes, w, h)
+            pages.append({"page": i + 1, "route": page_route(chars, len(boxes), frac),
+                          "text_chars": chars, "image_objects": len(boxes),
+                          "image_area_frac": round(frac, 4)})
+            pg.close()
+    finally:
+        doc.close()
+    return {"n_pages": len(pages), "pages": pages,
+            "ocr_pages": [p["page"] for p in pages if p["route"] in (ROUTE_SCANNED, ROUTE_MIXED)],
+            "scanned_pages": [p["page"] for p in pages if p["route"] == ROUTE_SCANNED]}
+
+
+def _screen_steps(pdf_bytes: bytes, name: str):
+    """Runs in the screening process: pdfid, then the structural check, then
+    (only for a file that a reader may open) the page routes."""
+    from ticketgate import lanes as L
+    pdfid_res = run_pdfid(pdf_bytes, name)
+    yield pdfid_res
+    struct_res = structural_check(pdf_bytes)
+    yield struct_res
+    codes = decide_lane_coded(pdfid_res, struct_res)[1]
+    yield page_routes(pdf_bytes) if L.lane_for_codes(codes) != L.RED else None
+
+
 def screen_pdf(pdf_bytes: bytes, name: str = "attachment.pdf",
                pdfid_deadline_s: float = DEFAULT_PDFID_DEADLINE_SECONDS,
                parse_deadline_s: float = DEFAULT_PARSE_DEADLINE_SECONDS) -> dict:
-    """Run both steps, each in its own process with a deadline, and decide the lane."""
-    status, payload = run_isolated(run_pdfid, (pdf_bytes, name), pdfid_deadline_s)
+    """Run both steps in one separate process (each with its own deadline) and decide the lane.
+
+    The result also has "page_routes" (see page_routes(); None when the file
+    is RED, pypdfium2 is missing or routing failed, with the reason in
+    "page_routes_error"). Routes never change the lane.
+    """
+    steps = run_isolated_steps(_screen_steps, (pdf_bytes, name),
+                               (pdfid_deadline_s, parse_deadline_s, parse_deadline_s))
+    status, payload = steps[0]
     pdfid_res = payload if status == "ok" else _failed_step("pdfid", status, payload)
 
-    status, payload = run_isolated(structural_check, (pdf_bytes,), parse_deadline_s)
+    if len(steps) > 1:
+        status, payload = steps[1]
+    else:  # the pdfid step failed and its process is gone: structure in a fresh process
+        status, payload = run_isolated(structural_check, (pdf_bytes,), parse_deadline_s)
     struct_res = payload if status == "ok" else _failed_step("pypdf", status, payload)
+
+    routes, routes_error = None, "not routed: an earlier step failed"
+    if len(steps) > 2:
+        status, payload = steps[2]
+        routes = payload if status == "ok" else None
+        routes_error = (None if routes is not None else
+                        "not routed: the file is not readable" if status == "ok" else f"{status}: {payload}")
 
     lane, codes, reasons = decide_lane_coded(pdfid_res, struct_res)
     evidence = None
@@ -719,4 +844,6 @@ def screen_pdf(pdf_bytes: bytes, name: str = "attachment.pdf",
         "deadlines_seconds": {"pdfid": pdfid_deadline_s, "parse": parse_deadline_s},
         "pdfid": pdfid_res,
         "structure": struct_res,
+        "page_routes": routes,
+        "page_routes_error": routes_error,
     }
