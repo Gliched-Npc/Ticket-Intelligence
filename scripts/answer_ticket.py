@@ -158,6 +158,11 @@ def gate_outcome(g: dict, pending_dir: str, out_root: str) -> str:
 
 
 def run_gate(eml: str, user: str, database: str, out_dir: str, out_root: str) -> str:
+    return gate_outcome(gate_record(eml, user, database, out_dir), out_dir, out_root)
+
+
+def gate_record(eml: str, user: str, database: str, out_dir: str) -> dict:
+    """scripts/verify_input.py --persist on one email; its gate.json and gate.log go to out_dir."""
     jpath = os.path.join(out_dir, "gate.json")
     cmd = [PY, "-I", os.path.join(PROJECT_ROOT, "scripts", "verify_input.py"), "--eml", eml,
            "--persist", "--user", user, "--database", database, "--json", jpath]
@@ -167,8 +172,7 @@ def run_gate(eml: str, user: str, database: str, out_dir: str, out_root: str) ->
     if not os.path.isfile(jpath):
         raise SystemExit(f"gate failed (exit {p.returncode}); see {out_dir}/gate.log")
     with open(jpath, encoding="utf-8") as fh:
-        g = json.load(fh)
-    return gate_outcome(g, out_dir, out_root)
+        return json.load(fh)
 
 
 # --- stage 2 ------------------------------------------------------------------
@@ -282,6 +286,65 @@ def run_controller(data: bytes, sha: str, budget_s: float, poll_s: float = 10.0)
         if p.returncode != 0:
             raise SystemExit(f"{step[0]} failed (exit {p.returncode}); see {run_dir}")
     return run_dir
+
+
+SUPERSEDED_DIR = os.path.join(PROJECT_ROOT, "work", "superseded_runs")
+
+
+def supersede_run(run_dir: str) -> str:
+    """Move a frozen run out of the lookup (never deleted), so the PDF is extracted again."""
+    if os.path.dirname(os.path.abspath(run_dir)) != os.path.abspath(RUNS_DIR):
+        raise SystemExit(f"frozen run {os.path.relpath(run_dir, PROJECT_ROOT)} is outside work/extract_runs; "
+                         "move it aside by hand to extract again")
+    os.makedirs(SUPERSEDED_DIR, exist_ok=True)
+    dest = os.path.join(SUPERSEDED_DIR, f"{os.path.basename(run_dir)}-{dt.datetime.now():%Y%m%dT%H%M%S}")
+    os.replace(run_dir, dest)
+    log(f"extraction: frozen run moved to {os.path.relpath(dest, PROJECT_ROOT)}")
+    return dest
+
+
+def route_extraction(conn, user: str, ticket: str, tk: dict, reused: bool, budget_s: float,
+                     fresh: bool = False) -> tuple[dict, list[str]]:
+    """Stage 2 for every released PDF part: (routes per part id, frozen run dirs to bind).
+    fresh: a matching frozen run is superseded and the PDF extracted again (batch --reprocess)."""
+    routes: dict = {}
+    frozen_bound: list[str] = []
+    known = frozen_runs()
+    for p in tk["parts"]:
+        if p.kind != "leaf" or p.detected_family != "pdf" or p.duplicate_of is not None:
+            continue
+        if tk["part_release"][p.part_id] is None:
+            routes[p.part_id] = {"filename": p.filename, "route": "not released"}
+            continue
+        data = store.fetch_released_part(conn, user, ticket, p.part_id)
+        sha = hashlib.sha256(data).hexdigest()
+        if sha in known and fresh:
+            supersede_run(known.pop(sha))
+        if sha in known:
+            routes[p.part_id] = {"filename": p.filename, "sha256": sha, "route": "frozen run",
+                                 "run": os.path.relpath(known[sha], PROJECT_ROOT)}
+            frozen_bound.append(known[sha])
+            continue
+        try:
+            info = hybrid_pages(needs_ocr(data), screen_page_routes(conn, user, ticket, p.part_id))
+        except IsolatedFailure as e:
+            # not read here; build_index records the part as not read with its own reason
+            routes[p.part_id] = {"filename": p.filename, "sha256": sha, "route": f"not read: {e}"}
+            continue
+        if not info["pages_needing_ocr"]:
+            routes[p.part_id] = {"filename": p.filename, "sha256": sha, "route": "native text layer", **info}
+            continue
+        routes[p.part_id] = {"filename": p.filename, "sha256": sha, "route": "extraction controller", **info}
+        if reused:
+            raise SystemExit("a scanned PDF has no frozen run, but the build is being reused; run without --reuse")
+        d = run_controller(data, sha, budget_s)
+        routes[p.part_id]["run"] = os.path.relpath(d, PROJECT_ROOT)
+        frozen_bound.append(d)
+    for r in routes.values():
+        per_page = (f" (per page: {len(r['pages_needing_ocr'])} scanned pages OCR, "
+                    f"{len(r['text_pages'])} text pages from the text layer)") if "text_pages" in r else ""
+        log(f"extraction: {r['filename']}: {r['route']}{per_page}")
+    return routes, frozen_bound
 
 
 # --- stage 3 ------------------------------------------------------------------
@@ -448,40 +511,7 @@ def main() -> int:
         # 2. extraction routing
         stage = "extraction"
         t0 = time.perf_counter()
-        routes = {}
-        known = frozen_runs()
-        for p in tk["parts"]:
-            if p.kind != "leaf" or p.detected_family != "pdf" or p.duplicate_of is not None:
-                continue
-            if tk["part_release"][p.part_id] is None:
-                routes[p.part_id] = {"filename": p.filename, "route": "not released"}
-                continue
-            data = store.fetch_released_part(conn, args.user, ticket, p.part_id)
-            sha = hashlib.sha256(data).hexdigest()
-            if sha in known:
-                routes[p.part_id] = {"filename": p.filename, "sha256": sha, "route": "frozen run",
-                                     "run": os.path.relpath(known[sha], PROJECT_ROOT)}
-                frozen_bound.append(known[sha])
-                continue
-            try:
-                info = hybrid_pages(needs_ocr(data), screen_page_routes(conn, args.user, ticket, p.part_id))
-            except IsolatedFailure as e:
-                # not read here; build_index records the part as not read with its own reason
-                routes[p.part_id] = {"filename": p.filename, "sha256": sha, "route": f"not read: {e}"}
-                continue
-            if not info["pages_needing_ocr"]:
-                routes[p.part_id] = {"filename": p.filename, "sha256": sha, "route": "native text layer", **info}
-                continue
-            routes[p.part_id] = {"filename": p.filename, "sha256": sha, "route": "extraction controller", **info}
-            if reused:
-                raise SystemExit("a scanned PDF has no frozen run, but the build is being reused; run without --reuse")
-            d = run_controller(data, sha, args.extract_budget_seconds)
-            routes[p.part_id]["run"] = os.path.relpath(d, PROJECT_ROOT)
-            frozen_bound.append(d)
-        for pid, r in routes.items():
-            per_page = (f" (per page: {len(r['pages_needing_ocr'])} scanned pages OCR, "
-                        f"{len(r['text_pages'])} text pages from the text layer)") if "text_pages" in r else ""
-            log(f"extraction: {r['filename']}: {r['route']}{per_page}")
+        routes, frozen_bound = route_extraction(conn, args.user, ticket, tk, reused, args.extract_budget_seconds)
         stage_s["extraction"] = round(time.perf_counter() - t0, 3)
         RC.write_extraction_summary(out_dir, routes, stage_s)
         # 3. build
