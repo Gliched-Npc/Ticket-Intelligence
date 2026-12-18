@@ -298,3 +298,104 @@ hour for a 250-page one.
       issue stays plain text, the crop renders);
     - `test_receipts.py` full run now asserts the validation completed and was stored, plus
       `quality_issues.json` and the review section.
+
+- **Step 7 (synthetic evaluation).**
+  - **Generator** (`tests/quality_synth.py`):
+    - makes invented 3-page reports as real PDFs: prose, a costs table with a total, a vector bar
+      chart with value labels, and a key-figures panel;
+    - each report also carries the false-alarm traps of section 7.2: per-resident figures, adjusted
+      and forecast figures, a change next to a level, a prior year on the same line, and £m rounding
+      of £000 values;
+    - each base gives a clean twin plus one variant per injected type (conflict, wrong total,
+      wrong stated change, wrong scale, broken reference, impossible date);
+    - every variant goes through the real pipeline: a fake clamd gate, the native text layer, then
+      `build_index` with the hash embedder and the checks on the stored chunks;
+    - seeds are fresh each run.
+  - **Tests**: `tests/test_quality_synth.py` runs one fresh base in every test run. The clean twin
+    must give no issue, there must be no false alarm, and at most one of the six injected issues may
+    be missed.
+  - **General rules the generator exposed** (re-checked on the real ticket: no new issue; it lost
+    8 "headers not read" notices on tables with no numbers other than years):
+    - a noun that is also a verb ("costs were", "costs per resident were") stays in the subject;
+    - any "per X" is a ratio qualifier;
+    - "rose by X to Y" is a change and a level, not a range;
+    - "fell by 6.5% from 6.2 million in 2030 to …" is a movement;
+    - a period after a scale word ("6.2 million in 2030") is found;
+    - a key-figures panel read as a table (a value row over a label row) gives figure facts;
+    - a sentence that starts "Table 7 gives …" is not a caption;
+    - a kind referred to only once or twice is checked when the document keeps targets of that kind
+      and most of its other references are found;
+    - a "table" whose only numbers are years (a chart axis) is not flagged for unread headers.
+  - **Generator fixes found while scoring** (they changed what counts as an injected issue, not the
+    checks):
+    - a "wrong" stated change could still fall inside what the rounded levels allow (3.6 → 3.8
+      million allows 2.7%–8.5%), so it is now injected outside that range;
+    - a wrong total is also a real conflict with the prose total whenever it falls outside the
+      prose's £0.1m rounding, not only when it is off by 50 or more.
+
+## 11. Results
+
+### 11.1 Synthetic reports (fresh seeds, real pipeline)
+
+Run 3 used seed 77156918 on commit `d473cf0`: 20 bases, 140 documents, 420 pages, 18 minutes.
+
+| issue type | injected | found | recall | raised | precision |
+|---|---|---|---|---|---|
+| conflict | 20 | 20 | 1.00 | 20 | 1.00 |
+| arithmetic (wrong total) | 20 | 20 | 1.00 | 20 | 1.00 |
+| calculation (wrong stated change) | 20 | 20 | 1.00 | 20 | 1.00 |
+| unit (wrong scale) | 20 | 20 | 1.00 | 20 | 1.00 |
+| broken reference | 20 | 20 | 1.00 | 20 | 1.00 |
+| date | 20 | 20 | 1.00 | 20 | 1.00 |
+
+- **Clean twins**: 0 issues on 20 twins (60 pages).
+- **False alarms**: 0 per 100 pages (0 of 420 pages) after rescoring. As first scored, one conflict
+  in a wrong-total variant counted as a false alarm (0.24 per 100 pages). Checked by hand, it is a
+  real consequence of the injection: the table total 25,042 against the prose's £25.1m. The
+  scoring rule has been corrected (see the progress log).
+- **Consequences** (not scored): a wrong total also raises the conflict between table and prose
+  when the error exceeds the prose rounding.
+
+Earlier runs, kept for the record:
+
+| run | commit | bases | seed | recall | false alarms per 100 pages | clean-twin issues | cause |
+|---|---|---|---|---|---|---|---|
+| 1 | `5ad8920` before the generator fix | 15 | 3109191769 | calculation 13/15, others 15/15 | 0 | 0 | the 2 misses were injected changes inside the rounding range: generator fixed |
+| 2 | `5ad8920` | 20 | 3837539747 | 20/20 for every type | 1.67 | 1 | 7 "headers not read" notices on a chart's year axis read as a table, in one base: fixed in `d473cf0` |
+
+Limits of the synthetic set:
+
+- one layout family, born-digital only;
+- the bar chart is vector-drawn and read only as text (no chart reading model runs here);
+- measures are worded the same way in prose and table. The real ticket shows recall depends on
+  wording (only 2 cross-source pairs there shared an exact measure key);
+- the similarity pass and the Gemini tiebreaker stay off.
+
+### 11.2 False-alarm traps (section 7.2)
+
+`tests/test_quality_conflicts.py` covers the trap list:
+
+- same words, different measure;
+- different year, scope or basis (restated, adjusted, forecast);
+- rounding (28.9bn vs 28,873m);
+- change vs level;
+- prior year on one line;
+- bracketed periods;
+- ranges;
+- prose pairs across paragraphs;
+- untitled tables.
+
+Every synthetic base carries the same traps, and no trap raised an issue in run 3.
+
+### 11.3 Regression: the development ticket (not a target)
+
+- Page 18 (printed 17): GDP per capita growth of 0.4% in the graphic against 0.2% in the text is
+  found as a `conflict`. With the re-read, it is classed `source_inconsistency`.
+- The two hand-checked source errors on pages 115 and 109 (totals off by 200 and 100 against their
+  rows) are still found.
+- The counts on that ticket after step 7 are: 1 conflict, 12 arithmetic, 8 missing, 13 ambiguous.
+
+### 11.4 Unseen real reports
+
+Not run yet: this needs the user's yes to download the public reports (see the final report of
+this session).

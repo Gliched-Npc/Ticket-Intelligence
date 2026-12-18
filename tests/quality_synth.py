@@ -159,8 +159,8 @@ def render(b: dict, inject: str | None = None) -> tuple[bytes, dict | None]:
         delta = r.choice([-1, 1]) * r.choice([10, 100, 200, 1000])
         stated_tot_c = tot_c + delta
         truth = {"type": "arithmetic", "page": 2}
-        if abs(delta) >= 50:          # the prose total (to £0.1m) now disagrees with the table too
-            truth["also"] = ["conflict"]
+        if abs(stated_tot_c - round(tot_c / 1000, 1) * 1000) > 50:
+            truth["also"] = ["conflict"]   # outside what the prose total (to £0.1m) allows: a real conflict too
     elif inject == "calculation":
         # outside every change the rounded levels allow (each stated to 0.1), else it is no error
         a0, a1 = pax[-2], pax[-1]
