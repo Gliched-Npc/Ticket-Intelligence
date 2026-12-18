@@ -1,0 +1,173 @@
+# Task 8: document data-quality validation (design note)
+
+Requested by Prakash on 18 Dec, after the user found that page 18 of the test
+PDF contradicts itself: the KPI graphic shows GDP per capita growth of 0.4%
+and the text next to it says 0.2%. The request is for a reusable
+capability, not a fix for that page. Every rule below is general. Nothing
+names a document, page, measure or value.
+
+## 1. Why today's checks miss it
+
+Today's checks run only while a question is answered, and only on the
+evidence that answer cites:
+- `verify.unreported_conflicts`;
+- table total-row arithmetic (`docmodel.check_total_rows`);
+- the calculation re-check;
+- the unit and sign checks.
+
+On page 18 the answer cited the text (0.2%) and never the graphic (0.4%), so
+no check ever saw both values. Two more reasons:
+- The 0.2% sentence names its measure only in the sentence before it ("it
+  increased slightly by 0.2%").
+- Matching by shared words would also pair "GDP growth" with "GDP per capita
+  growth", which are different measures. That pairing caused today's false
+  flags.
+
+## 2. Where it runs
+
+A new stage, run once per ticket after the index is built, whatever
+questions are asked:
+- `ticketgate/quality.py` holds the checks. They are pure functions over
+  stored chunks and table records, with no database code.
+- `scripts/validate_document.py` reads the ticket's chunks and writes the
+  issues.
+- The pipeline (`answer_ticket.py` / UI job) runs it after `build_index` and
+  before answering.
+- Migration `012_quality_issues.sql` adds `tg.quality_issues`. It is
+  append-only, like every other table: a later re-check adds a new row and
+  never edits an old one.
+
+Stored values are never changed. An issue only points at them.
+
+## 3. Step 1: facts
+
+A fact is one stated value with everything needed to compare it:
+
+| Field | From |
+|---|---|
+| value as written, parsed value | the cell or text |
+| unit dimension and scale (%, £, £m, count, date) | the cell, the table unit, the text around the value |
+| period (normalised: "2024-25", "year ended 31 March 2025" -> FY2024-25) | column header, table title, the sentence, the heading chain |
+| measure (label words) | row label plus column header; the sentence's subject; the line next to a chart value |
+| scope / entity (e.g. "Departmental Group" vs "Core") | column header, table title, heading chain |
+| qualifiers (per capita, real, adjusted, restated, forecast, target) | the label |
+| location | attachment, physical and printed page, chunk, block, table cell (row, column), bbox |
+| source type | text, table, chart reading, figure text, email |
+| reading quality | text layer / OCR / table arithmetic status / two readings agree / model chart read |
+
+General rules for the measure:
+- **A pronoun subject ("it", "this", "the figure") takes the last measure
+  named in the same paragraph.** This is how "In 2024-25, it increased by
+  0.2%" gets "GDP per capita".
+- A value inside a comparison ("from X to Y", "compared with", "up from") is
+  recorded with its role (current / prior / change), not as a level.
+- A change ("rose by 4%") is a different kind of fact from a level ("was
+  4%"). Changes are only compared with changes, and levels with levels.
+
+## 4. Step 2: checks
+
+| Check | Rule (general) | Issue type |
+|---|---|---|
+| Value conflict | Same measure key, same qualifiers, same scope, same period, same unit dimension; values differ after rounding to the coarser precision (28.9bn vs 28,873m agree). Runs across all pages and all attachments. | `conflict` |
+| Totals and subtotals | Every table total row (reuse `check_total_rows`); also each reading separately, so a FAIL in both readings points at the source and a FAIL in one points at extraction. | `arithmetic` |
+| Stated calculations | A text change or percentage ("down 4.97%") recomputed from the facts it names, when both are found unambiguously. | `calculation` |
+| Units, currencies, dates, percentages | Same measure stated with different dimensions; a table unit that contradicts the text scale; impossible dates; percentages of a whole that sum beyond tolerance. | `unit`, `date` |
+| Cross-references | "see Note 27", "page 143", "Figure 2", "Table 3", "Annex C", footnote markers: the target heading, caption, page or footnote text must exist. | `broken_reference` |
+| Missing or ambiguous | Unread cells, incomplete headers, repeated column names, NOT_CHECKABLE totals, an empty chart reading. | `missing`, `ambiguous` |
+
+The measure key is the **set** of label content words, with units and
+periods taken out. Two facts are compared only when their keys are equal
+and their qualifiers are equal. Partial overlap is not enough, so "GDP
+growth" vs "GDP per capita growth" never pair.
+
+Paraphrases ("total spending" vs "total expenditure") are an optional second
+pass:
+- The bge-m3 embeddings already stored are used with a high similarity
+  threshold.
+- A pair found only this way is labelled "measure matched by similarity" and
+  never stated as certain.
+
+## 5. Step 3: source inconsistency or extraction error
+
+For each conflict, arithmetic failure or broken reference, both locations
+are re-read, reusing the identifier re-read code (`reread.py`):
+- a 300 DPI crop read by PaddleOCR-VL;
+- the PDF text layer, when the page has one;
+- optionally, the Gemini vision tiebreaker.
+
+| Re-reads | Classification |
+|---|---|
+| Both spots read again as stored | `source_inconsistency` (the document says both) |
+| A re-read differs from the stored value (and removes the conflict) | `extraction_error` (both readings kept) |
+| Readers disagree, a crop is missing, or the value came from a model chart reading | `uncertain` |
+
+Nothing is corrected. The issue stores every reading.
+
+## 6. Step 4: shown to people and to answering
+
+- **UI:** a "Document issues" panel per ticket, with counts by type and
+  class. Each issue shows both values, their locations, the page images
+  cropped to both spots, the readings, and a plain one-line reason.
+- **Answering:**
+  - Issues on any chunk in the evidence pack are listed in the prompt as
+    "known source issues", so the model can mention them.
+  - Python adds a flag to every answer that cites a chunk with an issue, so
+    it can never be silently missed: "page 18: this measure is stated as
+    0.4% (graphic) and 0.2% (text)".
+  - A `source_inconsistency` is a flag, not a downgrade. The answer can be
+    right about what the document says.
+- **Review file:** the run's `review.md` lists the document issues.
+
+## 7. Step 5: evidence that it works
+
+1. **Synthetic documents with known answers:**
+   - A generator makes PDFs with text, tables, a chart and an infographic,
+     with random measures, entities, periods and units.
+   - It injects each issue type at random places (conflict, wrong total,
+     unit mismatch, broken reference) and makes a clean twin with none.
+   - We measure precision and recall per issue type. The clean twins must
+     give zero issues.
+   - They are generated fresh for each test run, so the rules can't be
+     tuned to them.
+2. **False-alarm traps:**
+   - Same words, different measure (growth vs per-capita growth).
+   - Same measure, different year, scope or basis (restated, adjusted,
+     forecast).
+   - Rounding (28.9bn vs 28,873m).
+   - Changes vs levels.
+   - Prior-year comparisons on one line.
+3. **Unseen real documents:**
+   - 3–5 public reports that were never used in development, for example
+     another department's annual report, a company annual report, and a
+     short scanned report.
+   - Every issue raised is checked by hand. We report the false alarms per
+     100 pages, and a hand-made list of real issues on a sample of pages
+     gives the misses.
+   - The current test PDF is a regression check only, not a target.
+
+## 8. Build order (one commit each, tests with every step)
+
+| # | Step | Test |
+|---|---|---|
+| 1 | Facts from table rows, text, figure text and chart readings, with measure, period, scope, unit and location | unit tests per source type, including pronoun subjects and comparisons |
+| 2 | Value-conflict check, rounding-aware, exact measure key | the trap list in section 7.2, plus injected conflicts |
+| 3 | Arithmetic, calculation, unit/date, cross-reference and missing checks | injected cases plus clean twins |
+| 4 | Migration 012, `validate_document.py`, pipeline hook | DB test: append-only, re-run adds a new row |
+| 5 | Source vs extraction re-read | fake readers (agree / differ / fail), as in `test_reread.py` |
+| 6 | UI panel, answering flags, prompt section, review file | UI tests, answering tests |
+| 7 | Synthetic generator and evaluation report; real unseen documents | precision/recall table, false alarms per 100 pages |
+
+Steps 1–4 work offline, without a model, on any indexed ticket. Step 5 needs
+the Paddle work environment for the re-reads. Step 7 needs a full extraction
+of each real document: about 10–15 minutes for a 50-page scan, and about an
+hour for a 250-page one.
+
+## 9. Open questions for the user / Prakash
+
+1. Should the optional similarity pass and the Gemini tiebreaker be allowed?
+   They send page crops or text to Google, like chart reading. The default is
+   off, as for charts.
+2. Which unseen documents? Prakash may have some; otherwise we pick public
+   reports.
+3. Is there a deadline? It decides whether step 7 uses 3 or 5 real
+   documents.
