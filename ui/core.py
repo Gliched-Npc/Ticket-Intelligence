@@ -491,6 +491,7 @@ def _answer_view(a: dict) -> dict:
         missing = a["missing"]
     return {"qid": _f(a, "qid"), "question": _f(a, "question"), "question_message": _f(a, "question_message"),
             "status": _f(a, "status"), "model_status": _f(a, "model_status"), "answer": _f(a, "answer"),
+            "delivery": "database" if _f(a, "delivery") == "database" else "rag",
             "citations": cites, "calculations": calcs, "claims": claims,
             "has_asks": "asks" in a, "conflicts": _f(a, "conflicts"),
             "flags": _strs(_f(a, "flags", [])), "missing_evidence": _strs(missing),
@@ -585,6 +586,7 @@ def pack_view(run_dir: str) -> dict:
     v.update({
         "ticket_id": _f(a, "ticket_id"), "run_id": _f(a, "run_id"), "generated_at": _f(a, "generated_at"),
         "build_id": _f(a, "build_id"), "status_counts": _f(a, "status_counts", {}),
+        "delivery_counts": _f(a, "delivery_counts", {}),
         "schema_status": _f(a, "schema_status"),
         "answer_model": {k: _f(_f(a, "answer_model", {}), k) for k in ("provider", "model", "fallback", "replayed")},
         "email": {"sha256": _f(em, "sha256"), "bytes": _f(em, "bytes"),
