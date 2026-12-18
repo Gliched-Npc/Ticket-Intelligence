@@ -968,3 +968,16 @@ At the user's request, all ticket data was permanently deleted: databases
 `scripts/db_migrate.py` (migrations 001-011). Kept: models, `work/embed`,
 frozen run `work/extract_runs/fe89016601a8cee2`, pytest DBs `tickets_test` and
 `tickets_ui_test`. The Wave B eval numbers above remain the record of that run.
+
+### Second reset and Wave B extraction deployed (18 Dec)
+
+- Frozen run moved out of the pipeline's reach to
+  `work/archive/extract_run_fe89016601a8cee2_20261217`; `tickets` DB recreated
+  empty again; `out/`, `ui/vault/` removed.
+- Found: the pipeline launches extraction from git-ignored `work/extract/`,
+  not `extraction/`. It still held the Wave A code, so Worker 1's Stage 1/2,
+  table, analyse and audit fixes were not live. Backed up to
+  `work/archive/extract_code_waveA_20261218`; copied `analyse`, `audit`,
+  `controller`, `stage1_worker`, `stage2_worker`, `tables_rebuild` from
+  `extraction/` (the other files differed only in CRLF). Imports and
+  `controller.py --help` checked in `work/.venv`; GPU paths not yet run.
