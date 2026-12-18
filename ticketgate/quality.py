@@ -949,13 +949,44 @@ def _fmt(x: float) -> str:
     return f"{x:,.2f}".rstrip("0").rstrip(".")
 
 
+def _collapsed_sum(values: list[float]) -> float:
+    """Sum of a column's values where a value equal to the sum of the two or
+    more items just above it is their subtotal and replaces them (a balance
+    sheet's 'net current assets', 'income from investments' over its parts)."""
+    items: list[float] = []
+    for v in values:
+        for k in range(2, len(items) + 1):
+            if abs(sum(items[-k:]) - v) <= 0.5:
+                del items[-k:]
+                break
+        items.append(v)
+    return sum(items)
+
+
+def _subtotals_explain(rd, x: dict) -> bool:
+    """The failed total adds up once subtotals above it are counted once. Its
+    block starts after the previous total row, or at it ('Total', 'Less
+    recoveries', 'Total net costs'); either start may explain it."""
+    fresh, running = [], []
+    for r in rd.rows[:x["row"]]:
+        has = x["column"] < len(r.cells) and r.cells[x["column"]].value is not None
+        if D.clean_text(r.label).lower().startswith("total"):
+            fresh, running = [], ([r.cells[x["column"]].value] if has else [])
+            continue
+        if has:
+            fresh.append(r.cells[x["column"]].value)
+            running.append(r.cells[x["column"]].value)
+    return any(len(v) >= 2 and abs(_collapsed_sum(v) - x["stated"]) <= 0.5 for v in (fresh, running))
+
+
 def arithmetic_issues(chunks: list[dict]) -> list[dict]:
     """Total rows that do not add up: a stored reading status FAIL (the
     extraction's own check, which knows subtotals), pointed at the failing
     row and column of the primary reading when a re-sum finds it. Every reading failing
     points at the source; one failing while another passes points at the
     extraction (kept as a hint; the re-read step decides the class).
-    A percentage column whose total row says 100 must add up to 100."""
+    A percentage column whose total row says 100 must add up to 100. A
+    failure that adds up once subtotals are counted once is not an issue."""
     out = []
     for t, rows in _tables(chunks):
         m = t["meta"]
@@ -968,8 +999,11 @@ def arithmetic_issues(chunks: list[dict]) -> list[dict]:
             # the re-sum only locates a failure the stored status reports; a sum of
             # twice the total is a subtotal counted again, and a sum of zero a grand total
             # over earlier totals: neither is a located failure
-            checks = [x for x in D.total_row_checks(rd) if not x["ok"] and failing and x["sum"] != 0
-                      and abs(x["sum"] - 2 * x["stated"]) > 0.5]
+            located = [x for x in D.total_row_checks(rd) if not x["ok"] and failing]
+            checks = [x for x in located if x["sum"] != 0 and abs(x["sum"] - 2 * x["stated"]) > 0.5
+                      and not _subtotals_explain(rd, x)]
+            if located and all(_subtotals_explain(rd, x) for x in located):
+                failing = []               # every located failure is a subtotal counted twice
             for x in D.ratio_columns(rd):
                 total_rows = [i for i, r in enumerate(rd.rows) if D.clean_text(r.label).lower().startswith("total")
                               and x < len(r.cells) and r.cells[x].value is not None

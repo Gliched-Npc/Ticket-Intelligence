@@ -217,3 +217,20 @@ def test_prose_split_into_columns_is_not_a_table_of_values():
     assert Q.missing_issues(cs) == []
     cs = table([("Gizmo rent", ["5.5", "5.0"])], cols=("the", "the"))
     assert [i["type"] for i in Q.missing_issues(cs)] == ["ambiguous"]
+
+
+def test_subtotals_counted_once_are_not_a_wrong_total():
+    def cs(rows):
+        return table(rows, cols=("2031", "2030"), status={"text_layer": "FAIL"})
+    # 'Income from gizmos' is the subtotal of the two rows above it
+    sub = [("UK gizmo income", ["5,880", "4,497"]), ("Overseas gizmo income", ["36", "313"]),
+           ("Income from gizmos", ["5,916", "4,810"]), ("Gizmo interest", ["431", "176"]),
+           ("Total income", ["6,347", "4,986"])]
+    assert Q.arithmetic_issues(cs(sub)) == []
+    # a block that starts at the previous total
+    run = [("Gizmo staff", ["213", "201"]), ("Gizmo pensions", ["54", "51"]), ("Total", ["267", "252"]),
+           ("Less gizmo recoveries", ["(3)", "(3)"]), ("Total net gizmo costs", ["264", "249"])]
+    assert Q.arithmetic_issues(cs(run)) == []
+    # a real error is still found
+    bad = sub[:-1] + [("Total income", ["6,447", "4,986"])]
+    assert [i["type"] for i in Q.arithmetic_issues(cs(bad))] == ["arithmetic"]
