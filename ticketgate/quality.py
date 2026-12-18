@@ -77,6 +77,7 @@ _VERBS = frozenset(
     "reported reports saw sees made makes spent spends cost costs raised raises received receives "
     "paid pays delivered delivers generated generates achieved achieves exceeded exceeds expanded "
     "contracted shrank improved improves worsened deteriorated climbed slipped eased edged jumped".split())
+_AUXILIARY = frozenset("is are was were be been being has have had".split())
 _LEAD_PREP = re.compile(
     r"^\s*(?:in|during|over|for|at|by|since|after|before|across|between|throughout|within|compared|as|"
     r"on|from|under|overall|however|meanwhile|similarly|additionally|furthermore|again)\b[^,]{0,80},\s*",
@@ -117,17 +118,19 @@ def _expand_acronyms(text: str) -> str:
 def label_terms(text: str) -> tuple[frozenset, frozenset, bool]:
     """(measure words, qualifiers, has a change word) for a label or subject.
     Periods, units, numbers, stop words and change words are taken out;
-    'per capita' becomes the qualifier per_capita."""
+    'per capita' becomes the qualifier per_capita, any other 'per X' per_X."""
     t = V.norm_quote(_expand_acronyms(text or "")).casefold()
-    t = re.sub(r"\bper[\s-]+(capita|head|person)\b", " per_capita ", t)
     t = re.sub(r"\bper[\s-]+cent\b", " ", t)
+    t = re.sub(r"\bper[\s-]+(capita|head|person)\b", " per_capita ", t)
+    # any other "per <word>" is a ratio too: costs per resident are not costs
+    t = re.sub(r"\bper\s+([a-z]{3,})\b", lambda m: f" per_{_singular(m.group(1))} ", t)
     t = re.sub(r"(?:19|20)\d\d\s*[-/–]\s*\d{2,4}|\b(?:19|20)\d\d\b|\d+(?:[.,]\d+)*", " ", t)
     measure, quals, change = set(), set(), False
     for w in re.findall(r"[a-z_][a-z0-9_']*", t):
         w = w.strip("'")
         if w.endswith("'s"):
             w = w[:-2]
-        if w == "per_capita":
+        if w.startswith("per_"):
             quals.add(w)
         elif w in _QUALIFIER_WORDS:
             quals.add(_QUALIFIER_WORDS[w])
@@ -303,10 +306,11 @@ _OF_AFTER = re.compile(r"^\s*(?:\([^)]*\)\s*)?of\s+((?:[A-Za-z][\w'-]*\s*){1,6})
 # "rose from X to Y" is a movement (X prior, Y current), "ranged from X to Y" a range
 _MOVEMENT = re.compile(r"\b(?:rose|fell|increased|decreased|grew|declined|dropped|moved|changed|climbed|"
                        r"slipped|went\s+(?:up|down)|up|down|rising|falling|reduced|improved|worsened)\s+"
-                       r"(?:\w+\s+){0,2}from\b(?:(?!\bfrom\b).)*$", re.I)
+                       r"(?:\S+\s+){0,3}from\b(?:(?!\bfrom\b).)*$", re.I)
 _RANGE_AFTER = re.compile(r"^\s*(?:to|-|–|and)\s*[(£$€]?\s*\d")
+_BY_TO = re.compile(r"\bby\s+[£$€]?\s*[\d.,]+\s*(?:%|per\s*cent|bn|mn|m|k|p|million|billion)?\s*to\s*[£$€]?\s*$", re.I)
 _RANGE_BEFORE = re.compile(r"(?:\d\s*(?:%|m|bn|k|million|billion)?\s*(?:to|-|–)|\bbetween)\s*[£$€]?\s*$", re.I)
-_PERIOD_AFTER = re.compile(r"^\s*(?:in|for|during|over)\s+(?:the\s+)?(?:financial\s+|calendar\s+)?(?:year\s+)?$", re.I)
+_PERIOD_AFTER = re.compile(r"^\s*(?:(?:million|billion|thousand|bn|mn|m|k|%|per\s*cent)\s+)?(?:in|for|during|over)\s+(?:the\s+)?(?:financial\s+|calendar\s+)?(?:year\s+)?$", re.I)
 
 
 def _sentences(text: str) -> list[str]:
@@ -319,8 +323,12 @@ def _subject_before(seg: str) -> tuple[str, bool]:
     s = _LEAD_PREP.sub("", seg, count=1)
     s = _CONNECT.sub("", s, count=1)
     words = re.findall(r"\S+", s)
-    for i, w in enumerate(words):
-        if re.sub(r"[^a-z]", "", w.lower()) in _VERBS:
+    bare = [re.sub(r"[^a-z]", "", w.lower()) for w in words]
+    for i, w in enumerate(bare):
+        if w in _VERBS:
+            if w not in _AUXILIARY and ((i + 1 < len(bare) and bare[i + 1] in _VERBS)
+                                        or any(x in _AUXILIARY for x in bare[i + 1:])):
+                continue         # "costs were", "costs per resident were": the first word is a noun
             return " ".join(words[:i]), True
     return s, False
 
@@ -395,10 +403,11 @@ def text_facts(chunk: dict, *, source: str = "text") -> list[dict]:
                 aw, aq, _ = label_terms(mo.group(1))
                 this = (aw, aq) if not is_generic(aw) else None    # "£22m of widget liabilities"
             movement = _MOVEMENT.search(sent[max(0, n["start"] - 90):n["start"]]) is not None
-            if unit is None or this is None or \
-                    (not movement and (_RANGE_AFTER.match(after) or _RANGE_BEFORE.search(before))):
-                continue
             cb, ca = _CHANGE_BEFORE.search(before), _CHANGE_AFTER.match(after)
+            by_to = cb is not None or _BY_TO.search(before) is not None     # "rose by X to Y"
+            if unit is None or this is None or \
+                    (not movement and not by_to and (_RANGE_AFTER.match(after) or _RANGE_BEFORE.search(before))):
+                continue
             kind, role = "level", None
             sign = Decimal(-1) if n["neg"] else Decimal(1)
             if cb or ca:
@@ -505,7 +514,7 @@ def _lines(chunk: dict) -> list[str]:
 
 def _value_line(ln: str) -> dict | None:
     nums = [n for n in V.numbers_in(ln) if n["value"] is not None]
-    if len(nums) == 1 and re.fullmatch(r"[\s()\-−–+£$€%.,\d]*(?:bn|m|k|mn)?\s*%?", ln, re.I) \
+    if len(nums) == 1 and re.fullmatch(r"[\s()\-−–+£$€%.,\d]*(?:bn|m|k|mn|million|billion|thousand)?\s*%?", ln, re.I) \
             and not periods_in(ln):
         return nums[0]
     return None
@@ -595,6 +604,58 @@ def value_block_facts(chunks: list[dict]) -> list[dict]:
     return out
 
 
+def _panel_pairs(rows: list[dict]) -> list[tuple[dict, dict]] | None:
+    """A key-figures panel read as a table: a row of values (label and cells
+    each one value) with a row of words right below it, column by column.
+    Returns the (value row, label row) pairs when every row is part of one;
+    None for an ordinary table."""
+    def vals(r):
+        m = r["meta"]
+        return [m["row_label"] or ""] + [c["raw"] or "" for c in m["cells"]]
+    pairs, i = [], 0
+    while i + 1 < len(rows):
+        v, w = vals(rows[i]), vals(rows[i + 1])
+        if len(v) != len(w) or not all(_value_line(x) is not None for x in v if x.strip()) \
+                or not v[0].strip() or any(_value_line(x) is not None for x in w if x.strip()):
+            return None
+        pairs.append((rows[i], rows[i + 1]))
+        i += 2
+    return pairs if pairs and i == len(rows) else None
+
+
+def panel_facts(chunks: list[dict]) -> tuple[list[dict], set]:
+    """Facts of key-figures panels read as tables (see `_panel_pairs`): each
+    value takes the words in the same column of the row below as its label,
+    and the period of the table title. Returns the facts and the ids of the
+    row chunks read this way (not read again as table rows)."""
+    out, used = [], set()
+    for t, rows in _tables(chunks):
+        pairs = _panel_pairs(rows)
+        if pairs is None:
+            continue
+        tp = {p for _, _, p in periods_in(t["meta"]["title"] or "")}
+        period = next(iter(tp)) if len(tp) == 1 else None
+        for vr, lr in pairs:
+            used |= {vr["chunk_id"], lr["chunk_id"]}
+            vm, lm = vr["meta"], lr["meta"]
+            vs = [vm["row_label"]] + [c["raw"] for c in vm["cells"]]
+            ls = [lm["row_label"]] + [c["raw"] for c in lm["cells"]]
+            for j, (v, lab) in enumerate(zip(vs, ls)):
+                n = _value_line(v or "")
+                if n is None or not lab:
+                    continue
+                unit = _unit_of_token(v, n)
+                measure, quals, change = label_terms(lab)
+                if unit is None or is_generic(measure):
+                    continue
+                kind = "change" if change and unit[0] == "percent" else "level"
+                out.append(_fact(value=(-n["value"] if n["neg"] else n["value"]), raw=n["raw"], unit=unit,
+                                 kind=kind, measure=measure, quals=quals, period=period, source="figure",
+                                 chunk=vr, loc=_location(vr, line=v, line_index=j, label_chunk_id=lr["chunk_id"]),
+                                 context=f"{lab}: {v}" + (f" ({period})" if period else "")))
+    return out, used
+
+
 _PERIOD_STRIP = re.compile(r"(?:19|20)\d\d\s*[-/–]\s*\d{2,4}|(?:19|20)\d\d|\b(?:FY|Q[1-4]|H[12])\b", re.I)
 
 
@@ -646,8 +707,10 @@ def facts(chunks: list[dict], chart_readings: list[tuple[dict, dict]] | None = N
     Blocks read as infographic tiles are not also read as prose."""
     out = value_block_facts(chunks)
     tile_ids = {f["location"]["chunk_id"] for f in out}
+    pf, panel_rows = panel_facts(chunks)
+    out += pf
     for c in chunks:
-        if c["chunk_id"] in tile_ids:
+        if c["chunk_id"] in tile_ids or c["chunk_id"] in panel_rows:
             continue
         if c["kind"] in TEXT_KINDS:
             out += text_facts(c, source="email" if c["kind"] == "email_message" else "text")
@@ -1119,7 +1182,10 @@ def reference_issues(chunks: list[dict]) -> list[dict]:
     '27. Widgets' also answers 'Note 27'), or a printed page label. A kind of
     reference is checked in a document only when most of its distinct targets
     there are found (otherwise the extraction did not keep that kind of
-    target, and every reference would look broken), and a reference followed
+    target, and every reference would look broken), or, for a kind referred
+    to by one or two distinct targets, when the document has targets of that
+    kind and most of its references of every kind are found;
+    a reference followed
     by the name of another document ('page 12 of the 2031 review') is not
     checked."""
     targets: dict = {}
@@ -1139,6 +1205,10 @@ def reference_issues(chunks: list[dict]) -> list[dict]:
             heads.append(m["chart"]["caption"])
         for h in heads:
             mt = _TARGET.match(h or "")
+            # a paragraph is a caption only when the label stands alone ('Table 2: ...'),
+            # not when a sentence starts with it ('Table 7 gives the breakdown')
+            if mt and c["kind"] == "paragraph" and not re.match(r"\s*(?:[:.–—-]|$)", h[mt.end():]):
+                mt = None
             if mt:
                 tg.setdefault(_kind(mt.group(1)), set()).add(mt.group(2).lower())
             mn = _NUMBERED_HEADING.match(h or "")
@@ -1159,6 +1229,13 @@ def reference_issues(chunks: list[dict]) -> list[dict]:
             (targets[part][kind] if part in targets and kind in targets[part] else set())
         seen.setdefault((part, kind), {})[num] = num in have or num.split(".")[0] in have
     reliable = {k for k, v in seen.items() if len(v) and sum(v.values()) / len(v) >= 0.5}
+    # one or two references of a kind say little; if the document has targets
+    # of that kind and most of its references (every kind) are found, check them
+    for part in {k[0] for k in seen}:
+        allv = [ok for (pt, kd), v in seen.items() if pt == part and kd != "page" for ok in v.values()]
+        if allv and sum(allv) / len(allv) >= 0.5:
+            reliable |= {(part, kd) for (pt, kd), v in seen.items() if pt == part and kd != "page" and len(v) <= 2
+                         and part in targets and kd in targets[part] and targets[part][kd]}
     out = []
     for c, text, mr in found:
         part = c["part_id"]
@@ -1229,7 +1306,7 @@ def missing_issues(chunks: list[dict], chart_readings: list[tuple[dict, dict]] |
                                          f"so the total cannot be checked", [_cell_ev(r, ci, label)]))
                         break
                 start = i + 1
-        if "headers_complete" in m and m["headers_complete"] is False:
+        if "headers_complete" in m and m["headers_complete"] is False and _panel_pairs(rows) is None:
             out.append(issue("ambiguous", f"{where(_location(t))}: {title}: some column headers were not read",
                              [{"raw": None, "value": None, "source": "table", "context": title,
                                "reading": _reading(t), "location": _location(t, table_key=m["table_key"])}]))

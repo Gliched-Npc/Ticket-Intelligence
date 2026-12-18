@@ -121,3 +121,52 @@ def test_chart_reading_facts_are_model_read():
     fs = Q.chart_reading_facts(ch, rd)
     assert len(fs) == 1 and fs[0]["period"] == "2031" and fs[0]["source"] == "chart_reading"
     assert fs[0]["reading"]["model_read"] and fs[0]["measure"] == ("export", "gadget")
+
+
+def _got(text):
+    return [(f["raw"], f["kind"], f["role"], f["measure"], f["qualifiers"], f["period"])
+            for f in Q.text_facts(chunk("paragraph", text))]
+
+
+def test_noun_that_is_also_a_verb_stays_in_the_subject():
+    # "costs were", "costs per resident were": "costs" is the noun; "the scheme costs £5m" a verb
+    assert _got("In 2031 total gizmo costs were £25.4m.")[0][3] == ("cost", "gizmo", "total")
+    assert _got("The gizmo scheme costs £5m in 2031.")[0][3] == ("gizmo", "scheme")
+
+
+def test_any_per_word_is_a_ratio_qualifier():
+    g = _got("Gizmo costs per resident were £55.68 in 2031, compared with £52.52 in 2030.")
+    assert {x[4] for x in g} == {("per_resident",)} and g[0][3] == ("cost", "gizmo")
+    assert _got("Gizmo costs per head were £5.10 in 2031.")[0][4] == ("per_capita",)
+
+
+def test_rose_by_x_to_y_is_a_change_and_a_level_not_a_range():
+    assert [(x[0], x[1]) for x in _got("Gizmo rent rose by £0.8m to £4.1m.")] == [("£0.8m", "change"),
+                                                                                   ("£4.1m", "level")]
+    assert _got("Gizmo prices ranged from £2m to £5m in 2031.") == []
+
+
+def test_movement_after_a_stated_change_and_period_after_scale_word():
+    g = _got("Gizmo journeys fell by 6.5% from 6.2 million in 2030 to 5.8 million in 2031.")
+    assert [(x[0], x[1], x[2], x[5]) for x in g] == [("6.5%", "change", None, None), ("6.2", "level", "prior", "2030"),
+                                                     ("5.8", "level", None, "2031")]
+
+
+def test_key_figures_panel_read_as_a_table():
+    from tests.test_quality_checks import table
+    cs = table([("£24.1m", ["5.8", "888"]), ("Total gizmo costs", [None, None])],
+               cols=("column 1 header unknown", "column 2 header unknown"), title="Key figures 2031", unit=None,
+               headers_complete=False)
+    cs[1]["meta"]["cells"][0].update(raw="5.8 million", value=None, kinds=["text"])     # as the reader stores it
+    for c, raw in zip(cs[2]["meta"]["cells"], ["Gizmo journeys", "Staff (FTE)"]):
+        c.update(raw=raw, kinds=["text"])
+    fs = Q.facts(cs)
+    got = {(f["raw"], f["measure"], f["period"], f["source"]) for f in fs}
+    assert got == {("£24.1m", ("cost", "gizmo", "total"), "2031", "figure"),
+                   ("5.8", ("gizmo", "journey"), "2031", "figure")}     # 888 has no unit
+    assert [i["type"] for i in Q.missing_issues(cs)] == []              # not an unread header
+
+
+def test_ordinary_table_is_not_a_panel():
+    from tests.test_quality_checks import GOOD, table
+    assert Q.panel_facts(table(GOOD)) == ([], set())

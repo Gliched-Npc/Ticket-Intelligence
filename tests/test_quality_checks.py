@@ -186,3 +186,14 @@ def test_validate_clean_twin_gives_nothing_and_counts_by_type():
                            "See Note 1, Note 2 and Note 4. It closed on 31 June 2031.")]
     r = Q.validate(dirty)
     assert r["counts"] == {"arithmetic": 1, "calculation": 1, "date": 1, "broken_reference": 1}
+
+
+def test_single_reference_kind_checked_when_the_document_keeps_its_targets():
+    # one table reference only: checked because Table 1 exists and the figure reference is found
+    cs = table(GOOD, title="Table 1: Gizmo costs") + [chunk("paragraph", "Figure 1: Gizmo journeys")]
+    bad = chunk("paragraph", "Table 7 gives the breakdown, and Figure 1 shows journeys.")
+    ok = chunk("paragraph", "Table 1 gives the breakdown, and Figure 1 shows journeys.")
+    assert [i["details"]["target"] for i in Q.reference_issues(cs + [bad])] == ["7"]
+    assert Q.reference_issues(cs + [ok]) == []
+    # no table titles kept at all: not checked
+    assert Q.reference_issues([chunk("paragraph", "Figure 1: Gizmo journeys"), bad]) == []
