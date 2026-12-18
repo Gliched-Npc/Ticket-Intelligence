@@ -241,3 +241,58 @@ def test_pack_view_says_which_path_answered(tmp_path):
     v = C.pack_view(str(tmp_path))
     assert [x["delivery"] for x in v["answers"]] == ["database", "rag", "rag"]   # older packs: rag
     assert v["delivery_counts"] == {"database": 1, "rag": 2}
+
+
+# --- batch intake emails (scripts/ingest_batch.py) ------------------------------------------
+
+BATCH = "20261219T090000Z-abc123"
+FAILED = "22222222-2222-4333-8444-555555555555"
+
+
+def write_batch(out, user="answer-cli"):
+    b = out / "_batch" / BATCH
+    (b / "001-stored_report").mkdir(parents=True)
+    (b / "002-broken").mkdir()
+    (b / "001-stored_report" / "quality_issues.json").write_text(
+        json.dumps({"n_facts": 2, "seconds": 0.1, "issues": []}), encoding="utf-8")
+    emails = [{"file": "stored_report.eml", "status": "stored", "ticket": TICKET, "issues": {"arithmetic": 2}},
+              {"file": "broken.eml", "status": "failed", "ticket": FAILED, "stage": "extraction",
+               "reason": "RuntimeError: C:\\Users\\x\\secret.pdf broke"},
+              {"file": "copy.eml", "status": "skipped", "ticket": TICKET}]
+    (b / "summary.json").write_text(json.dumps({"batch_id": BATCH, "user": user, "emails": emails}),
+                                    encoding="utf-8")
+    return b
+
+
+def test_batch_emails_are_listed_and_asked(roots):
+    out, _ = roots
+    write_batch(out)
+    rows = {r["run"]: r for r in C.list_runs()}
+    stored, failed = rows[f"batch:{BATCH}:001"], rows[f"batch:{BATCH}:002"]
+    assert stored["ticket"] == TICKET and stored["openable"]
+    assert stored["status"] == "batch: stored, no answers yet; document issues: arithmetic 2"
+    assert not failed["openable"] and "failed at extraction" in failed["not_open_reason"]
+    assert "secret" not in failed["not_open_reason"]              # paths are scrubbed
+    assert f"batch:{BATCH}:003" not in rows                       # a skipped copy has no row
+    assert C.ask_tickets() == [TICKET]                            # a failed email cannot be asked
+
+
+def test_batch_email_resolves_only_from_its_summary(roots):
+    out, _ = roots
+    b = write_batch(out)
+    assert C.resolve_run(TICKET, f"batch:{BATCH}:001") == str(b / "001-stored_report")
+    for ticket, key in ((FAILED, f"batch:{BATCH}:001"),            # summary names another ticket there
+                        (TICKET, f"batch:{BATCH}:009"),            # no such email
+                        (TICKET, f"batch:{BATCH}:0"), (TICKET, f"batch:{BATCH}:001/../.."),
+                        (TICKET, "batch:../x:001"), ("x", f"batch:{BATCH}:001")):
+        with pytest.raises(C.UnsafePath):
+            C.resolve_run(ticket, key)
+
+
+def test_another_users_batch_is_not_shown(roots):
+    out, _ = roots
+    write_batch(out, user="someone-else")
+    assert not [r for r in C.list_runs() if r["run"].startswith("batch:")]
+    assert C.ask_tickets() == []
+    with pytest.raises(C.UnsafePath):
+        C.resolve_run(TICKET, f"batch:{BATCH}:001")

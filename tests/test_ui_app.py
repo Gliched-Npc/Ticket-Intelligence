@@ -425,3 +425,30 @@ def test_message_id_is_read_from_the_headers_only():
     assert C.email_message_id(b"From: a@example.test\r\n\r\nbody") is None
     with pytest.raises(ValueError):
         C.check_upload("not-a-hash", None)
+
+
+# --- batch intake email -----------------------------------------------------------------------
+
+def test_batch_email_opens_with_its_document_issues(env):
+    out, _ = env
+    bid = "20261219T090000Z-abc123"
+    d = out / "_batch" / bid / "001-report"
+    d.mkdir(parents=True)
+    issue = {"key": "0123456789abcdef", "type": "arithmetic", "class": "uncertain", "summary": "Total " + PAYLOAD,
+             "class_reason": "re-read differs", "match": "exact", "readings": [],
+             "evidence": [{"source": "table", "raw": "135", "context": "row Total", "location": {"page_physical": 9}}]}
+    (d / "quality_issues.json").write_text(json.dumps({"n_facts": 5, "seconds": 0.2, "issues": [issue]}))
+    (out / "_batch" / bid / "summary.json").write_text(json.dumps(
+        {"batch_id": bid, "user": "answer-cli",
+         "emails": [{"file": "report.eml", "status": "stored", "ticket": TICKET, "issues": {"arithmetic": 1}}]}))
+    at = login(AppTest.from_file(APP, default_timeout=60))
+    assert "batch: stored, no answers yet; document issues: arithmetic 1" in at.dataframe[0].value.to_csv()
+    at = open_run(at, TICKET, f"batch:{bid}:001")
+    r = rendered(at)
+    assert not at.exception
+    assert any("Stored by batch intake" in v for v in r["info"])
+    assert "Total <script>alert(" in "\n".join(r["text"])          # untrusted text only through st.text
+    assert "html" not in r
+    at.session_state["page"] = "Ask"
+    at.run()
+    assert TICKET in "|".join(rendered(at)["selectbox"])

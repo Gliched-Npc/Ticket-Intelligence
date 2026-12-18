@@ -28,6 +28,9 @@ BACKEND_SCRIPT = os.path.join(UI_DIR, "backend.py")
 UUID_RE = re.compile(r"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$")
 RUN_RE = re.compile(r"^\d{8}T\d{6}Z-[0-9a-f]{6}$")
 PENDING_RE = re.compile(r"^_pending_[0-9a-f]{12}_[A-Za-z0-9_]{1,40}$")
+# one email of a batch intake (scripts/ingest_batch.py): batch:<batch id>:<its number in the batch>
+BATCH_RE = re.compile(r"^batch:(\d{8}T\d{6}Z-[0-9a-f]{6}):(\d{3,6})$")
+BATCH_STORED = ("stored", "reprocessed")
 IMAGE_RE = re.compile(r"^[0-9a-f]{8}_p\d{3,5}\.png$")
 QUALITY_CROP_RE = re.compile(r"^[0-9a-f]{16}_\d{1,2}\.png$")
 ISSUE_TYPES = ("conflict", "arithmetic", "calculation", "unit", "date", "broken_reference", "missing", "ambiguous")
@@ -223,6 +226,8 @@ def resolve_run(ticket: str, run_key: str) -> str:
     root = out_root()
     if not isinstance(run_key, str) or not isinstance(ticket, str):
         raise UnsafePath("bad run reference")
+    if BATCH_RE.match(run_key):
+        return resolve_batch(ticket, run_key)
     if PENDING_RE.match(run_key):
         d = os.path.join(root, run_key)
     elif UUID_RE.match(ticket) and RUN_RE.match(run_key):
@@ -233,6 +238,32 @@ def resolve_run(ticket: str, run_key: str) -> str:
         raise UnsafePath("bad run reference")
     if not _inside(root, d) or os.path.islink(d) or not os.path.isdir(d):
         raise UnsafePath("run not found")
+    return d
+
+
+def _batch_emails(batch_id: str) -> list:
+    """The emails of one batch summary, only for the dashboard's user."""
+    s = load_json(os.path.join(out_root(), "_batch", batch_id, "summary.json"))
+    if not isinstance(s, dict) or _f(s, "user") != ui_user() or not isinstance(_f(s, "emails"), list):
+        return []
+    return s["emails"]
+
+
+def resolve_batch(ticket: str, run_key: str) -> str:
+    """The folder of one batch email (out/_batch/<batch id>/<nnn>-<name>), from
+    validated ids only; the batch summary must name this ticket at that number."""
+    m = BATCH_RE.match(run_key) if isinstance(run_key, str) else None
+    if m is None or not (isinstance(ticket, str) and UUID_RE.match(ticket)):
+        raise UnsafePath("bad batch reference")
+    bid, n = m.group(1), int(m.group(2))
+    emails = _batch_emails(bid)
+    if not (1 <= n <= len(emails)) or _f(emails[n - 1], "ticket") != ticket:
+        raise UnsafePath("batch email not found")
+    base = os.path.join(out_root(), "_batch", bid)
+    found = [d for d in os.listdir(base) if d.startswith(f"{n:03d}-")] if os.path.isdir(base) else []
+    d = os.path.join(base, found[0]) if len(found) == 1 else ""
+    if not d or not _inside(base, d) or os.path.islink(d) or not os.path.isdir(d):
+        raise UnsafePath("batch email not found")
     return d
 
 
@@ -331,6 +362,46 @@ def _open_state(d: str) -> dict:
     return {"openable": False, "not_open_reason": "still running (no pack yet)"}
 
 
+def _batch_rows(root: str) -> list[dict]:
+    """One row per batch email stored or failed (a gate stop already has its own
+    out/<ticket> row; a skipped copy has nothing new)."""
+    base = os.path.join(root, "_batch")
+    rows: list[dict] = []
+    if not os.path.isdir(base) or os.path.islink(base):
+        return rows
+    for bid in sorted(os.listdir(base)):
+        if not RUN_RE.match(bid):
+            continue
+        for n, e in enumerate(_batch_emails(bid), start=1):
+            if not isinstance(e, dict) or not (isinstance(_f(e, "ticket"), str) and UUID_RE.match(e["ticket"])):
+                continue
+            st = _f(e, "status")
+            if st in BATCH_STORED:
+                iss = _f(e, "issues")
+                if isinstance(iss, dict):
+                    kinds = ", ".join(f"{k} {iss[k]}" for k in ISSUE_TYPES if isinstance(_f(iss, k), int))
+                    note = f"document issues: {kinds or 'none'}"
+                else:
+                    note = "document check failed" if isinstance(iss, str) else "document check not run"
+                rows.append({"ticket": e["ticket"], "run": f"batch:{bid}:{n:03d}", "time": _run_time(bid),
+                             "provider": "n/a", "status": f"batch: {st}, no answers yet; {note}",
+                             "latest_of_ticket": False, "openable": True, "not_open_reason": None})
+            elif st == "failed":
+                rows.append({"ticket": e["ticket"], "run": f"batch:{bid}:{n:03d}", "time": _run_time(bid),
+                             "provider": "n/a", "status": f"batch: failed at {scrub(_f(e, 'stage', 'unknown stage'))}",
+                             "latest_of_ticket": False, "openable": False,
+                             "not_open_reason": scrub(f"failed at {_f(e, 'stage', 'unknown stage')}: "
+                                                      f"{_f(e, 'reason', 'no reason recorded')}")})
+    return rows
+
+
+def ask_tickets() -> list[str]:
+    """Tickets the Ask page offers: any with answers, or stored by a batch with a build."""
+    return sorted({r["ticket"] for r in list_runs() if UUID_RE.match(r["ticket"])
+                   and (r["status"].startswith("complete") or r["status"].startswith("batch: stored")
+                        or r["status"].startswith("batch: reprocessed"))})
+
+
 def list_runs() -> list[dict]:
     root = out_root()
     runs: list[dict] = []
@@ -368,6 +439,7 @@ def list_runs() -> list[dict]:
                          "run": name, "time": _mtime_iso(d), "provider": "n/a",
                          "status": f"gate {lane}" if isinstance(lane, str) else "gate did not finish (no gate record)",
                          "latest_of_ticket": True, "openable": True, "not_open_reason": None})
+    runs += _batch_rows(root)
     if runs:
         newest = max(range(len(runs)), key=lambda i: runs[i]["time"] or "")
         for i, r in enumerate(runs):

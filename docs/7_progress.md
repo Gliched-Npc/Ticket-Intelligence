@@ -1208,3 +1208,15 @@ mostly reasoning questions, so most will still go to RAG).
   (6 passed, +1). Real run on the synthetic email against `tickets_test`
   (real clamd gate, native route, hash embedder): stored, 0 issues, one
   `tg.quality_runs` row.
+- Dashboard shows batch-stored emails (no new page, no batch button; batch
+  still starts from the command): Runs lists each stored or failed email of a
+  batch summary as `batch:<batch id>:<nnn>` ("batch: stored, no answers yet;
+  document issues: ..."; a failed one is not openable and gives its scrubbed
+  reason); Run view opens a stored one with its Document issues and Gate tabs
+  and a pointer to Ask; Ask lists tickets with answers or a batch-stored build.
+  `core.resolve_batch` takes only validated ids and the batch summary must name
+  that ticket at that number; batches of another user are not shown. Tests:
+  UI 72 passed, 1 skipped (+4). Checked in the browser on the real batch run
+  against `tickets_test`: the row, Run view (0 issues, GREEN gate) and Ask with
+  the fake model and hash embedder ("What were staff costs in 2031?" ->
+  "Staff costs, 2031: 1,200 (£000)", Answered, From database).

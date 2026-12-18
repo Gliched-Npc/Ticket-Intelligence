@@ -520,6 +520,18 @@ def page_run_view() -> None:
         st.subheader("Gate outcome")
         render_gate(gv)
         return
+    if not v["has_answers"] and C.BATCH_RE.match(sel["run"]):
+        q = C.quality_view(run_dir)
+        st.info("Stored by batch intake; no questions asked yet. Ask about this ticket on the Ask page: "
+                "answers come from the database.", icon=":material/forum:")
+        st.metric(":material/report: Document issues", "not run" if q is None else len(q["issues"]), border=True,
+                  width="content")
+        tabs = st.tabs([":material/report: Document issues", ":material/shield: Gate"])
+        with tabs[0]:
+            document_issues(run_dir)
+        with tabs[1]:
+            render_gate(gv)
+        return
     if not v["has_answers"]:
         st.subheader("Gate outcome")
         render_gate(gv)
@@ -662,10 +674,9 @@ def page_ask() -> None:
         return
     st.caption("The question goes through the same answer path as the email's questions: retrieval, "
                "the answering call, Python verification, the leak guard and read-back.")
-    tickets = sorted({r["ticket"] for r in C.list_runs()
-                      if C.UUID_RE.match(r["ticket"]) and r["status"].startswith("complete")})
+    tickets = C.ask_tickets()
     if not tickets:
-        st.text("No ticket with answers yet.")
+        st.text("No stored ticket yet: upload an email, or store emails with batch intake.")
         return
     ticket = _pref_select("Ticket", tickets, "ask", "ticket", None)
     q = st.text_area("Question", max_chars=500, key="ask_q",
