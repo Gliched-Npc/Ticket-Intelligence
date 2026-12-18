@@ -365,12 +365,25 @@ class LazyWorker:
 
 # --- main ---------------------------------------------------------------------
 
-def validate_document(conn, app, user: str, ticket: str, build_id: str, out_dir: str) -> dict:
-    """Task 8 document checks over the stored build. A failure is recorded
-    (status 'failed' with its reason), never a stop: answering goes on."""
+def validate_document(conn, app, user: str, ticket: str, build_id: str, out_dir: str,
+                      part_release: dict | None = None, runs: dict | None = None) -> dict:
+    """Task 8 document checks over the stored build. Both spots of every
+    conflict, failed total or broken reference are read again (PDF text layer
+    and the local OCR worker) to tell a source inconsistency from an
+    extraction error. A failure is recorded (status 'failed' with its
+    reason), never a stop: answering goes on."""
     from ticketgate import quality_store as QS
+    from ticketgate import reread as RR
     try:
-        res = QS.run(conn, app, user, ticket, build_id, out_dir=out_dir)
+        def pdf_bytes(part_id):
+            if part_release is not None and part_id in part_release and part_release[part_id] is not None:
+                return store.fetch_released_part(conn, user, ticket, part_id)
+            return None
+        dpi = QS.coord_dpi(conn, user, ticket)
+        pages = RR.FrozenOcrPages(runs or {})
+        readers = [("text_layer", QS.text_layer_reader(pdf_bytes, dpi, pages.orientation_for)),
+                   ("paddleocr_vl", QS.ocr_reader(pdf_bytes, dpi, RR.WorkerReader(PROJECT_ROOT, log=log), pages))]
+        res = QS.run(conn, app, user, ticket, build_id, out_dir=out_dir, reread=QS.make_reread(readers))
     except Exception as exc:      # recorded and shown; the run goes on
         log(f"document validation FAILED: {type(exc).__name__}: {exc}")
         return {"status": "failed", "reason": f"{type(exc).__name__}: {exc}", "issues": []}
@@ -510,7 +523,8 @@ def main() -> int:
         log(f"build {build_id}")
         stage_s["build"] = round(time.perf_counter() - t0, 3)
         # document validation (Task 8): once per build, whatever is asked; never stops the run
-        quality = validate_document(conn, app, args.user, ticket, build_id, out_dir)
+        quality = validate_document(conn, app, args.user, ticket, build_id, out_dir, tk["part_release"],
+                                    {pid: os.path.join(PROJECT_ROOT, r["run"]) for pid, r in routes.items() if "run" in r})
         stage_s["validation"] = quality["seconds"] if "seconds" in quality else None
         # 4. answer
         stage = "answering"

@@ -98,3 +98,109 @@ def run(read_conn, app_conn, user_id: str, ticket_id: str, build_id: str | None 
         with open(os.path.join(out_dir, "quality_issues.json"), "w", encoding="utf-8", newline="\n") as fh:
             json.dump({k: v for k, v in res.items()}, fh, ensure_ascii=False, indent=1, default=str)
     return res
+
+
+# ---------------------------------------------------------------------------
+# Re-read readers (step 5): the PDF text layer and the local OCR worker
+# ---------------------------------------------------------------------------
+
+READ_DPI = 300
+PAD = 6
+
+
+def coord_dpi(conn, user_id: str, ticket_id: str) -> dict:
+    """document_id -> the DPI its boxes are in (72: PDF points for the native
+    text adapter; 150: upright page images of a frozen extraction run)."""
+    rows = conn.execute("SELECT document_id, adapter FROM tg.read_documents(%s, %s)",
+                        (user_id, uuid.UUID(ticket_id))).fetchall()
+    return {str(d): (72 if a == "native_text" else 150) for d, a in rows}
+
+
+def text_layer_reader(pdf_bytes_fn, dpi: dict, rotation_fn=None):
+    """Reads the words inside each box from the PDF's own text layer."""
+    from ticketgate import reread as RR
+
+    def read(jobs: list[dict]) -> dict:
+        import pypdfium2 as pdfium
+        out, docs = {}, {}
+        try:
+            for j in jobs:
+                if j["part_id"] not in docs:
+                    data = pdf_bytes_fn(j["part_id"])
+                    docs[j["part_id"]] = pdfium.PdfDocument(data) if data else None
+                doc = docs[j["part_id"]]
+                if doc is None or not (1 <= j["page"] <= len(doc)) or j["document_id"] not in dpi:
+                    out[j["key"]] = {"error": "no PDF for this part"}
+                    continue
+                if rotation_fn is not None and RR._transpose_code(rotation_fn(j["part_id"], j["page"])) != 0:
+                    out[j["key"]] = {"error": "rotated page: text layer not mapped"}
+                    continue
+                page = doc[j["page"] - 1]
+                w, h = page.get_size()
+                s = 72 / dpi[j["document_id"]]
+                x0, y0, x1, y1 = (float(v) * s for v in j["bbox"])
+                tp = page.get_textpage()
+                text = tp.get_text_bounded(left=x0 - 2, bottom=h - y1 - 2, right=x1 + 2, top=h - y0 + 2)
+                tp.close()
+                out[j["key"]] = {"text": text} if text and text.strip() else {"error": "no text layer here"}
+        finally:
+            for d in docs.values():
+                if d is not None:
+                    d.close()
+        return out
+    return read
+
+
+def _line_box(lines, j) -> list | None:
+    """The OCR line inside the job's box that holds the stored value."""
+    if not lines:
+        return None
+    x0, y0, x1, y1 = j["bbox"]
+    want = j["line"] or j["raw"]
+    for ln in lines:
+        b = ln["box"]
+        cx, cy = (b[0] + b[2]) / 2, (b[1] + b[3]) / 2
+        if x0 - 2 <= cx <= x1 + 2 and y0 - 2 <= cy <= y1 + 2 and Q._has_value(ln["text"], want):
+            return b
+    return None
+
+
+def ocr_reader(pdf_bytes_fn, dpi: dict, worker, pages=None):
+    """Renders a 300 DPI crop of the value's OCR line (or the whole box) from
+    the PDF and reads it with the local OCR worker (reread.WorkerReader)."""
+    from ticketgate import reread as RR
+
+    def read(jobs: list[dict]) -> dict:
+        out, wjobs, cache = {}, [], {}
+        for j in jobs:
+            if j["part_id"] not in cache:
+                cache[j["part_id"]] = pdf_bytes_fn(j["part_id"])
+            data = cache[j["part_id"]]
+            if data is None or j["document_id"] not in dpi:
+                out[j["key"]] = {"error": "no PDF for this part"}
+                continue
+            box = j["bbox"]
+            rot = None
+            if pages is not None:
+                lb = _line_box(pages.lines_for(j["part_id"], j["page"]), j)
+                box = lb if lb is not None else box
+                rot = pages.orientation_for(j["part_id"], j["page"]) if hasattr(pages, "orientation_for") else None
+            b64 = RR._render_pdf_crop_b64(data, int(j["page"]), box, PAD, dpi[j["document_id"]], READ_DPI, rot)
+            if b64 is None:
+                out[j["key"]] = {"error": "crop could not be rendered"}
+                continue
+            wjobs.append({"key": j["key"], "crop_png_b64": b64, "box": box, "pad_px": PAD, "scale": 1.0})
+        if wjobs:
+            res = worker(wjobs)
+            for wj in wjobs:
+                r = res[wj["key"]] if wj["key"] in res else {"error": "no result"}
+                out[wj["key"]] = {"text": r["text"]} if "text" in r else {"error": r["error"] if "error" in r else "?"}
+        return out
+    return read
+
+
+def make_reread(readers: list):
+    """The reread callable quality_store.run takes: re-read and classify."""
+    def reread(issues: list[dict], chunks: list[dict]) -> dict:
+        return Q.run_reread(issues, readers)
+    return reread

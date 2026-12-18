@@ -16,6 +16,7 @@ value. Stored values are never changed; a fact only points at them.
 from __future__ import annotations
 
 import re
+import time
 from decimal import Decimal
 
 from ticketgate import docmodel as D
@@ -1258,3 +1259,141 @@ def validate(chunks: list[dict], chart_readings: list[tuple[dict, dict]] | None 
     for i in iss:
         counts[i["type"]] = (counts[i["type"]] if i["type"] in counts else 0) + 1
     return {"n_facts": len(fs), "issues": iss, "counts": counts}
+
+
+# ---------------------------------------------------------------------------
+# Step 5: source inconsistency or extraction error (re-read both spots)
+# ---------------------------------------------------------------------------
+
+REREAD_TYPES = ("conflict", "unit", "calculation", "arithmetic", "broken_reference", "date")
+
+
+def reread_jobs(issues: list[dict]) -> list[dict]:
+    """One job per evidence spot of every issue that can be re-read: where to
+    crop (part, page, box) and what was stored there (raw)."""
+    jobs = []
+    for i in issues:
+        if i["type"] not in REREAD_TYPES:
+            continue
+        for k, e in enumerate(i["evidence"]):
+            loc = e["location"] if "location" in e else None
+            if loc is None or loc["page_physical"] is None or not loc["bbox"] or not e["raw"]:
+                continue
+            jobs.append({"key": f"{i['key']}:{k}", "issue": i["key"], "spot": k, "part_id": loc["part_id"],
+                         "document_id": loc["document_id"], "page": loc["page_physical"],
+                         "bbox": list(loc["bbox"]), "raw": e["raw"],
+                         "line": loc["line"] if "line" in loc else None})
+    return jobs
+
+
+def _num_set(text: str) -> list[dict]:
+    return [n for n in V.numbers_in(text or "") if n["value"] is not None]
+
+
+def _has_value(text: str, raw: str) -> bool | None:
+    """Does a re-read text hold the stored value? None when the re-read has
+    no number at all (nothing to compare)."""
+    want = [n for n in V.numbers_in(raw) if n["value"] is not None]
+    got = _num_set(text)
+    if not want:                         # a reference or a date: compare the words
+        return V.norm_label(raw) in V.norm_label(text or "") if (text or "").strip() else None
+    if not got:
+        return None
+    w = want[0]
+    return any(g["value"] == w["value"] for g in got)
+
+
+def _spot_outcome(readings: list[dict], raw: str) -> str:
+    """same / differs / uncertain for one spot from its readers' texts."""
+    verdicts = []
+    for r in readings:
+        if "error" in r and r["error"]:
+            continue
+        v = _has_value(r["text"], raw)
+        if v is not None:
+            verdicts.append(v)
+    if not verdicts:
+        return "uncertain"
+    if all(verdicts):
+        return "same"
+    if not any(verdicts):
+        return "differs"
+    return "uncertain"                   # the readers disagree
+
+
+def classify(issues: list[dict], results: dict) -> dict:
+    """Set each re-readable issue's class from the re-reads of its spots and
+    keep every reading on the issue. results: job key -> list of
+    {"reader", "text"} or {"reader", "error"}.
+
+    - every spot read again as stored: source_inconsistency (the document
+      says both);
+    - a spot read differently by every reader that read it, and (for a
+      conflict) the new reading agrees with the other side: extraction_error;
+      an arithmetic failure where another stored reading of the table adds
+      up is an extraction error too;
+    - readers disagree, a crop or reader is missing, a re-read that changes
+      nothing, or a value read from a chart by a model: uncertain.
+    Nothing is corrected. Returns a receipt with counts."""
+    counts: dict = {}
+    for i in issues:
+        if i["type"] not in REREAD_TYPES:
+            continue
+        spots = []
+        for k, e in enumerate(i["evidence"]):
+            key = f"{i['key']}:{k}"
+            rs = results[key] if key in results else []
+            out = _spot_outcome(rs, e["raw"]) if e["raw"] else "uncertain"
+            spots.append(out)
+            i["readings"].append({"spot": k, "stored": e["raw"], "outcome": out,
+                                  "reads": [dict(r) for r in rs] or [{"reader": None, "error": "not re-read"}]})
+        hint = i["details"]["hint"] if "hint" in i["details"] else ""
+        model_read = any(e["source"] == "chart_reading" for e in i["evidence"])
+        if model_read:
+            cls, why = "uncertain", "a value was read from a chart by a model"
+        elif i["type"] == "arithmetic" and "passes" in hint:
+            cls, why = "extraction_error", f"two readings of the table differ ({hint})"
+        elif spots and all(s == "same" for s in spots) and i["type"] == "arithmetic" \
+                and not ("readings" in i["details"] and sum(v == "FAIL" for v in i["details"]["readings"].values()) >= 2):
+            cls, why = "uncertain", "the total reads again as stored, but only one reading of the table was checked"
+        elif spots and all(s == "same" for s in spots):
+            cls, why = "source_inconsistency", ("every spot reads again as stored: the document says this"
+                                                if i["type"] != "arithmetic" else
+                                                "both readings of the table fail and the total reads again as stored")
+        elif "differs" in spots and "uncertain" not in spots:
+            cls, why = "extraction_error", "a spot reads differently from the stored value"
+            if i["type"] in ("conflict", "unit") and len(i["evidence"]) == 2:
+                k = spots.index("differs")
+                other = i["evidence"][1 - k]["raw"]
+                new = [r["text"] for r in i["readings"][-len(spots):][k]["reads"] if "text" in r]
+                if not any(_has_value(t, other) for t in new):
+                    cls, why = "uncertain", "a spot reads differently, but not as the other value"
+        else:
+            cls, why = "uncertain", "the re-reads are missing or disagree"
+        i["class"] = cls
+        i["class_reason"] = why
+        counts[cls] = (counts[cls] if cls in counts else 0) + 1
+    return {"classes": counts, "n_jobs": sum(1 for _ in results)}
+
+
+def run_reread(issues: list[dict], readers: list) -> dict:
+    """Run every reader (name, fn(jobs) -> {key: {"text"} | {"error"}}) over the
+    jobs and classify. A reader that fails is recorded on each spot."""
+    jobs = reread_jobs(issues)
+    results: dict = {j["key"]: [] for j in jobs}
+    seconds = {}
+    for name, fn in readers:
+        t0 = time.perf_counter()
+        try:
+            got = fn(jobs) if jobs else {}
+        except Exception as exc:                  # recorded per spot; the run goes on
+            got = {j["key"]: {"error": f"{type(exc).__name__}: {exc}"[:300]} for j in jobs}
+        seconds[name] = round(time.perf_counter() - t0, 2)
+        for j in jobs:
+            r = got[j["key"]] if j["key"] in got else {"error": "no result"}
+            results[j["key"]].append(dict({"reader": name}, **{k: v for k, v in r.items() if k in ("text", "error")}))
+    rec = classify(issues, results)
+    rec["n_jobs"] = len(jobs)
+    rec["readers"] = [n for n, _ in readers]
+    rec["seconds"] = seconds
+    return rec

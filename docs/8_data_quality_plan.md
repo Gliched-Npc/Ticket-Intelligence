@@ -242,3 +242,30 @@ hour for a 250-page one.
   with each other (31 false conflicts otherwise, all between series of one
   chart). Real ticket (with its chart readings): 1 conflict, 12 arithmetic,
   10 missing, 21 ambiguous; 1.5 s for 3,231 chunks.
+- **Step 5, source vs extraction** (`quality.reread_jobs`, `classify`,
+  `run_reread`; readers in `quality_store`: `text_layer_reader` (pypdfium2,
+  words inside the box) and `ocr_reader` (300 DPI crop of the value's OCR line,
+  else the box, read by the existing `reread.WorkerReader` / PaddleOCR-VL);
+  `tests/test_quality_reread.py`, 8 tests with fake readers agree / differ /
+  fail). Classes: every spot reads again as stored -> `source_inconsistency`;
+  every reader reads a spot differently and (for a conflict) as the other
+  side's value -> `extraction_error`; a failed total where another stored
+  reading passes -> `extraction_error`; a failed total is a source issue only
+  when two stored readings fail and the total re-reads as stored; readers
+  disagree, a reader or crop is missing, or a model-read chart value ->
+  `uncertain`. `missing` / `ambiguous` are not re-read (`unchecked`). Every
+  reading is kept on the issue; nothing is corrected. The pipeline re-reads
+  on every run; `validate_document.py --reread` does the same from the CLI.
+  The Gemini tiebreaker stays off (config flag only; not wired as a reader).
+  Real ticket, re-read with the local worker (21 s for 4 crops):
+  - page 18 GDP per capita 0.4% (graphic) vs 0.2% (text):
+    `source_inconsistency`, both spots re-read as stored (regression check);
+  - page 115 (printed 114) SOPS2: Total 1,852,317 while its rows add up to
+    1,852,117: `source_inconsistency`, checked by hand on the page image
+    (the net line below reconciles only with 1,852,117);
+  - page 109 (printed 108) summary table: Total AME outturn 63,902,617 while
+    its rows add up to 63,902,717: `source_inconsistency`, checked by hand
+    (the Capital row's Total, 29,296,261, differs from its Voted 29,296,161
+    with no Non-voted amount);
+  - 8 failed totals where the other reading passes: `extraction_error`;
+    2 with no locatable cell: `uncertain`.
