@@ -15,6 +15,60 @@ from ticketgate import verify as V
 PROJECT_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
 
+# --- 1. per-page hybrid routing (scripts/answer_ticket.py) ---------------------------
+
+def _at():
+    spec = importlib.util.spec_from_file_location(
+        "answer_ticket_wave_b", os.path.join(PROJECT_ROOT, "scripts", "answer_ticket.py"))
+    m = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(m)
+    return m
+
+
+def _screen_routes(routes):
+    """A hand-built pdf_screen result['page_routes'] of the screen's shape."""
+    pages = [{"page": i, "route": r, "text_chars": 0, "image_objects": 0, "image_area_frac": 0.0}
+             for i, r in enumerate(routes, 1)]
+    return {"n_pages": len(routes), "pages": pages,
+            "ocr_pages": [p["page"] for p in pages if p["route"] in ("SCANNED", "MIXED")],
+            "scanned_pages": [p["page"] for p in pages if p["route"] == "SCANNED"]}
+
+
+def test_one_scanned_cover_page_is_the_only_ocr_page():
+    AT = _at()
+    info = {"n_pages": 5, "pages_needing_ocr": [1]}
+    out = AT.hybrid_pages(info, _screen_routes(["SCANNED", "TEXT", "MIXED", "TEXT", "BLANK"]))
+    assert out["pages_needing_ocr"] == [1]
+    assert out["text_pages"] == [2, 3, 4, 5]
+    assert out["page_routes"] == ["SCANNED", "TEXT", "MIXED", "TEXT", "BLANK"]
+
+
+def test_all_text_page_routes_mean_no_ocr():
+    AT = _at()
+    out = AT.hybrid_pages({"n_pages": 3, "pages_needing_ocr": []}, _screen_routes(["TEXT", "MIXED", "TEXT"]))
+    assert out["pages_needing_ocr"] == [] and out["text_pages"] == [1, 2, 3]
+
+
+def _bad_routes():
+    unknown = _screen_routes(["TEXT", "SCANNED", "TEXT"])
+    unknown["pages"][2]["route"] = "UNKNOWN"
+    gap = _screen_routes(["TEXT", "SCANNED", "TEXT"])
+    gap["pages"][2]["page"] = 7
+    return [None,                                            # old screens, RED, or routing failed
+            ["TEXT", "SCANNED", "TEXT"],                     # not the screen's shape
+            _screen_routes(["TEXT", "SCANNED"]),             # other page count
+            unknown,                                         # unknown route
+            gap,                                             # pages not 1..n
+            {"n_pages": 3}]                                  # no pages list
+
+
+@pytest.mark.parametrize("i", range(len(_bad_routes())))
+def test_invalid_or_absent_page_routes_keep_the_old_behaviour(i):
+    AT = _at()
+    info = {"n_pages": 3, "pages_needing_ocr": [2, 3]}
+    assert AT.hybrid_pages(info, _bad_routes()[i]) is info
+
+
 # --- 2. compound questions become one ask per clause (ticketgate/answer.py) ----------
 
 @pytest.mark.parametrize("text,parts", [
