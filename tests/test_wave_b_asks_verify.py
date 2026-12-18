@@ -15,6 +15,96 @@ from ticketgate import verify as V
 PROJECT_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
 
+# --- 2. compound questions become one ask per clause (ticketgate/answer.py) ----------
+
+@pytest.mark.parametrize("text,parts", [
+    ("What is the operating margin for 2031, and which segment contributed most?",
+     ["What is the operating margin for 2031", "which segment contributed most?"]),
+    ("What was the headcount at year end? How did it change over the year?",
+     ["What was the headcount at year end?", "How did it change over the year?"]),
+    ("State the total spend for 2031 and explain the main variance.",
+     ["State the total spend for 2031", "explain the main variance."]),
+    ("Give the closing balance; also confirm whether it was audited.",
+     ["Give the closing balance", "confirm whether it was audited."]),
+    ("What is the unit cost, and is it within the agreed range?",
+     ["What is the unit cost", "is it within the agreed range?"]),
+])
+def test_compound_questions_split_into_clauses(text, parts):
+    assert A.split_clauses(text) == parts
+    for p in parts:
+        assert p in text                               # verbatim pieces
+
+
+@pytest.mark.parametrize("text", [
+    "What is the profit and loss for 2031?",          # one name joined by "and"
+    "What were revenue and costs in 2031?",
+    "Which assets and liabilities changed in 2031?",
+    "What is the total cost, which includes tax?",     # relative clause, not a second question
+    "What is the total for 2031? Use the audited figures only.",   # a constraint, not a second ask
+    "Q1. What is the total?",
+    "Report total costs for 2031. Preserve the unit and keep signs correct.",
+])
+def test_single_asks_are_not_split(text):
+    assert A.split_clauses(text) == [text]
+
+
+def _thread(text):
+    return [{"id": "M1", "text": text}]
+
+
+def test_extraction_splits_a_compound_ask_and_renumbers():
+    q = "Q1. What is the operating margin for 2031, and which segment contributed most?"
+    obj = {"questions": [{"qid": "Q1", "message": "M1", "position": 1, "quote": q,
+                          "asks": [{"ask_id": "A1", "quote": q, "ask": "margin and segment", "kind": "deliverable"},
+                                   {"ask_id": "A2", "quote": "for 2031", "ask": "use 2031", "kind": "constraint"}]}],
+           "instructions": []}
+    ext = A.validate_extraction(obj, _thread(q))
+    asks = ext.questions[0]["asks"]
+    assert [k["ask_id"] for k in asks] == ["A1", "A2", "A3"]
+    assert [k["kind"] for k in asks] == ["deliverable", "deliverable", "constraint"]
+    assert asks[0]["quote"] == "Q1. What is the operating margin for 2031"
+    assert asks[1]["quote"] == "which segment contributed most?"
+    assert "split a compound ask" in ext.questions[0]["asks_source"]
+    assert ext.problems == []
+
+
+def test_extraction_keeps_model_asks_that_are_already_atomic():
+    q = "What is the operating margin for 2031, and which segment contributed most?"
+    asks = [{"ask_id": "A1", "quote": "What is the operating margin for 2031", "ask": "margin", "kind": "deliverable"},
+            {"ask_id": "A2", "quote": "which segment contributed most?", "ask": "segment", "kind": "deliverable"}]
+    obj = {"questions": [{"qid": "Q1", "message": "M1", "position": 1, "quote": q, "asks": asks}],
+           "instructions": []}
+    ext = A.validate_extraction(obj, _thread(q))
+    assert [(k["ask_id"], k["quote"]) for k in ext.questions[0]["asks"]] == [(k["ask_id"], k["quote"]) for k in asks]
+    assert ext.questions[0]["asks_source"] == "model"
+
+
+def test_python_fallback_whole_question_is_split_too():
+    q = "What is the unit cost, and is it within the agreed range?"
+    obj = {"questions": [{"qid": "Q1", "message": "M1", "position": 1, "quote": q, "asks": []}], "instructions": []}
+    ext = A.validate_extraction(obj, _thread(q))
+    assert len(ext.questions[0]["asks"]) == 2
+    assert ext.questions[0]["asks_source"].startswith("python fallback")
+
+
+def test_prompt_states_the_atomic_ask_rule():
+    assert "one deliverable ask per clause" in A.RULES_EXTRACT
+
+
+def test_partial_answer_of_a_split_question_is_not_answered():
+    q = "What is the operating margin for 2031, and which segment contributed most?"
+    asks = A.split_compound_asks(A.whole_question_ask(q))
+    pack, prompt = _pack([_chunk("c1", "The operating margin for 2031 was 12%.")],
+                         questions=[{"qid": "Q1", "message": "M1", "position": 1, "quote": q, "asks": asks}])
+    cl = _claim("C1", "The operating margin for 2031 was 12%", text="The margin was 12%.", value="12%")
+    ans = _ans(answer="The operating margin for 2031 was 12%.", citations=["C1"],
+               asks=[{"ask_id": "A1", "status": "supported", "claims": [cl]},
+                     {"ask_id": "A2", "status": "not_supported", "claims": []}])
+    (out,) = V.verify_answers({"answers": [ans]}, pack, prompt, reduced=set(), fallback=False)
+    assert out["status"] == "partly"
+    assert [k["ask_id"] for k in out["unsupported_asks"]] == ["A2"]
+
+
 # --- 3. unreported conflicts (ticketgate/verify.py) -----------------------------------
 
 def _chunk(cid, text, *, kind="paragraph", meta=None, page=2):

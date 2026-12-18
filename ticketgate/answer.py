@@ -171,7 +171,7 @@ SYSTEM_EXTRACT = (
     "actions. Output only one JSON object that matches the given schema, with no other text.")
 
 RULES_EXTRACT = """Rules:
-1. questions: every question or numbered request in the thread that asks for something to be answered. quote = the exact text copied character for character from that message's text (no edits, no added or dropped words). message = the message id (M1, M2, ...). position = 1, 2, ... in order of appearance within that message. qid = the label the text itself gives the question (for example a number or code written before it); if it has none, Q followed by its order in the whole thread. asks = the question split into its explicit asks, one per separate thing it asks for (for example: report a value, calculate a change, explain a note, state a date); a question that asks for one thing has one ask. ask_id = A1, A2, ... in order; quote = the exact words of the question that make that ask, copied character for character; ask = a short restatement of that ask; kind = "deliverable" when the ask asks for something to be produced (report, give, identify, state, calculate, reconcile, compare, explain), "constraint" when it only says how the answer must be given and asks for nothing new (for example: keep signs correct, preserve the unit, do not treat a value as exact, use a stated basis). Every question has at least one deliverable ask.
+1. questions: every question or numbered request in the thread that asks for something to be answered. quote = the exact text copied character for character from that message's text (no edits, no added or dropped words). message = the message id (M1, M2, ...). position = 1, 2, ... in order of appearance within that message. qid = the label the text itself gives the question (for example a number or code written before it); if it has none, Q followed by its order in the whole thread. asks = the question split into its explicit asks, one per separate thing it asks for (for example: report a value, calculate a change, explain a note, state a date); a question that asks for one thing has one ask. A compound question whose clauses each ask for something (for example "What is X, and which Y?", "State X; explain Y", or two questions in one sentence) gives one deliverable ask per clause, never one ask for both; but words joined by "and" inside one name or measure (for example "assets and liabilities", "income and expenditure") are one ask. ask_id = A1, A2, ... in order; quote = the exact words of the question that make that ask, copied character for character; ask = a short restatement of that ask; kind = "deliverable" when the ask asks for something to be produced (report, give, identify, state, calculate, reconcile, compare, explain), "constraint" when it only says how the answer must be given and asks for nothing new (for example: keep signs correct, preserve the unit, do not treat a value as exact, use a stated basis). Every question has at least one deliverable ask.
 2. instructions: every instruction, condition, constraint or deadline that affects how any question must be answered (scope, period, basis, units, format, sourcing, what may or may not be claimed). kind = instruction | condition | deadline | constraint. quote = exact text from the message. applies_to = the qids it governs, or ["ALL"].
 3. amends: for an instruction that changes, replaces, withdraws or confirms an instruction in another message, list that earlier instruction (its message id and exact quote) and the relation. Only when the text itself says so; never decide by message date or order alone.
 4. Quoted earlier messages are separate messages with their own ids; attribute each quote to the message that contains it.
@@ -325,9 +325,12 @@ def validate_extraction(obj, thread: list[dict]) -> Extraction:
         seen_q.add(q["qid"])
         asks, ask_errs = validate_asks(q["asks"] if "asks" in q else None, q["quote"])
         problems += [f"question {q['qid']}: {e}" for e in ask_errs]
-        qs.append(dict(q, quote=q["quote"].strip(), asks=asks,
-                       asks_source="model" if not ask_errs else
-                       "python fallback: the model's asks were invalid, the whole question is one ask"))
+        split = split_compound_asks(asks)
+        source = "model" if not ask_errs else \
+            "python fallback: the model's asks were invalid, the whole question is one ask"
+        if split is not asks:
+            source += "; python split a compound ask into one ask per clause"
+        qs.append(dict(q, quote=q["quote"].strip(), asks=split, asks_source=source))
     for k in obj["instructions"] if isinstance(obj["instructions"], list) else []:
         errs = _schema_errors(k, EXTRACT_SCHEMA["properties"]["instructions"]["items"])
         if not errs:
@@ -387,6 +390,55 @@ def validate_asks(asks, question_quote: str) -> tuple[list[dict], list[str]]:
         return whole_question_ask(question_quote), errs
     return [{"ask_id": k["ask_id"].strip(), "quote": k["quote"].strip(), "ask": k["ask"].strip(),
              "kind": _ask_kind(k)} for k in asks], []
+
+
+# Where one deliverable ask holds two clauses that each ask for something: after a
+# question mark or full stop followed by another question or ask verb; at a semicolon or "and/or/also/plus" before a
+# question word; or before an imperative ask verb. Words joined by a bare "and"
+# (a single name such as "assets and liabilities") never match.
+_WH = r"(?:what|which|who|whom|whose|when|where|why|how|whether)\b"
+_AUX = r"(?:is|are|was|were|does|do|did|can|could|should|would|will|has|have|had)\b"
+_ASK_VERB = r"(?:explain|calculate|identify|confirm|provide|compare|reconcile|describe|quantify|outline)\b"
+_ASK_VERB_AFTER_COMMA = r"(?:" + _ASK_VERB + r"|state|give|report|list|show)\b"
+_CLAUSE_SPLIT = re.compile(
+    r"(?<=\?)\s+(?=(?:please\s+)?(?:" + _WH + "|" + _AUX + "|" + _ASK_VERB_AFTER_COMMA + r"))"
+    r"|(?<=\.)\s+(?=(?:please\s+)?" + _ASK_VERB_AFTER_COMMA + r")"
+    r"|\s*;\s*(?:and\s+|or\s+|also\s+)?(?=(?:please\s+)?(?:" + _WH + "|" + _AUX + "|" + _ASK_VERB_AFTER_COMMA + r"))"
+    r"|,?\s+(?:and|or|also|plus|as\s+well\s+as)\s+(?:also\s+)?(?=" + _WH + r")"
+    r"|,\s+(?:and\s+|or\s+)(?=" + _AUX + r")"
+    r"|,\s*(?:and\s+)?(?:then\s+)?(?=(?:please\s+)?" + _ASK_VERB_AFTER_COMMA + r")"
+    r"|\s+and\s+(?:then\s+)?(?=(?:please\s+)?" + _ASK_VERB + r")", re.I)
+MIN_CLAUSE_WORDS = 3     # a shorter piece is part of its neighbour, not a clause of its own
+
+
+def split_clauses(text: str) -> list[str]:
+    """The clauses of one ask text that each ask for something (verbatim
+    substrings, connectors dropped); one item when it is not compound."""
+    pieces, start = [], 0
+    for m in _CLAUSE_SPLIT.finditer(text):
+        piece = text[start:m.start()].strip()
+        if len(piece.split()) >= MIN_CLAUSE_WORDS and len(text[m.end():].split()) >= MIN_CLAUSE_WORDS:
+            pieces.append(piece)
+            start = m.end()
+    pieces.append(text[start:].strip())
+    return [p for p in pieces if p]
+
+
+def split_compound_asks(asks: list[dict]) -> list[dict]:
+    """Each deliverable ask that holds several clauses becomes one ask per
+    clause, so a partial answer cannot mark the whole ask supported. Returns
+    the same list object when nothing was split; else the asks renumbered."""
+    out, changed = [], False
+    for k in asks:
+        parts = split_clauses(k["quote"]) if k["kind"] == "deliverable" else [k["quote"]]
+        if len(parts) == 1:
+            out.append(k)
+            continue
+        changed = True
+        out += [{"ask_id": "", "quote": p, "ask": p, "kind": "deliverable"} for p in parts]
+    if not changed:
+        return asks
+    return [dict(k, ask_id=f"A{i}") for i, k in enumerate(out, 1)]
 
 
 def _ask_kind(k: dict) -> str:
