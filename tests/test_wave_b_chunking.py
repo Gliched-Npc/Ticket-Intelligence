@@ -257,3 +257,43 @@ def test_stage2_header_rows_are_capped():
         [_s2_row("Value row", ["10", "20"])]
     r = _s2_table(rows).readings["stage2"]
     assert len(r.rows) == 6 - A.MAX_HEAD_ROWS
+
+
+# --- headings: page titles and sticky sections -------------------------------------------
+
+def _b(bid, kind, label, text, y):
+    return D.Block(block_id=bid, kind=kind, label=label, bbox=[100, y, 900, y + 40], order=0,
+                   text=text, text_norm=D.clean_text(text), provenance=D.PROV_OCR, words=text.split())
+
+
+def _doc(pages_blocks):
+    pages = [D.Page(physical=i + 1, printed=None, printed_source=None, route="SCANNED",
+                    route_reason=None, coord_space="test", size=[1000, 1400], blocks=bl)
+             for i, bl in enumerate(pages_blocks)]
+    return D.Document(document_key="d" * 64, source_sha256="d" * 64, adapter="test",
+                      adapter_version="t", n_pages=len(pages), pages=pages, binding={})
+
+
+def _chunks(doc):
+    from ticketgate import chunking as C
+    from ticketgate.embedding import HashEmbedder
+    return C.document_chunks("t", "p", doc.source_sha256, doc, HashEmbedder())
+
+
+def test_non_running_page_title_kept_running_header_skipped():
+    doc = _doc([
+        [_b("a1", D.KIND_OTHER, "header", "Part two of the report", 20),
+         _b("a2", D.KIND_HEADING, "paragraph_title", "Earlier topic", 100),
+         _b("a3", D.KIND_PARAGRAPH, "text", "Prose about the earlier topic.", 200)],
+        [_b("b1", D.KIND_OTHER, "header", "Part two of the report", 20),
+         _b("b2", D.KIND_OTHER, "header", "Summary of quarterly balances", 60),
+         _b("b3", D.KIND_PARAGRAPH, "text", "Prose under the page title.", 200)],
+    ])
+    chunks, info = _chunks(doc)
+    paras = {c.meta["block_id"]: c for c in chunks if c.kind == "paragraph"}
+    assert paras["a3"].meta["heading_chain"] == ["Earlier topic"]
+    # the unique page title replaces the stale section from the page before
+    assert paras["b3"].meta["heading_chain"] == ["Summary of quarterly balances"]
+    skipped = {s["block_id"] for s in info["skipped_blocks"]}
+    assert {"a1", "b1"} <= skipped and "b2" not in skipped
+    assert not any("Part two" in c.text for c in chunks)

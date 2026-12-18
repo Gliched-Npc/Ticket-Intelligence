@@ -20,6 +20,7 @@ text, text hash, token count, quality flags and provenance.
 
 from __future__ import annotations
 
+import difflib
 import re
 import uuid
 from dataclasses import asdict, dataclass, field
@@ -340,6 +341,23 @@ def semantic_split(sentences: list[str], counts: list[int], vecs: np.ndarray,
     return rec(0, len(sentences))
 
 
+def page_titles(doc: D.Document) -> set[str]:
+    """Block ids of page-top titles the layout marked as a page header but
+    whose text appears on no other page (a statement or section title, not a
+    running header): they are section headings, not page furniture. A header
+    that another page repeats, nearly (OCR noise) or as its start ("...
+    (continued)"), stays furniture."""
+    cand = [(page.physical, D.repetition_key(b.text), b) for page, b in doc.blocks()
+            if b.label == "header" and D.FLAG_RUNNING not in b.flags
+            and sum(1 for ch in b.text if ch.isalpha()) >= 3]
+
+    def repeats(p, k) -> bool:
+        return any(p2 != p and (k.startswith(k2) or k2.startswith(k)
+                                or difflib.SequenceMatcher(None, k, k2).ratio() >= 0.9)
+                   for p2, k2, _ in cand)
+    return {b.block_id for p, k, b in cand if not repeats(p, k)}
+
+
 def document_chunks(ticket_id: str, part_id: str, part_sha: str, doc: D.Document, embedder,
                     *, token_limit: int = DEFAULT_PROSE_TOKEN_LIMIT) -> tuple[list[Chunk], dict]:
     """Chunks for one document, plus a report of blocks not chunked and why."""
@@ -368,8 +386,9 @@ def document_chunks(ticket_id: str, part_id: str, part_sha: str, doc: D.Document
     # chunks. Running headers/footers stay skipped as before.
     items: list[tuple[D.Page, D.Block]] = []
     furniture: dict[int, list[dict]] = {}
+    titles = page_titles(doc)
     for page, b in doc.blocks():
-        if b.label in D.FURNITURE_LABELS:
+        if b.label in D.FURNITURE_LABELS and b.block_id not in titles:
             furniture.setdefault(page.physical, []).append(
                 {"block_id": b.block_id, "label": b.label, "text": b.text})
             skipped.append({"block_id": b.block_id, "page": page.physical,
@@ -393,7 +412,7 @@ def document_chunks(ticket_id: str, part_id: str, part_sha: str, doc: D.Document
     while i < len(items):
         page, b = items[i]
         i += 1
-        if b.kind == D.KIND_HEADING:
+        if b.kind == D.KIND_HEADING or b.block_id in titles:
             one_line = " ".join(b.text.split())
             if b.label in CAPTION_LABELS:
                 chunks.append(_mk(ticket_id, part_id, part_sha, f"{b.block_id}:caption",
