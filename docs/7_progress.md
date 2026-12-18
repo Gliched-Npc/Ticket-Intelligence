@@ -896,3 +896,42 @@ Live unseen synthetic runs through the dashboard (real ClamAV, GPU `bge-m3` +
 | Ask on `7c55bf4e…` (metrics & tables) | `20261213T111703Z-a87ef9` | `gemini-3.8-flash` | `1 partly` (`94.5 s`) | All 6 page-8 metrics + page-12 table found; downgraded to `partly` because claim text stated section numbers `7` and `10` not inside those two quotes |
 | Ask on `7c55bf4e…` (absent hosting cost) | `20261213T111949Z-3c218a` | `gemini-3.5-flash-lite` (fallback) | `1 abstain` | Correctly refused to guess an unstated dollar cost |
 | Ask on `7c55bf4e…` (`"A practical RAG system"` diagram) | `20261213T114319Z-606750` | `gemini-3.5-flash-lite` (fallback) | `1 abstain` | Diagram is an embedded image in a digital text-layer PDF (`NativeTextAdapter` extracts text only, no `chart` chunks); model cleanly abstained instead of guessing |
+
+### Wave B: Stage 1-3 generalisation, safe asks and conflicts (18 Dec)
+
+Branch `wave-b` (from `wave-a-checkpoint` `d08f4e4`), three workers in isolated
+worktrees, merged without conflicts at `7ec8f36`. `master` untouched, nothing pushed.
+
+- Worker 1 (gate/extract, 13 commits): empty-password decrypt before
+  `PDF_ENCRYPTED` (`GATE_RULES` -> `task7-012`); pdfid + structure check in one
+  process; per-page routes in `screen["page_routes"]` (`n_pages`, `pages[].route`
+  TEXT/MIXED/SCANNED/BLANK, `ocr_pages`, `scanned_pages`); spanning super-headers
+  onto repeated child columns; dash-only rows not merged; `prev2_totals` no longer
+  double-counts nested subtotals; analyse/audit fixes (1-col, empty, `<ecel>`,
+  NOT_CHECKABLE, multi-table pages); 180-degree guard (skew measured, not applied);
+  unified per-page `words.json`/`stage1.json` with `source: text_layer`; local
+  chart read (`--no-charts` to turn off); no Stage-1 model load when nothing queued.
+- Worker 2 (chunk/embed, 10 commits): recursive XY-cut reading order
+  (`native-text/2`); image regions in digital PDFs become chart blocks; frozen-run
+  adapter handles TEXT/MIXED/BLANK pages; `MAX_HEAD_ROWS = 3`; non-running page
+  titles kept as headings; same-page continuation paragraphs joined; `align_rows`
+  value-match pass; y-axis tick labels kept out of figure values; embed worker sdpa
+  default, opt-in bf16, `--hash-cache`. Chunks for `fe89016601a8cee2` change
+  (-79 / +63 / ~409): index must be rebuilt.
+- Worker 3 (asks/verify, 3 commits): `unreported_conflicts` ignores different
+  scales/units/bases and explicit comparisons; confirmed conflicts downgrade
+  answered -> partly and become repair candidates; compound questions split into
+  atomic asks (prompt rule + `split_compound_asks`); `answer_ticket.py` routes per
+  page from `page_routes` (absent/invalid = old behaviour).
+
+QA so far (Docker Desktop was not running, so Postgres/ClamAV down):
+- `.venv` full suite: **640 passed, 256 skipped (all DB), 0 failed**.
+- UI suite (`ui/.venv`): **70 passed, 1 skipped** (clamd).
+- No new `.get(` (counts in `extraction/` only fell: analyse 16->15, audit 7->5;
+  the remaining ones predate Wave B and that folder is outside the guard test).
+- No document-specific markers in any changed file (incl. `extraction/`).
+
+Pending: DB tests, rebuild of `fe89016601a8cee2` into a separate test build,
+`eval_retrieval.py` on the three gold files. Known gaps: skew not applied (needs
+`reread.py`/`pack.py`), GPU Stage-1/2 paths and chart prompt not run on the real
+model, frozen-run text pages still not read through `NativeTextAdapter`.
