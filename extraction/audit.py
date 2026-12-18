@@ -224,7 +224,7 @@ def dense(run):
         aligned_cols = sum(1 for v in edges.values() if v >= 3)
         share = len(nums) / max(1, len(toks))
         if len(nums) >= 15 and len(multi) >= 4 and aligned_cols >= 2:
-            out.append({"page": p, "tables_on_page": len(boxes), "printed_label": res.get("printed_label"), "numeric_tokens": len(nums),
+            out.append({"page": p, "tables_on_page": len(boxes), "printed_label": res["printed_label"] if "printed_label" in res else None, "numeric_tokens": len(nums),
                         "numeric_share": round(share, 2), "rows_with_2plus_numbers": len(multi),
                         "aligned_columns": aligned_cols,
                         "layout_labels": Counter(b["label"] for b in (C.read_json(C.page_dir(run, p) / "stage1.json") or {}).get("layout_regions", [])),

@@ -144,7 +144,7 @@ def finalise_page(run, p, stage2_all=False):
                         "sent_by_test_mode_only": not t["decision"]["stage2"],
                         "attempts": s2["attempts"], "unresolved": s2["unresolved"],
                         "grid_rows": len(g), "grid_columns": n_grid,
-                        "column_count_vs_header": f"grid {n_grid} vs header {tb.get('header_columns_total')}",
+                        "column_count_vs_header": f"grid {n_grid} vs header {tb['header_columns_total'] if 'header_columns_total' in tb else None}",
                         # label column + value columns on both sides; None when stage 1 read no header
                         "columns_match_header": (n_grid == tb["header_columns_total"]
                                                  if "header_columns_total" in tb and n_grid else None),
