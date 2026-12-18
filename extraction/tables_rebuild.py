@@ -460,6 +460,7 @@ def arithmetic(rows, col_labels):
     is_sub = [bool(SUB_ROW.search(r["label"] or "")) for r in rows]
     ncol = max((len(v) for v in vals), default=0)
     checks = []
+    inner = {}  # (row, col) of a total explained by earlier totals -> every total row inside it
     for i in range(len(rows)):
         if not is_total[i]:
             continue
@@ -475,7 +476,13 @@ def arithmetic(rows, col_labels):
                 k -= 1
             if len(block) >= 2:
                 cands.append(("block", block))
-            prev = [(k, vals[k][j]) for k in range(i - 1, -1, -1) if is_total[k] and vals[k][j] is not None]
+            # earlier totals, newest first; a subtotal already summed into a later
+            # total above this row is inside it and is not counted again
+            prev, skip = [], set()
+            for k in range(i - 1, -1, -1):
+                if is_total[k] and vals[k][j] is not None and k not in skip:
+                    prev.append((k, vals[k][j]))
+                    skip |= inner[(k, j)] if (k, j) in inner else set()
             for n in (2, 3):
                 if len(prev) >= n:
                     cands.append((f"prev{n}_totals", prev[:n]))
@@ -488,6 +495,10 @@ def arithmetic(rows, col_labels):
                 res.append((name, ok, s, parts))
             good = next((x for x in res if x[1]), None)
             best = good or min(res, key=lambda x: abs(x[2] - tot[0]))
+            if good and good[0].startswith("prev"):
+                inner[(i, j)] = set()
+                for k, _ in good[3]:
+                    inner[(i, j)] |= {k} | (inner[(k, j)] if (k, j) in inner else set())
             checks.append({"dir": "row", "row": i, "col": j, "label": rows[i]["label"][:60], "total": tot[0],
                            "sum": round(best[2], 6), "method": best[0], "pass": bool(good),
                            "addend_cells": [[k, j] for k, _ in best[3]]})

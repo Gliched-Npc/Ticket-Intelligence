@@ -196,3 +196,38 @@ def test_dash_row_is_not_merged_into_the_total_row(dash):
     other = tb["rows"][2]
     assert [c["kinds"] if c else None for c in other["reading_by_x"]][4:] == [["dash_empty"], ["dash_empty"]]
     assert tb["rows"][3]["reading_by_x"][4] is None
+
+
+def _arith_rows(table):
+    import tables_rebuild as T
+    out = []
+    for label, cells in table:
+        row = []
+        for t in cells:
+            k, v, d = T.classify(t)
+            row.append({"raw": t, "kinds": [k], "value": v, "dec": d, "stacked": []})
+        out.append({"label": label, "reading_by_x": row})
+    return out
+
+
+def test_nested_subtotals_are_not_double_counted_against_the_grand_total():
+    import tables_rebuild as T
+    # W; X and Y are summed into "Total X and Y"; grand total = W + (X and Y)
+    table = [("w1", ["1", "10"]), ("w2", ["2", "20"]), ("Total W", ["3", "30"]),
+             ("x1", ["4", "40"]), ("x2", ["5", "50"]), ("Total X", ["9", "90"]),
+             ("y1", ["6", "60"]), ("y2", ["7", "70"]), ("Total Y", ["13", "130"]),
+             ("Total X and Y", ["22", "220"]),
+             ("Grand total", ["25", "250"])]
+    a = T.arithmetic(_arith_rows(table), ["C1", "C2"])
+    grand = [c for c in a["checks"] if c["row"] == 10]
+    assert grand and all(c["pass"] and c["addend_cells"] == [[9, c["col"]], [2, c["col"]]] for c in grand)
+    assert a["status"] == "PASS"
+
+
+def test_wrong_grand_total_still_fails():
+    import tables_rebuild as T
+    table = [("a1", ["1", "1"]), ("a2", ["2", "2"]), ("Total A", ["3", "3"]),
+             ("b1", ["4", "4"]), ("b2", ["5", "5"]), ("Total B", ["9", "9"]),
+             ("Grand total", ["12", "99"])]
+    a = T.arithmetic(_arith_rows(table), ["C1", "C2"])
+    assert a["status"] == "FAIL"
