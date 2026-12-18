@@ -134,10 +134,10 @@ def rebuild(table_box, lines, pred_html=None, gray=None):
         lt = []
         for t in line_tokens(l):
             lt.extend(_split_glued(t) if t["kind"] == "text" else [t])
-        # header fragment: a number that directly follows a word in the value area ("under IFRS 4",
+        # header fragment: a number that directly follows a word in the value area ("Standard 4",
         # "Note 7") belongs to that phrase, not to a data cell. Raw text kept; kind becomes text.
-        # Also "Within 1 year", "31 March 2025" (number then word, in the value area) and
-        # "Scope 1 emissions" (number between two words, anywhere).
+        # Also "Within 1 year", "30 June 2030" (number then word, in the value area) and
+        # "Phase 1 results" (number between two words, anywhere).
         lh = (l["box"][3] - l["box"][1]) or 10
         word = lambda t: t is not None and t["kind"] == "text" and re.search(r"[A-Za-z]{2,}", t["text"])
         close = lambda a, b: b["box"][0] - a["box"][2] <= 1.0 * lh
@@ -258,7 +258,7 @@ def rebuild(table_box, lines, pred_html=None, gray=None):
                 text_rows.append({"yc": yc(t), "label_toks": [t], "own": [], "vals": [], "stacked": []})
     allrows = sorted(rows + text_rows, key=lambda r: r["yc"])
     # 5. header leaf columns: header words mapped onto the value columns
-    # header words -> phrases (same OCR line, gap <= 1 height), so "As stated" / "under IFRS 4" map as
+    # header words -> phrases (same OCR line, gap <= 1 height), so "As stated" / "under Standard 4" map as
     # units. A phrase ending left of the first value column is label-column header text.
     zone = [t for t in toks if t["box"][3] <= body_top + 2]
     phrases = []
@@ -429,7 +429,7 @@ def _close(total, parts, dec):
 
 
 RATIO_HEADER = re.compile(r"%|\bper\s*cent\b|\bpercent(?:age)?\b", re.I)
-# A row that breaks down the row above ("Of which: staff costs") is part of
+# A row that breaks down the row above ("Of which: item costs") is part of
 # that row, not another addend of the total.
 SUB_ROW = re.compile(r"^\W*(?:(?:of\s+which|of\s+whom|including|includes)\b|incl\.)", re.I)
 
@@ -667,7 +667,7 @@ def escalation(tb, low_conf):
              f"min value-line OCR score {tb['min_line_score']}; printed marks in empty slots not read by OCR: {um}")
         mp = tb["glued_numbers_split"] + tb["unparsed_value_tokens"]
         rule("merged_number_pattern", mp, mp[:8])
-        # Nested headers ("Outturn" over Voted / Non-Voted / Total): word positions
+        # Nested headers ("Group" over A / B / Total): word positions
         # alone cannot say which leaf columns a group header covers, so such a
         # table goes to the structure reader (stage 2) instead of being guessed.
         labs = [" ".join(x.casefold().split()) for x in tb["column_header_labels"] if x and x.strip()]
