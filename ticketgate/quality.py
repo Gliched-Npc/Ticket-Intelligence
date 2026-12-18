@@ -1265,17 +1265,30 @@ def reference_issues(chunks: list[dict]) -> list[dict]:
     return out
 
 
+def _value_table(rows: list[dict]) -> bool:
+    """A table of values: at least two cells hold a number other than a bare
+    year, and they are at least half of the filled cells. Prose or a contents
+    list split into columns by the reader, or a chart axis of years, is not."""
+    filled = [c for r in rows for c in r["meta"]["cells"] if (c["raw"] or "").strip()]
+    nums = [c for c in filled if c["value"] is not None
+            and not re.fullmatch(r"\s*(?:19|20)\d\d\s*", c["raw"] or "")]
+    return len(nums) >= 2 and 2 * len(nums) >= len(filled)
+
+
 def missing_issues(chunks: list[dict], chart_readings: list[tuple[dict, dict]] | None = None) -> list[dict]:
     """What could not be read, so a check could not be made:
     - missing: a total row that no reading could check, whose rows above
       hold an unread cell in a value column; a chart whose stored reading is
       empty or illegible;
     - ambiguous: a table whose column headers were not all read, or that
-      repeats a column name (values under them cannot be told apart)."""
+      repeats a column name (values under them cannot be told apart).
+    Only tables of values are looked at (see `_value_table`)."""
     out = []
     for t, rows in _tables(chunks):
         m = t["meta"]
         title = m["title"] or "untitled table"
+        if rows and _panel_pairs(rows) is None and not _value_table(rows):
+            continue                  # prose or a list laid out in columns: no value a header would name
         if rows:
             cols = [c["column"] for c in rows[0]["meta"]["cells"]]
             named = [c for c in cols if c and not re.match(r"^column \d+ header unknown$", c)]
@@ -1306,10 +1319,7 @@ def missing_issues(chunks: list[dict], chart_readings: list[tuple[dict, dict]] |
                                          f"so the total cannot be checked", [_cell_ev(r, ci, label)]))
                         break
                 start = i + 1
-        # a 'table' whose only numbers are years (a chart axis read as a table) has no value a header would name
-        values = [c for r in rows for c in r["meta"]["cells"]
-                  if c["value"] is not None and not re.fullmatch(r"\s*(?:19|20)\d\d\s*", c["raw"] or "")]
-        if "headers_complete" in m and m["headers_complete"] is False and values and _panel_pairs(rows) is None:
+        if "headers_complete" in m and m["headers_complete"] is False and rows and _panel_pairs(rows) is None:
             out.append(issue("ambiguous", f"{where(_location(t))}: {title}: some column headers were not read",
                              [{"raw": None, "value": None, "source": "table", "context": title,
                                "reading": _reading(t), "location": _location(t, table_key=m["table_key"])}]))

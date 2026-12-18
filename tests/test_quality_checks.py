@@ -203,5 +203,17 @@ def test_axis_of_years_read_as_a_table_is_not_ambiguous():
     cs = table([("2031", ["2032", "2033"])], cols=("column 1 header unknown", "column 2 header unknown"),
                title="2.6", unit=None, headers_complete=False)
     assert Q.missing_issues(cs) == []
-    cs = table([("Gizmo rent", ["2032", "5.5"])], cols=("column 1 header unknown", "2031"), headers_complete=False)
+    cs = table([("Gizmo rent", ["2032", "5.5"]), ("Gizmo staff", ["4.0", "3.5"])], cols=("column 1 header unknown", "2031"),
+               headers_complete=False)
+    assert [i["type"] for i in Q.missing_issues(cs)] == ["ambiguous"]
+
+
+def test_prose_split_into_columns_is_not_a_table_of_values():
+    cs = table([("We", ["1", "1"]), ("several", ["1", "1"])],
+               cols=("column 1 header unknown", "column 2 header unknown"), headers_complete=False)
+    for r, words in zip(cs[1:], [["engaged", "with"], ["partners", "to"]]):
+        for c, w in zip(r["meta"]["cells"], words):
+            c.update(raw=w, value=None, kinds=["text"])
+    assert Q.missing_issues(cs) == []
+    cs = table([("Gizmo rent", ["5.5", "5.0"])], cols=("the", "the"))
     assert [i["type"] for i in Q.missing_issues(cs)] == ["ambiguous"]
