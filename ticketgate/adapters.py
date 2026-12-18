@@ -985,11 +985,11 @@ class FrozenRunAdapter:
                 if not all("text" in c["kinds"] or "year" in c["kinds"] for c in cells):
                     break
                 head_n += 1
-            # a text-only table is not all header: at most MAX_HEAD_ROWS header
-            # rows, and at least one body row whenever the table has two rows
-            head_n = min(head_n, MAX_HEAD_ROWS)
+            # a text-only table is not all header: its first row is the header;
+            # otherwise at most MAX_HEAD_ROWS header rows
             if head_n >= len(rows2):
                 head_n = 1 if len(rows2) > 1 else 0
+            head_n = min(head_n, MAX_HEAD_ROWS)
             cols2: list[str | None] = [None] * n2
             for r in rows2[:head_n]:
                 cells = list(r["reading_by_x"]) + [None] * (n2 - len(r["reading_by_x"]))
