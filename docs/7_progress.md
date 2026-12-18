@@ -1036,3 +1036,26 @@ the answer vs the evidence, and their reasons are verifier jargon. Agreed
 direction (not yet built): downgrade only for an unaddressed ask or a value
 not in the source, each with a plain reviewer-checkable reason; internal
 inconsistencies become notes; same-measure same-period conflicts become flags.
+
+### Verdicts follow the answer vs the evidence (18 Dec)
+
+General rules, not tuned to one document (user rule: never tailor to the test
+ticket; partly is fine when the reason is real and plainly stated).
+- `0e72cfe` Asks: an ask using a deliverable verb (distinguish, compare,
+  explain, identify, state, define, summarise; not after "not"/"never") is a
+  deliverable even if the model tagged it constraint, so it is answered with
+  evidence before verification instead of failing on its label. Plain reason
+  for no evidence: "the answer gives no cited evidence for this part".
+- `e02410c` Verify: when the extracted table repeats a column name (a table
+  reading defect) and the claimed value is in only one of those cells, the
+  cell is identified by value; a flag says the period could not be checked.
+- `12b0bd4` Conflicts: measure words come from the value's own line, not a
+  chart caption; a value on a two-year line takes the year written before it;
+  "confirmed" (which downgrades) needs the words next to both values to name
+  the measure alike.
+- `75efd40` Re-read: an answer that already gives the majority value and
+  quotes the Stage-1 reading itself is left as written.
+Tests: backend 913 passed, 4 skipped; UI 70 passed, 1 skipped (clamd).
+Not fixed: SOPS summary table reading (phantom column, prior-year values under
+a repeated header; extraction); the page-17 graphic-vs-text conflict is still
+only caught if the graphic is cited; the weak-retrieval note.
