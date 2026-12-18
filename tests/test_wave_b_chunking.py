@@ -399,3 +399,29 @@ def test_embed_worker_pin_cache_skips_unchanged_and_catches_changes(tmp_path):
     bad, how = W.check_pins(str(model), expect, cache)
     assert bad == ["a.bin: hash differs"]
     assert W.check_pins(str(model), dict(expect, **{"c.bin": "0" * 64}), None)[0][0] == "c.bin: missing"
+
+
+def _cells(label, cells):
+    return {"label": label, "reading_by_x": [None if c is None else
+                                             {"raw": c, "kinds": D.parse_number(c)[0], "value": D.parse_number(c)[1]}
+                                             for c in cells]}
+
+
+def test_stage2_phantom_leaf_header_cell_is_dropped():
+    # A two-row header read one leaf cell too many ("Actual" twice under one group):
+    # the prior-year group label lands right of its data and a column no body row fills
+    # appears. The header must line up with the body again.
+    rows = [_cells("Item", ["This year", None, None, "Last year", None]),
+            _cells("", ["Budget", "Actual", "Actual", "Actual", None]),
+            _cells("Staff", ["10", "12", "9", None, None]),
+            _cells("Rent", ["5", "6", "4", None, None])]
+    r = _s2_table(rows).readings["stage2"]
+    assert r.columns == ["This year Budget", "This year Actual", "Last year Actual"]
+    assert [c.raw for c in r.rows[0].cells] == ["10", "12", "9"] and r.headers_complete
+
+
+def test_stage2_repeated_leaf_label_kept_when_body_fills_it():
+    rows = [_cells("Item", ["Current", None, "Prior", None]),
+            _cells("", ["Total", "Total", "Total", "Total"]),
+            _cells("Staff", ["1", "2", "3", "4"])]
+    assert _s2_table(rows).readings["stage2"].columns == ["Current Total"] * 2 + ["Prior Total"] * 2

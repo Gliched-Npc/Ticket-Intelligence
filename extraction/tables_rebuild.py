@@ -631,9 +631,12 @@ def grid_header_labels(rows):
     if head_n == len(rows):       # nothing but text: no header/body split to make
         head_n = 0
     labels = [""] * width
-    for r in rows[:head_n]:
-        cells = list(r["reading_by_x"]) + [None] * (width - len(r["reading_by_x"]))
-        spans = sum(1 for c in cells if c is not None) < width
+    head = [list(r["reading_by_x"]) + [None] * (width - len(r["reading_by_x"])) for r in rows[:head_n]]
+    body_w = max((j + 1 for r in rows[head_n:] for j, c in enumerate(r["reading_by_x"]) if c is not None), default=0)
+    if head and body_w:
+        head = fit_header_to_body(head, body_w)
+    for cells in head:
+        spans = sum(1 for c in cells if c is not None) < len(cells)
         left = None
         for j, c in enumerate(cells):
             text = c["raw"] if c is not None else (left if spans else None)
@@ -641,6 +644,26 @@ def grid_header_labels(rows):
                 labels[j] = (labels[j] + " " + text).strip()
             left = text if c is not None else left
     return head_n, labels
+
+
+def fit_header_to_body(head, body_w):
+    """Header rows (equal-length cell lists, None = empty) wider than every body row
+    carry phantom columns: a column whose every header cell is empty or repeats its left
+    neighbour's text (a group span read too wide, a leaf label read twice) cannot be told
+    from the column before it, so the leftmost such column is removed until the header
+    fits, moving later group labels back over their data; columns no body row fills are cut.
+    Same rule as ticketgate.adapters._fit_header_to_body (separate venv, no shared import)."""
+    def txt(c):
+        return " ".join(c["raw"].casefold().split()) if c is not None and c["raw"] else None
+    head = [list(r) for r in head]
+    while len(head[0]) > body_w:
+        j = next((j for j in range(1, len(head[0]))
+                  if all(txt(r[j]) is None or txt(r[j]) == txt(r[j - 1]) for r in head)), None)
+        if j is None:
+            break
+        for r in head:
+            del r[j]
+    return [r[:body_w] for r in head]
 
 
 def numeric_multiset(rows):

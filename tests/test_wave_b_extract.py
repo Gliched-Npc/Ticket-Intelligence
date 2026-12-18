@@ -480,3 +480,13 @@ def test_chart_regions_are_queued_for_a_local_read_and_reach_the_result(tmp_path
     res = A.finalise_page(run, 1)
     assert res["charts"][0]["local_read"]["rows"] == [["a", "1"]] and res["charts"][1]["local_read"] is None
     assert res["charts"][0]["status"] == "chart: not yet read"      # the stage-1 status is unchanged
+
+
+def test_stage2_phantom_leaf_header_cell_is_dropped():
+    import tables_rebuild as T
+    g = T.otsl_grid("<ched>Item<ched>This year<lcel><lcel><ched>Last year<lcel><nl>"
+                    "<ecel><ched>Budget<ched>Actual<ched>Actual<ched>Actual<ecel><nl>"
+                    "<fcel>Staff<fcel>10<fcel>12<fcel>9<ecel><ecel><nl>"
+                    "<fcel>Rent<fcel>5<fcel>6<fcel>4<ecel><ecel><nl>")[0]
+    head_n, labels = T.grid_header_labels(T.grid_reading(g))
+    assert head_n == 2 and labels == ["This year Budget", "This year Actual", "Last year Actual", "", ""]
