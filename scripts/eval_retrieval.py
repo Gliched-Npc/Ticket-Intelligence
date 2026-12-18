@@ -7,6 +7,8 @@ Metrics over questions that have expected evidence:
   hit@5 / hit@10   at least one expected item in the top 5 / 10 hits
   recall@5 / @10   share of expected items found in the top 5 / 10 hits
   MRR              1 / rank of the first expected item (0 if none in top k)
+  nDCG@10          binary gain per expected item at its first-found rank
+  precision@5/@10  share of the top 5 / 10 hits that match any expected item
 Questions with no expected evidence are reported separately. Retrieval never
 abstains (Task 5c); for them the report gives the top hit's scores and
 whether the top hit was weak, for information only.
@@ -22,6 +24,7 @@ from __future__ import annotations
 import argparse
 import datetime as dt
 import json
+import math
 import os
 import sys
 
@@ -79,7 +82,13 @@ def score(question: dict, result: dict, chunks: dict) -> dict:
         if r is not None and (first_rank is None or r < first_rank):
             first_rank = r
     n = len(exp)
+    relevant = [any(matches(h, item, chunks) for item in exp) for h in hits[:10]]
+    # binary nDCG@10: each expected item gains once, at the rank where it is first found
+    dcg = sum(1.0 / math.log2(r + 1) for r in found_at if r is not None and r <= 10)
+    idcg = sum(1.0 / math.log2(i + 2) for i in range(min(n, 10)))
     return {"found_at": found_at, "first_rank": first_rank,
+            "precision@5": sum(relevant[:5]) / 5, "precision@10": sum(relevant) / 10,
+            "ndcg@10": dcg / idcg if idcg else None,
             "hit@5": first_rank is not None and first_rank <= 5,
             "hit@10": first_rank is not None and first_rank <= 10,
             "recall@5": sum(1 for r in found_at if r is not None and r <= 5) / n if n else None,
@@ -148,6 +157,9 @@ def main() -> int:
                 "recall@5": sum(r["score"]["recall@5"] for r in ans) / n if n else None,
                 "recall@10": sum(r["score"]["recall@10"] for r in ans) / n if n else None,
                 "MRR": sum(r["score"]["rr"] for r in ans) / n if n else None,
+                "nDCG@10": sum(r["score"]["ndcg@10"] for r in ans) / n if n else None,
+                "precision@5": sum(r["score"]["precision@5"] for r in ans) / n if n else None,
+                "precision@10": sum(r["score"]["precision@10"] for r in ans) / n if n else None,
                 "no_answer_top_weak": [r["id"] for r in neg if r["top_weak"]],
                 "no_answer_top1": {r["id"]: {"dense": r["top1_dense"], "rerank": r["top1_rerank"]}
                                    for r in neg},
