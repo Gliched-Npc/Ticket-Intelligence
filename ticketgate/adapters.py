@@ -13,6 +13,7 @@ particular document. The frozen run's own files say which page is which.
 
 from __future__ import annotations
 
+import ctypes
 import hashlib
 import json
 import os
@@ -299,7 +300,13 @@ class NativeTextAdapter:
             if ch in ("", "\ufffe", "\uffff") or ch.isspace():
                 continue
             l, b, r, t = tp.get_charbox(i, loose=True)
-            size = float(pdfium_c.FPDFText_GetFontSize(tp.raw, i)) or (t - b)
+            # the font size as drawn: many PDFs set "1 Tf" and scale the text
+            # matrix to 10, so the bare font size is 1 and every space looks
+            # like a column gap
+            m = pdfium_c.FS_MATRIX()
+            scale = abs(m.a * m.d - m.b * m.c) ** 0.5 \
+                if pdfium_c.FPDFText_GetMatrix(tp.raw, i, ctypes.byref(m)) else 1.0
+            size = float(pdfium_c.FPDFText_GetFontSize(tp.raw, i)) * scale or (t - b)
             chars.append((ch, l, r, page_h - t, page_h - b, size, i))
         chars.sort(key=lambda c: (c[4], c[1]))
         groups: list[list] = []

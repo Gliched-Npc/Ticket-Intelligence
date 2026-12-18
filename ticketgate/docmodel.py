@@ -265,7 +265,8 @@ def mark_running_headers(pages: list[Page], *, edge_frac: float = 0.10,
     return n
 
 
-_NUM_RE = re.compile(r"^\(?[-−–]?[£$€]?\d[\d,]*(\.\d+)?%?\)?$")
+# "135 373": a space as the thousands separator (strict groups of three, so "2024 2023" stays text)
+_NUM_RE = re.compile(r"^\(?[-−–]?[£$€]?(?:\d{1,3}(?: \d{3})+|\d[\d,]*)(\.\d+)?%?(?: ?\))?$")
 
 
 def parse_number(raw: str) -> tuple[list[str], float | None]:
@@ -281,7 +282,7 @@ def parse_number(raw: str) -> tuple[list[str], float | None]:
         if core.startswith("(") and core.endswith(")"):
             neg = True
             core = core[1:-1]
-        core = core.replace(",", "").replace("%", "").strip().lstrip("£$€")
+        core = core.replace(",", "").replace(" ", "").replace("%", "").strip().lstrip("£$€")
         if core[:1] in ("-", "−", "–"):
             neg = not neg
             core = core[1:].lstrip("£$€")

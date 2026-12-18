@@ -1182,3 +1182,19 @@ mostly reasoning questions, so most will still go to RAG).
   `to_tsvector('english', ...)` expression as the column and counts them as
   indexed; a chunk with words but no vector still fails. The count is in the
   report as `n_no_search_words`. Test: `test_chunk_with_no_searchable_word_counts_as_indexed`.
+- Text-layer tables in PDFs typeset with "1 Tf" and a scaled text matrix (all
+  four unseen reports): pdfium's bare font size is 1.0, so the reader's word
+  gap (0.25 em) and column gap (1.5 em) were fractions of a point and every
+  space became a column break. Labels split word by word ("Green | Gas |
+  scheme") and pushed the numbers into the wrong columns, and "135 373" became
+  two cells; this caused all 46 false wrong totals in section 11.4 of the Task 8
+  plan, and broke heading detection (same size everywhere). `NativeTextAdapter`
+  now uses the size as drawn (font size times the scale of the character's
+  matrix, `FPDFText_GetMatrix`); PDFs drawn with a real font size are
+  unchanged. `docmodel.parse_number` also reads a space as the thousands
+  separator, strict groups of three only ("135 373" = 135373, "(10 277 )" =
+  -10277; "2024 2023", "14 4" stay text). Test: `tests/test_native_scaled_text.py`
+  (fails 5 of 12 without the fix). Probe on the real pages: HSE p129
+  "Total committed | 135 373 | 240 634", Ofgem p41 "Green Gas scheme | 9,627 |
+  ...", Montanaro p51 "Net current (liabilities)/assets | (5,612) | 10,872".
+  Not yet re-run: the full unseen-report check (the user runs it).
