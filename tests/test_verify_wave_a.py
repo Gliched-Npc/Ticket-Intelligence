@@ -328,8 +328,9 @@ def test_period_paraphrased_unique_vs_duplicate_column_disambiguation():
                               pack, prompt, reduced=set(), fallback=False)
     assert bad["status"] == "abstain"
 
-    # Negative: duplicate column headers ("Voted", "Voted") with a period that doesn't uniquely disambiguate
-    ch_dup = _table([("Spend", ("40", "55"))], title="2024-25 Estimates", cols=("Voted", "Voted"))
+    # Negative: duplicate column headers ("Voted", "Voted") with a period that doesn't uniquely
+    # disambiguate, and the value in both cells (a value in one cell identifies it: see test_answering)
+    ch_dup = _table([("Spend", ("40", "40"))], title="2024-25 Estimates", cols=("Voted", "Voted"))
     pack2, prompt2 = _pack(ch_dup)
     R0_2 = {cid: k for k, cid in pack2.labels.items()}["r0"]
     c_ambig = _claim(R0_2, "Voted: 40", text="Voted spend was 40.", value="40",

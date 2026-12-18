@@ -945,14 +945,29 @@ def test_period_may_be_spelled_out_or_sit_in_the_section_heading(period, ok):
         assert any(f"period {period!r} is not in the column header" in f for f in a["flags"]), a["flags"]
 
 
-def test_period_is_still_needed_when_the_column_header_repeats():
-    chunks = _table([("Spend", ("40", "55"))], cols=("Voted", "Voted"))     # e.g. 2024-25 Voted, 2023-24 Voted
+def test_period_is_still_needed_when_the_column_header_repeats_and_the_value_does_too():
+    chunks = _table([("Spend", ("40", "40"))], cols=("Voted", "Voted"))     # e.g. 2024-25 Voted, 2023-24 Voted
     pack, prompt = _pack(chunks)
     R0 = {cid: k for k, cid in pack.labels.items()}["r0"]
     cl = _claim(R0, "Voted: 40", text="Voted spend was 40.", value="40", row_label="Spend", column_header="Voted")
     (a,) = _verify(pack, prompt, _ans(answer="Voted spend was 40.", citations=[R0], asks=_asks(cl)))
     assert a["status"] != "answered"
     assert any("period missing (the column header 'Voted' occurs 2 times" in f for f in a["flags"]), a["flags"]
+
+
+def test_a_repeated_column_name_is_resolved_by_a_value_found_in_only_one_cell():
+    """A table reading that repeats a column name is our defect, not the answer's:
+    the value identifies the cell, and the reviewer is told the period was not checked."""
+    chunks = _table([("Spend", ("40", "55"))], cols=("Voted", "Voted"))
+    pack, prompt = _pack(chunks)
+    R0 = {cid: k for k, cid in pack.labels.items()}["r0"]
+    cl = _claim(R0, "Voted: 40", text="Voted spend was 40.", value="40", row_label="Spend", column_header="Voted")
+    (a,) = _verify(pack, prompt, _ans(answer="Voted spend was 40.", citations=[R0], asks=_asks(cl)))
+    assert a["status"] == "answered", a["flags"]
+    assert any(V.NOTE_REPEATED_COLUMN in f and "could not be checked" in f for f in a["flags"]), a["flags"]
+    bad = _claim(R0, "Voted: 41", text="Voted spend was 41.", value="41", row_label="Spend", column_header="Voted")
+    (b,) = _verify(pack, prompt, _ans(answer="Voted spend was 41.", citations=[R0], asks=_asks(bad)))
+    assert b["status"] != "answered"
 
 
 @pytest.mark.parametrize("text,flagged", [

@@ -56,6 +56,7 @@ FLAG_FALLBACK = "fallback model, reduced evidence"
 FLAG_APPROX = "approximate: value read from a chart image by a model (chart reading, model-read)"
 FLAG_LEAK = "output withheld: it contained internal system details"
 FLAG_ASKS = "not every ask is supported: status downgraded from answered to partly"
+NOTE_REPEATED_COLUMN = "the extracted table repeats the column name"
 PROBLEM_NO_EVIDENCE = "the answer gives no cited evidence for this part of the question"
 FLAG_NO_CLAIM = "no claim could be verified against its quote: downgraded to abstain"
 FLAG_DASH = "a cell printed as a dash or left empty is stated as a number or zero"
@@ -919,6 +920,15 @@ def _check_cell(cl: dict, ch: dict, ctx: _Ctx, value_raw: str, rec: dict) -> Non
         rec["notes"] = (rec["notes"] if "notes" in rec else []) + [
             f"column header {cl['column_header']!r} matched after stripping trailing footnote number"
         ]
+    by_value = [x for x in cells if _cell_matches_value(x, value_raw, v)] if len(cells) > 1 else []
+    if len(by_value) == 1:
+        # The extracted table repeats a column name (an extraction defect, not the answer's);
+        # the claimed value sits in exactly one of those cells, so the cell is still identified.
+        cells = by_value
+        rec["notes"] = (rec["notes"] if "notes" in rec else []) + [
+            f"{NOTE_REPEATED_COLUMN} {cl['column_header']!r} in row {A.clean(row['meta']['row_label'] or '')!r}: "
+            "the cell was identified by its value, which is in only one of those columns; "
+            "which period that column is for could not be checked"]
     if len(cells) > 1:
         if not cl["period"].strip():
             p.append(f"a value from table {m['table_key'] if 'table_key' in m else '?'} must name its cell: "
@@ -935,9 +945,10 @@ def _check_cell(cl: dict, ch: dict, ctx: _Ctx, value_raw: str, rec: dict) -> Non
     else:
         cell = cells[0]
         if not cl["period"].strip():
-            rec["notes"] = (rec["notes"] if "notes" in rec else []) + [
-                f"no period given: the cell was identified by its row and its column {cell['column']!r}, "
-                "which occurs once in the row"]
+            if len(by_value) != 1:
+                rec["notes"] = (rec["notes"] if "notes" in rec else []) + [
+                    f"no period given: the cell was identified by its row and its column {cell['column']!r}, "
+                    "which occurs once in the row"]
         else:
             ok_p, used_tok = _period_matches_cell(cl["period"], cell, row, m)
             if not ok_p:
@@ -1309,7 +1320,7 @@ def check_asks(a: dict, q: dict, ctx: _Ctx, computed: list, cited: dict | None =
             if rec["status"] != e["status"]:
                 rec["problems"].append(f"status {e['status']} downgraded to {rec['status']}")
         for i, r in enumerate(rec["claims"]):
-            for pr in r["problems"]:
+            for pr in r["problems"] + [n for n in r["notes"] if n.startswith(NOTE_REPEATED_COLUMN)]:
                 flags.append(f"ask {k['ask_id']} claim {i + 1}: {pr}")
         for pr in rec["problems"]:
             flags.append(f"ask {k['ask_id']}: {pr}")
