@@ -265,7 +265,7 @@ def rebuild(table_box, lines, pred_html=None, gray=None):
     label_phr = [q for q in phrases if q["box"][2] <= label_right]
     phrases = [q for q in phrases if q["box"][2] > label_right]
     def map_head():
-        col_head = [[] for _ in cols]; spanning, orphans = [], []
+        col_head = [[] for _ in cols]; spanning, span_cols, orphans = [], [], []
         def hits(t):
             ov = [max(0, min(t["box"][2], c[1]) - max(t["box"][0], c[0])) for c in cols]
             return [j for j, o in enumerate(ov) if o > 0.3 * min(t["box"][2] - t["box"][0], cols[j][1] - cols[j][0])]
@@ -275,7 +275,7 @@ def rebuild(table_box, lines, pred_html=None, gray=None):
         for t in sorted(units, key=lambda t: (t["box"][1], t["box"][0])):
             hit = hits(t)
             if len(hit) >= 2:
-                spanning.append(t["text"])
+                spanning.append(t["text"]); span_cols.append((t["text"], hit))
             elif len(hit) == 1:
                 col_head[hit[0]].append(t["text"])
             else:
@@ -286,16 +286,16 @@ def rebuild(table_box, lines, pred_html=None, gray=None):
                 orph[-1][1] = max(orph[-1][1], t["box"][2]); orph[-1][2].append(t["text"])
             else:
                 orph.append([t["box"][0], t["box"][2], [t["text"]]])
-        return col_head, spanning, orph
-    col_head, spanning, orph = map_head()
+        return col_head, spanning, orph, span_cols
+    col_head, spanning, orph, span_cols = map_head()
     # a header with no data under it, lying between value columns, is a column whose cells OCR did not
     # read (often all dashes): give it a slot so the ink probe can look at its cells
     inner = [o for o in orph if cols[0][0] < (o[0] + o[1]) / 2 < cols[-1][1]]
     out["header_only_columns"] = [" ".join(o[2]) for o in inner]
     if inner:
         cols = sorted(cols + [[o[0], o[1]] for o in inner])
-        col_head, spanning, orph = map_head()
-    col_labels = [" ".join(x) for x in col_head]
+        col_head, spanning, orph, span_cols = map_head()
+    col_labels = super_header_labels([" ".join(x) for x in col_head], span_cols)
     n_leaf = sum(1 for x in col_head if x) + len(orph)
     out.update({"header_leaf_value_columns": n_leaf, "header_columns_total": n_leaf + 1,
                 "column_header_labels": col_labels, "header_spanning_labels": spanning,
@@ -370,6 +370,20 @@ def rebuild(table_box, lines, pred_html=None, gray=None):
         out["table_model_merged_cells"] = [c for r in g for c in r
                                            if sum(classify(x)[0] in NUMERIC_KINDS | {"range"} for x in c.split()) >= 2]
     out["arithmetic"] = arithmetic(rows_out, col_labels)
+    return out
+
+
+def super_header_labels(col_labels, span_cols):
+    """Repeated child labels (each group has "Q1 | Q2 | Total") get the spanning
+    headers above them, top first ("GroupA Q1"). Unique labels are left as read.
+    span_cols: (text, [column indexes it covers]) in top-to-bottom order."""
+    keys = [" ".join((x or "").casefold().split()) for x in col_labels]
+    out = list(col_labels)
+    for j, lab in enumerate(col_labels):
+        if keys[j] and keys.count(keys[j]) > 1:
+            sup = [txt for txt, hit in span_cols if j in hit]
+            if sup:
+                out[j] = " ".join(sup + [lab])
     return out
 
 

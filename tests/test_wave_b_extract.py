@@ -128,3 +128,50 @@ def test_red_file_is_not_routed():
     from ticketgate.pdf_screen import screen_pdf
     r = screen_pdf(_encrypted("a-real-password"))
     assert r["page_routes"] is None and "not readable" in r["page_routes_error"]
+
+
+# --- table rebuild on synthetic OCR lines (150-DPI pixel boxes) ---------------
+
+_LID = [0]
+
+
+def _line(y, words, h=10):
+    """One OCR line: words = [(text, x0, x1)]; later words carry a leading space
+    segment, as the recogniser emits them."""
+    _LID[0] += 1
+    ws = [{"text": (" " if k else "") + t, "box": [x0, y, x1, y + h]} for k, (t, x0, x1) in enumerate(words)]
+    return {"id": _LID[0], "text": " ".join(t for t, _, _ in words), "score": 0.99,
+            "box": [words[0][1], y, words[-1][2], y + h], "words": ws}
+
+
+_RIGHTS = [150, 210, 270, 330, 390, 450]       # right edges of six value columns
+
+
+def _vals(y, label, values):
+    words = [(label, 0, 60)] + [(v, r - 8 * len(v), r) for v, r in zip(values, _RIGHTS) if v is not None]
+    return [_line(y, words[:1])] + [_line(y, [w]) for w in words[1:]]
+
+
+def _grouped_table():
+    lines = [_line(0, [("GroupA", 100, 270)]), _line(0, [("GroupB", 280, 450)])]
+    heads = ["Q1", "Q2", "Total"] * 2
+    lines += [_line(20, [(t, r - 30, r)]) for t, r in zip(heads, _RIGHTS)]
+    lines += _vals(40, "Alpha", ["1", "2", "3", "10", "20", "30"])
+    lines += _vals(60, "Beta", ["4", "5", "9", "40", "50", "90"])
+    lines += _vals(80, "Total", ["5", "7", "12", "50", "70", "120"])
+    return lines
+
+
+def test_spanning_super_header_goes_onto_repeated_child_labels():
+    import tables_rebuild as T
+    tb = T.rebuild([0, 0, 460, 100], _grouped_table())
+    assert tb["column_header_labels"] == ["GroupA Q1", "GroupA Q2", "GroupA Total",
+                                          "GroupB Q1", "GroupB Q2", "GroupB Total"]
+    assert tb["arithmetic"]["status"] == "PASS"
+    assert T.escalation(tb, 0.9)["stage2"]                 # a hierarchy still goes to stage 2
+
+
+def test_unique_child_labels_are_not_prefixed():
+    import tables_rebuild as T
+    assert T.super_header_labels(["A", "B"], [("Group", [0, 1])]) == ["A", "B"]
+    assert T.super_header_labels(["X", "X", ""], [("Top", [0, 1, 2]), ("Mid", [1])]) == ["Top X", "Top Mid X", ""]
