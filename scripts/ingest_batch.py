@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
-"""Batch intake: every .eml in a folder goes through the gate, extraction and
-the index build into the database. No questions, no LLM. Answering is a later,
+"""Batch intake: every .eml in a folder goes through the gate, extraction, the
+index build and the document checks (Task 8) into the database. No questions,
+no LLM. Answering is a later,
 separate step from the stored ticket:
 
     python -I scripts/ingest_batch.py --folder <dir> [--user U] [--watch [--interval S]]
@@ -9,7 +10,7 @@ separate step from the stored ticket:
 
 Each email is independent: a failure is recorded and the batch goes on. The
 stages are the ones answer_ticket.py runs before answering (gate_record,
-route_extraction, run_build), so lanes are honoured the same way: a ticket that
+route_extraction, run_build, validate_document), so lanes are honoured the same way: a ticket that
 is not GREEN stops at the gate (stop record in out/<ticket>/), RED parts are
 never released or read, AMBER parts are read and their chunks carry flags.
 
@@ -24,7 +25,10 @@ build (an earlier batch failed after the gate) is built, not gated again.
                changed for --settle seconds; Ctrl-C ends the run
 
 Summary: out/_batch/<run-id>/summary.json and summary.md (each email: file,
-lane, ticket, build, pages, status, seconds), rewritten after every email.
+lane, ticket, build, pages, status, document issues by kind, seconds),
+rewritten after every email. A failed document check is recorded with its
+reason and does not fail the email; the issues themselves are in
+quality_issues.json in the email's folder and in the database.
 """
 
 from __future__ import annotations
@@ -113,6 +117,12 @@ def ingest_one(eml: str, email_dir: str, args, s: dict, database: str) -> dict:
         stage = "build"
         rec["build_id"], build_rep = AT.run_build(ticket, args.user, database, frozen, args.embedder)
         rec.update(status="reprocessed" if args.reprocess else "stored", pages=pages_of(build_rep), note=note)
+        # document checks (Task 8), stored with the build so later answers carry them; a failed
+        # check is recorded, never a failed email (as in answer_ticket)
+        stage = "validation"
+        q = AT.validate_document(conn, app, args.user, ticket, rec["build_id"], email_dir, tk["part_release"],
+                                 {pid: os.path.join(PROJECT_ROOT, r["run"]) for pid, r in routes.items() if "run" in r})
+        rec["issues"] = q["counts"] if q["status"] == "complete" else f"check failed: {RC.scrub(q['reason'])}"
         return rec
     except AT.Stopped as exc:
         rec.update(status="stopped", stage="gate", reason=RC.scrub(str(exc.code)))
@@ -139,12 +149,15 @@ def write_summary(batch_dir: str, head: dict, emails: list[dict]) -> dict:
         json.dump(doc, fh, indent=1, default=str)
     lines = [f"# Batch {head['batch_id']}", "", f"Mode: {head['mode']}. Counts: "
              + ", ".join(f"{k} {v}" for k, v in sorted(counts.items())), "",
-             "| File | Lane | Ticket | Pages | Status | Seconds | Note |", "|---|---|---|---|---|---|---|"]
+             "| File | Lane | Ticket | Pages | Status | Document issues | Seconds | Note |",
+             "|---|---|---|---|---|---|---|---|"]
     for e in emails:
         note = e["reason"] if "reason" in e else (e["note"] if "note" in e and e["note"] else "")
+        issues = "" if "issues" not in e else e["issues"] if isinstance(e["issues"], str) else \
+            (", ".join(f"{k} {v}" for k, v in sorted(e["issues"].items())) or "none")
         lines.append(f"| {e['file']} | {e['lane'] or ''} | {e['ticket'] or ''} | "
-                     f"{'' if e['pages'] is None else e['pages']} | {e['status']} | {e['seconds']} | "
-                     f"{note.replace('|', '/')} |")
+                     f"{'' if e['pages'] is None else e['pages']} | {e['status']} | {issues.replace('|', '/')} | "
+                     f"{e['seconds']} | {note.replace('|', '/')} |")
     with open(os.path.join(batch_dir, "summary.md"), "w", encoding="utf-8", newline="\n") as fh:
         fh.write("\n".join(lines) + "\n")
     return doc

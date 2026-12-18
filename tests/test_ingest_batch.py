@@ -35,7 +35,7 @@ class _Conn:
 def fake(monkeypatch, tmp_path):
     IB = _load()
     # tickets: sha -> [(ticket, lane)] newest first; body: ticket -> email text
-    st = {"tickets": {}, "body": {}, "built": set(), "gated": [], "fail": {"BOOM"}, "fresh": []}
+    st = {"tickets": {}, "body": {}, "built": set(), "gated": [], "fail": {"BOOM"}, "fresh": [], "checked": []}
 
     def gate_record(eml, user, database, out_dir):
         body = open(eml, encoding="utf-8").read()
@@ -67,10 +67,17 @@ def fake(monkeypatch, tmp_path):
         (t for t, lane in st["tickets"][sha] if lane == "GREEN" and t in st["built"]), None)
         if sha in st["tickets"] else None)
     monkeypatch.setattr(IB.AT, "gate_record", gate_record)
-    monkeypatch.setattr(IB.R, "load_ticket", lambda app, user, ticket: {"parts": []})
+    monkeypatch.setattr(IB.R, "load_ticket", lambda app, user, ticket: {"parts": [], "part_release": {}})
+
+    def validate_document(conn, app, user, ticket, build_id, out_dir, part_release, runs):
+        st["checked"].append(build_id)
+        if "BADCHECK" in st["body"][ticket]:
+            return {"status": "failed", "reason": "RuntimeError: reader broke", "issues": []}
+        return {"status": "complete", "issues": [{}], "counts": {"arithmetic": 1}}
 
     monkeypatch.setattr(IB.AT, "route_extraction", route_extraction)
     monkeypatch.setattr(IB.AT, "run_build", run_build)
+    monkeypatch.setattr(IB.AT, "validate_document", validate_document)
     inbox = tmp_path / "in"
     inbox.mkdir()
     (inbox / "a_green.eml").write_text("green email", encoding="utf-8")
@@ -101,6 +108,9 @@ def test_batch_green_red_duplicate_and_a_failure(fake):
     assert by["d_copy.eml"]["status"] == "skipped" and by["d_copy.eml"]["ticket"] == by["a_green.eml"]["ticket"]
     assert st["gated"] == ["a_green.eml", "b_boom.eml", "c_red.eml"]   # the copy never reaches the gate
     assert doc["counts"] == {"stored": 1, "failed": 1, "stopped": 1, "skipped": 1}
+    # the document checks run once, on the stored build only (not RED, not the failure, not the copy)
+    assert st["checked"] == [by["a_green.eml"]["build_id"]]
+    assert by["a_green.eml"]["issues"] == {"arithmetic": 1} and "issues" not in by["c_red.eml"]
     assert rc == 1                                                # a failure shows in the exit code
     # the RED stop is recorded like answer_ticket's: out/<ticket>/LATEST -> stopped.json
     red_root = out / by["c_red.eml"]["ticket"]
@@ -110,7 +120,7 @@ def test_batch_green_red_duplicate_and_a_failure(fake):
     # the failure is recorded in its own folder; the summary has every email
     assert any((bdir / d / "stopped.json").is_file() for d in os.listdir(bdir) if d.startswith("002-"))
     md = (bdir / "summary.md").read_text(encoding="utf-8")
-    assert all(f in md for f in by) and "stopped 1" in md
+    assert all(f in md for f in by) and "stopped 1" in md and "arithmetic 1" in md
 
 
 def test_second_run_skips_stored_and_builds_a_ticket_left_without_a_build(fake):
@@ -160,3 +170,15 @@ def test_supersede_moves_a_frozen_run_and_refuses_one_outside(monkeypatch, tmp_p
     (tmp_path / "legacy").mkdir()
     with pytest.raises(SystemExit, match="outside"):
         IB.AT.supersede_run(str(tmp_path / "legacy"))
+
+
+def test_a_failed_document_check_is_recorded_and_the_email_still_stored(fake):
+    IB, st, inbox, out = fake
+    for f in os.listdir(inbox):
+        os.remove(inbox / f)
+    (inbox / "x.eml").write_text("BADCHECK email", encoding="utf-8")
+    rc, doc, bdir = _run(IB, inbox, out)
+    e = doc["emails"][0]
+    assert e["status"] == "stored" and e["issues"] == "check failed: RuntimeError: reader broke"
+    assert rc == 0
+    assert "check failed" in (bdir / "summary.md").read_text(encoding="utf-8")

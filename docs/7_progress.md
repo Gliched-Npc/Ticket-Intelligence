@@ -1198,3 +1198,13 @@ mostly reasoning questions, so most will still go to RAG).
   "Total committed | 135 373 | 240 634", Ofgem p41 "Green Gas scheme | 9,627 |
   ...", Montanaro p51 "Net current (liabilities)/assets | (5,612) | 10,872".
   Not yet re-run: the full unseen-report check (the user runs it).
+- Batch runs the document checks: `ingest_batch.py` calls
+  `answer_ticket.validate_document` after each build, the same call
+  `answer_ticket.py` makes, so a batch-stored ticket has its issues in the
+  database before any question is asked, and later answers carry them as
+  flags. The summary has a "Document issues" column (counts by kind, "none",
+  or "check failed: <reason>"); `quality_issues.json` is in the email's
+  folder. A failed check never fails the email. Tests: `test_ingest_batch.py`
+  (6 passed, +1). Real run on the synthetic email against `tickets_test`
+  (real clamd gate, native route, hash embedder): stored, 0 issues, one
+  `tg.quality_runs` row.
