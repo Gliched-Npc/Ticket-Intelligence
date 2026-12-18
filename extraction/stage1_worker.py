@@ -26,7 +26,7 @@ def build_models():
     d = lambda n: str(M / n)
     cfg = load_pipeline_config("table_recognition_v2")
     cfg["SubModules"]["TableOrientationClassify"]["model_dir"] = d("PP-LCNet_x1_0_doc_ori")
-    pipe = TableRecognitionPipelineV2(
+    kw = dict(
         layout_detection_model_name="PP-DocLayout-L", layout_detection_model_dir=d("PP-DocLayout-L"),
         table_classification_model_name="PP-LCNet_x1_0_table_cls", table_classification_model_dir=d("PP-LCNet_x1_0_table_cls"),
         wired_table_structure_recognition_model_name="SLANeXt_wired", wired_table_structure_recognition_model_dir=d("SLANeXt_wired"),
@@ -38,6 +38,10 @@ def build_models():
         text_detection_model_name="PP-OCRv5_server_det", text_detection_model_dir=d("PP-OCRv5_server_det"),
         text_recognition_model_name="PP-OCRv5_server_rec", text_recognition_model_dir=d("PP-OCRv5_server_rec"),
         paddlex_config=cfg)
+    try:  # predict() never uses the page-level orientation / unwarping sub-pipeline: do not load it
+        pipe = TableRecognitionPipelineV2(use_doc_orientation_classify=False, use_doc_unwarping=False, **kw)
+    except TypeError:  # a paddleocr without these constructor options
+        pipe = TableRecognitionPipelineV2(**kw)
     clf = DocImgOrientationClassification(model_name="PP-LCNet_x1_0_doc_ori", model_dir=d("PP-LCNet_x1_0_doc_ori"))
     return pipe, clf
 
@@ -245,6 +249,9 @@ def main():
     if man.get("stage1_hash") != C.stage1_hash():  # code edited on disk since the controller started: do not mix versions
         C.log_event(run, f"stage1_worker.py refused to start: stage1_hash {C.stage1_hash()} != manifest {man.get('stage1_hash')} (code changed mid-run)")
         sys.exit(5)
+    todo = [p for p in pages if not C.stage1_valid(run, p)]
+    if not todo:  # every queued page is already done: no model load, no VRAM baseline wait
+        C.log_event(run, f"stage1 worker pid {os.getpid()}: nothing to do"); return
     pdf = pdfium.PdfDocument(man["pdf"])
     vs = VramSampler(); time.sleep(1.0); base = vs.measure_baseline(2.0)["baseline_mb"]
     pipe, clf = build_models()
