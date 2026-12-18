@@ -42,6 +42,52 @@ def build_models():
     return pipe, clf
 
 
+def orientation_decision(label, score, vshare):
+    """(rotation to apply, agrees with the pixel detector, guard text or None).
+
+    The pixel detector only tells sideways (90/270) from not sideways (0/180).
+    90/270: applied unless the score is low AND the detector disagrees.
+    180: the detector cannot confirm it, so a low-score 180 is never applied,
+    and a 180 on a page the detector sees as sideways is contradicted."""
+    sideways = vshare >= C.VERTICAL_SHARE_ROTATED
+    agree = (label in (90, 270)) == sideways
+    low = score < C.ORIENT_MIN_SCORE
+    if label == 0:
+        return 0, agree, None
+    if label == 180 and (low or not agree):
+        why = ("the pixel detector cannot confirm 180" if low and agree else
+               f"the pixel detector sees sideways text (vertical share {vshare})")
+        return 0, agree, f"not rotated: classifier 180 deg at score {score:.2f}; {why}"
+    if low and not agree:
+        return 0, agree, (f"not rotated: classifier {label} deg at score {score:.2f} < {C.ORIENT_MIN_SCORE} and the "
+                          f"pixel detector disagrees (vertical share {vshare})")
+    return label, agree, None
+
+
+def estimate_skew(ink, max_deg=5.0, step=0.25, min_gain=0.02):
+    """Small skew of text lines in degrees (positive: lines fall to the right, image y down),
+    by the sharpest row projection over sheared ink. ink: 2-D bool array. 0.0 when the
+    best angle does not beat level by min_gain (no clear lines, or already level)."""
+    import numpy as np
+    ys, xs = np.nonzero(ink)
+    if len(xs) < 50:
+        return 0.0
+    k = max(1, len(xs) // 200_000)              # subsample big pages
+    ys, xs = ys[::k].astype(float), xs[::k].astype(float)
+    xs -= xs.mean()
+    def sharp(a):
+        rows = np.round(ys - xs * np.tan(np.radians(a))).astype(int)
+        h = np.bincount(rows - rows.min())
+        return float((h.astype(float) ** 2).sum())
+    angles = np.arange(-max_deg, max_deg + step / 2, step)
+    scores = [sharp(a) for a in angles]
+    best = int(np.argmax(scores))
+    level = sharp(0.0)
+    if scores[best] <= level * (1 + min_gain):
+        return 0.0
+    return round(float(angles[best]), 2)
+
+
 def pixel_vertical_share(page):
     import numpy as np, pixfeat
     gray = np.asarray(page.render(scale=pixfeat.FEAT_DPI / 72, grayscale=True, no_smoothpath=True,
@@ -96,17 +142,19 @@ def process(page_no, run, pdf, pipe, clf, vs, base):
     j = list(clf.predict(str(raw_png)))[0].json["res"]; calls += 1
     label, score = int(j["label_names"][0]), float(j["scores"][0])
     vshare = pixel_vertical_share(page)
-    agree = (label in (90, 270)) == (vshare >= C.VERTICAL_SHARE_ROTATED)
-    # guard: a low-confidence rotation that the pixel detector contradicts is not applied
-    guard = label != 0 and score < C.ORIENT_MIN_SCORE and not agree
-    applied = 0 if guard else label
+    applied, agree, guard = orientation_decision(label, score, vshare)
     fix = {0: None, 90: Image.Transpose.ROTATE_90, 180: Image.Transpose.ROTATE_180, 270: Image.Transpose.ROTATE_270}[applied]
     up = img.transpose(fix) if fix is not None else img
     up_png = pdir / "page150_upright.png"; up.save(up_png); raw_png.unlink()
     orient = {"classifier_label": label, "score": round(score, 4), "applied_transpose": fix.name if fix is not None else "none",
               "pixel_vertical_share": vshare, "agree_with_pixel_detector": agree, "low_score": score < C.ORIENT_MIN_SCORE,
-              "guard": (f"not rotated: classifier {label} deg at score {score:.2f} < {C.ORIENT_MIN_SCORE} and the pixel "
-                        f"detector disagrees (vertical share {vshare})") if guard else None}
+              "guard": guard}
+    # skew is measured and recorded, not applied: line boxes must stay in the frame other readers
+    # re-render from the PDF (rotation by the transpose only); a page skewed >= 0.5 deg is flagged
+    import numpy as np
+    skew = estimate_skew(np.asarray(up.convert("L"))[::2, ::2] < 128)
+    orient["skew_deg"] = skew
+    orient["skew_flag"] = abs(skew) >= 0.5
     tm["orientation_s"] = round(time.perf_counter() - t, 3)
     W, H = up.size
     regions = None

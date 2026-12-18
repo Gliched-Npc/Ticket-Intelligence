@@ -355,3 +355,46 @@ def test_audit_dense_numbers_outside_a_found_table_are_reported(tmp_path):
     assert len(d) == 1 and d[0]["tables_on_page"] == 1
     inside = [dict(found, box_upright_150=[0, 0, 460, 500])]   # the same numbers inside the table: nothing
     assert audit.dense(_audit_run(tmp_path, inside, lines)) == []
+
+
+# --- stage 1: orientation guard and skew ---------------------------------------
+
+@pytest.mark.parametrize("label,score,vshare,applied", [
+    (0, 0.99, 0.1, 0),
+    (90, 0.99, 0.1, 90),       # confident sideways: applied even if pixels disagree
+    (90, 0.40, 0.9, 90),       # low score but pixels agree
+    (270, 0.40, 0.1, 0),       # low score, pixels disagree: guarded
+    (180, 0.99, 0.1, 180),     # confident upside-down on a not-sideways page
+    (180, 0.40, 0.1, 0),       # low-score 180: pixels cannot confirm it
+    (180, 0.99, 0.9, 0),       # 180 on a page the pixel detector sees as sideways
+])
+def test_orientation_guard(label, score, vshare, applied):
+    import stage1_worker as S
+    got, _, guard = S.orientation_decision(label, score, vshare)
+    assert got == applied
+    assert (guard is None) == (got == label)
+
+
+def _skewed_lines(deg, h=400, w=600):
+    import numpy as np
+    ink = np.zeros((h, w), bool)
+    t = np.tan(np.radians(deg))
+    for y0 in range(30, h - 30, 24):
+        for x in range(40, w - 40):
+            if (x // 6) % 3:                    # word-like dashes along each text line
+                y = int(round(y0 + (x - w / 2) * t))
+                ink[y:y + 3, x] = True
+    return ink
+
+
+@pytest.mark.parametrize("deg", [0.0, 1.5, -2.0])
+def test_estimate_skew(deg):
+    pytest.importorskip("numpy")
+    import stage1_worker as S
+    assert abs(S.estimate_skew(_skewed_lines(deg)) - deg) <= 0.25
+
+
+def test_estimate_skew_without_lines_is_zero():
+    np = pytest.importorskip("numpy")
+    import stage1_worker as S
+    assert S.estimate_skew(np.zeros((50, 50), bool)) == 0.0
