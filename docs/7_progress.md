@@ -959,3 +959,12 @@ QA with Docker up (Postgres + ClamAV healthy, `CLAMD_TESTS=1 RUN_SLOW=1`):
 Known gaps: skew not applied (needs
 `reread.py`/`pack.py`), GPU Stage-1/2 paths and chart prompt not run on the real
 model, frozen-run text pages still not read through `NativeTextAdapter`.
+
+### Fresh start for manual testing (18 Dec)
+
+At the user's request, all ticket data was permanently deleted: databases
+`tickets`, `tickets_waveb`, `tickets_waveb_base` dropped; `out/`, `ui/vault/`,
+`work/index_runs*`, `work/eval_waveb` removed. `tickets` recreated empty with
+`scripts/db_migrate.py` (migrations 001-011). Kept: models, `work/embed`,
+frozen run `work/extract_runs/fe89016601a8cee2`, pytest DBs `tickets_test` and
+`tickets_ui_test`. The Wave B eval numbers above remain the record of that run.
