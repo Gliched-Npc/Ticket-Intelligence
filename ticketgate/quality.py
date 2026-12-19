@@ -1022,11 +1022,12 @@ def arithmetic_issues(chunks: list[dict]) -> list[dict]:
             # the re-sum only locates a failure the stored status reports; a sum of
             # twice the total is a subtotal counted again, and a sum of zero a grand total
             # over earlier totals: neither is a located failure
-            located = [x for x in D.total_row_checks(rd) if not x["ok"] and failing]
+            resum = D.total_row_checks(rd)
+            located = [x for x in resum if not x["ok"] and failing]
             checks = [x for x in located if x["sum"] != 0 and abs(x["sum"] - 2 * x["stated"]) > 0.5
                       and not _subtotals_explain(rd, x)]
-            if located and all(_subtotals_explain(rd, x) for x in located):
-                failing = []               # every located failure is a subtotal counted twice
+            if resum and all(x["ok"] or _subtotals_explain(rd, x) for x in resum):
+                failing = []               # every total adds up, or is a subtotal counted twice
             for x in D.ratio_columns(rd):
                 total_rows = [i for i, r in enumerate(rd.rows) if D.clean_text(r.label).lower().startswith("total")
                               and x < len(r.cells) and r.cells[x].value is not None
