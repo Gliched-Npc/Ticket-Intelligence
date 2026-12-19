@@ -1393,6 +1393,38 @@ def missing_issues(chunks: list[dict], chart_readings: list[tuple[dict, dict]] |
     return out
 
 
+NUMBERS_FOR_A_TABLE_PAGE = 40     # numbers outside tables on a page with no table: a table that was not read
+
+
+def coverage_issues(chunks: list[dict]) -> list[dict]:
+    """A page with no table whose text holds many numbers (not years) was most likely a table read as
+    text: its totals were not checked. One issue per such page, so "no issues" is never
+    read as "checked and clean". Recorded as 'missing' (the stored issue types are fixed by the schema)."""
+    pages: dict = {}
+    for c in chunks:
+        if c["page_physical"] is None:
+            continue
+        k = (c["part_id"], c["page_physical"])
+        if k not in pages:
+            pages[k] = {"table": False, "n": 0, "first": None}
+        if c["kind"] in ("table", "table_row"):
+            pages[k]["table"] = True
+        elif not c["kind"].startswith(("figure", "chart", "email")):
+            masked = V.mask_non_quantities(c["text"] or "")[0]
+            pages[k]["n"] += len([n for n in V.numbers_in(masked) if n["value"] is not None])
+            if pages[k]["first"] is None:
+                pages[k]["first"] = c
+    out = []
+    for (part, page), p in sorted(pages.items(), key=lambda kv: (kv[0][0], kv[0][1])):
+        if p["table"] or p["n"] < NUMBERS_FOR_A_TABLE_PAGE or p["first"] is None:
+            continue
+        loc = _location(p["first"])
+        out.append(issue("missing", f"{where(loc)}: not checked: {p['n']} numbers but no table was read, "
+                         f"so totals on this page were not checked", [{"raw": None, "value": None, "source": "text",
+                         "context": (p["first"]["text"] or "")[:120], "reading": None, "location": loc}]))
+    return out
+
+
 def validate(chunks: list[dict], chart_readings: list[tuple[dict, dict]] | None = None, *,
              similar=None) -> dict:
     """Every check over one ticket's chunks: {'facts': n, 'issues': [...],
@@ -1400,7 +1432,7 @@ def validate(chunks: list[dict], chart_readings: list[tuple[dict, dict]] | None 
     fs = facts(chunks, chart_readings)
     iss = (conflicts(fs, similar=similar) + calculation_issues(fs) + unit_issues(fs)
            + arithmetic_issues(chunks) + date_issues(chunks) + reference_issues(chunks)
-           + missing_issues(chunks, chart_readings))
+           + missing_issues(chunks, chart_readings) + coverage_issues(chunks))
     uniq: dict = {}
     for i in iss:
         if i["key"] not in uniq:

@@ -255,3 +255,14 @@ def test_a_sub_heading_row_above_a_total_is_not_an_unread_cell():
     rows[2] = ("Gizmo wear", [None, "4"])       # a value row with an unread cell is still reported
     cs = table(rows, status={"text_layer": "NOT_CHECKABLE"})
     assert [i for i in Q.missing_issues(cs) if "was not read" in i["summary"]]
+
+
+def test_a_page_of_numbers_with_no_table_is_reported_as_not_checked():
+    nums = " ".join(f"Gizmo line {i} {100 + i},{i:03d}" for i in range(45))
+    page = [chunk("paragraph", nums, page=9)]
+    out = Q.coverage_issues(page)
+    assert len(out) == 1 and out[0]["type"] == "missing" and out[0]["class"] == "unchecked"
+    assert "not checked" in out[0]["summary"] and out[0]["pages"] == [9]
+    # the same numbers on a page that has a table, or a page of prose with a few numbers: nothing
+    assert Q.coverage_issues(page + table(GOOD, page=9)) == []
+    assert Q.coverage_issues([chunk("paragraph", "Gizmo sales rose by 5% in 2031 to £4.2m.", page=9)]) == []

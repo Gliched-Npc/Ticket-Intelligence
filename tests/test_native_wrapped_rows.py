@@ -215,3 +215,25 @@ def test_a_cell_with_two_numbers_makes_the_table_not_checkable():
     r = D.Reading(name="t", reader="t", provenance=D.PROV_TEXT_LAYER, columns=["2031"], label_header=None,
                   headers_complete=True, rows=rows, arithmetic="NOT_CHECKABLE")
     assert D.total_row_checks(r) == [] and D.check_total_rows(r) == "NOT_CHECKABLE"
+
+
+def test_text_pages_of_an_ocr_routed_document_get_the_text_layer_reader():
+    import copy
+    lines = (_row(700, "Gizmo staff", "10", "20", "30") + _row(684, "Widget staff", "5", "6", "7")
+             + _row(668, "Total", "15", "26", "37"))
+    native = A.NativeTextAdapter().build(_scaled_pdf(lines))
+    assert any(b.table is not None for b in native.pages[0].blocks)
+    frozen = copy.deepcopy(native)
+    p = frozen.pages[0]
+    p.route, p.coord_space = "TEXT", "px150_upright"
+    p.blocks = [b for b in p.blocks if b.table is None]          # the OCR route built no table here
+    box = native.pages[0].blocks[0].bbox
+    assert A.text_pages_from_layer(frozen, copy.deepcopy(native)) == [1]
+    q = frozen.pages[0]
+    assert any(b.table is not None for b in q.blocks) and q.route == "TEXT"
+    assert all(abs(a - b * 150 / 72) < 1e-6 for a, b in zip(q.blocks[0].bbox, box))   # in the run coordinates
+    # a page with anything read by OCR is kept as it was read
+    frozen2 = copy.deepcopy(native)
+    frozen2.pages[0].route = "MIXED"
+    frozen2.pages[0].blocks[0].provenance = D.PROV_OCR
+    assert A.text_pages_from_layer(frozen2, copy.deepcopy(native)) == []
