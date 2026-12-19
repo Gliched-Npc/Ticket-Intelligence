@@ -1233,3 +1233,28 @@ mostly reasoning questions, so most will still go to RAG).
   page to OCR, so stopping only lost the whole document). The old test that
   expected an empty page to fail is replaced. Tests: `test_rag_units.py` (+5).
   All four unseen reports now build the model through the text reader.
+- Conflict check: no false conflicts between prose values that are two
+  measures. In the unseen batch all 5 conflicts were false (HSE p88 mean 18%
+  vs median 21.2%; HSE p79 one bonus measure in two years; Ofgem p77 own
+  turnover vs the Civil Service average; Ofgem p123 two schemes; Ofgem p117
+  two suppliers, measure "Ofgem"). Two prose values are not compared when
+  they are in one sentence, or when each sentence names someone or something
+  (capitalised words after the first, months left out) the other does not.
+  A restatement where only one side adds a name is still found. Tests:
+  `test_quality_conflicts.py` (+3). Recomputed on the stored HSE and Ofgem
+  builds: 0 conflicts.
+- Text-layer tables: a wrapped row label or column header no longer breaks
+  the table (HSE p85 "Inspectors and visiting health and / safety staff",
+  p95 "Enforcement of offshore safety / regulation"): the first row was left
+  in a paragraph, the wrapped line became the table title, and correct totals
+  failed (10 false arithmetic issues). A short line between table lines that
+  is close to both, not capitalised and has no values now continues the
+  table and is joined to the row above; leading header lines without values
+  join the header ('Income' over "£'000"). A capitalised sub-heading and a
+  short line of values (an unlabelled subtotal) still end the run. Totals: a
+  grand total may include the subtotal above it ('Total' + 'Other HSE fees' =
+  'Total fees and charges'); label-only rows add nothing; a total with one row
+  above it is not checked (a cut table: 'Salary component' then 'Total pay and
+  benefits'). Text-layer table totals over the four unseen reports: FAIL 15 ->
+  4 (left: Montanaro p54, UKSA p103 x2, p116, failing before too), PASS 44 ->
+  54; HSE 0 FAIL, 22 PASS. Tests: `test_native_wrapped_rows.py` (new, 6).

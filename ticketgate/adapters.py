@@ -232,6 +232,27 @@ class _Line:
         return max(s.x1 for s in self.segs)
 
 
+def _table_run_end(lines: list, i: int) -> int:
+    """End of the table run starting at lines[i]: lines with >= 3 segments,
+    and a shorter line between two of them that sits close to both and reads
+    as a continuation, not a capitalised sub-heading (the second line of a
+    wrapped row label or column header: 'safety staff', '2022', "£'000")."""
+    j = i
+    while j < len(lines):
+        if len(lines[j].segs) >= 3:
+            j += 1
+            continue
+        if j > i and j + 1 < len(lines) and len(lines[j + 1].segs) >= 3 and not lines[j].text[:1].isupper() \
+                and not any("number" in D.parse_number(s.text)[0] and not D.is_period_label(s.text)
+                            for s in lines[j].segs):      # a short line of values is a subtotal, not a wrap
+            near = 2.0 * max(lines[j].size, 1.0)
+            if lines[j].top - lines[j - 1].bottom < near and lines[j + 1].top - lines[j].bottom < near:
+                j += 1
+                continue
+        break
+    return j
+
+
 class NativeTextAdapter:
     """Pages with a text layer. A page whose layer has fewer than
     min_chars characters and that has an image is reported as needing OCR
@@ -478,10 +499,8 @@ class NativeTextAdapter:
 
         while i < len(lines):
             ln = lines[i]
-            # table: a run of >= 2 consecutive lines with >= 3 segments
-            j = i
-            while j < len(lines) and len(lines[j].segs) >= 3:
-                j += 1
+            # table: a run of >= 2 consecutive lines with >= 3 segments (short wrapped lines inside it included)
+            j = _table_run_end(lines, i)
             if j - i >= 2:
                 title_line = None
                 prev = lines[i - 1] if i > 0 else None
@@ -514,7 +533,7 @@ class NativeTextAdapter:
             while k < len(lines):
                 nxt = lines[k]
                 gap = nxt.top - lines[k - 1].bottom
-                if len(nxt.segs) >= 3 and k + 1 < len(lines) and len(lines[k + 1].segs) >= 3:
+                if _table_run_end(lines, k) - k >= 2:
                     break
                 if nxt.size >= self.heading_ratio * body:
                     break
@@ -547,21 +566,36 @@ class NativeTextAdapter:
                     best, best_ov = c, ov
             return best
 
+        def is_numeric_row(row) -> bool:
+            # column labels such as 2031 or 2024-25 are periods, not values
+            return any(v is not None and "number" in D.parse_number(v)[0]
+                       and not D.is_period_label(v) for v in row[1:])
+
+        def join(into: list, row: list) -> None:
+            for c, v in enumerate(row):
+                if v is not None:
+                    into[c] = v if into[c] is None else into[c] + " " + v
+
         grid: list[list[str | None]] = []
         for ln in lines:
             row: list[str | None] = [None] * len(anchors)
             for s in ln.segs:
                 c = column_of(s)
                 row[c] = s.text if row[c] is None else row[c] + " " + s.text
-            grid.append(row)
-
-        def is_numeric_row(row) -> bool:
-            # column labels such as 2031 or 2024-25 are periods, not values
-            return any(v is not None and "number" in D.parse_number(v)[0]
-                       and not D.is_period_label(v) for v in row[1:])
+            # a short line without values continues the row above (a wrapped label or header)
+            if grid and len(ln.segs) < 3 and not is_numeric_row(row):
+                join(grid[-1], row)
+            else:
+                grid.append(row)
 
         header = grid[0] if not is_numeric_row(grid[0]) else None
         body = grid[1:] if header is not None else grid
+        # header lines on more rows ('Income' over "£'000"): every leading row without values that fills
+        # at least two value columns belongs to the header
+        while header is not None and body and not is_numeric_row(body[0]) \
+                and sum(v is not None for v in body[0][1:]) >= 2:
+            header = list(header)
+            join(header, body.pop(0))
         rows = []
         for r in body:
             cells = []

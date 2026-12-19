@@ -347,18 +347,23 @@ def ratio_columns(reading: Reading) -> set[int]:
 
 def total_row_checks(reading: Reading) -> list[dict]:
     """Every checkable total: a row labelled 'total...' against the sum of
-    the value rows above it (since the previous total). One dict per (total
+    the value rows above it (since the previous total; with that previous
+    total added when that is what makes it agree, a grand total). One dict per (total
     row, column): row index, column index, stated value, sum, ok.
     Percentage/ratio columns are left out (`ratio_columns`): they do not add up."""
     ratio = ratio_columns(reading)
     out = []
     start = 0
+    prev_total = None
     for i, row in enumerate(reading.rows):
         if not clean_text(row.label).lower().startswith("total"):
             continue
-        above = [r for r in reading.rows[start:i] if not SUB_ROW.search(clean_text(r.label))]
+        # sub-rows ('of which') and label-only rows (a sub-heading, no cell read at all) add nothing
+        above = [r for r in reading.rows[start:i] if not SUB_ROW.search(clean_text(r.label))
+                 and any(c.raw is not None for c in r.cells)]
         start = i + 1
-        if not above:
+        sub, prev_total = prev_total, row
+        if len(above) < 2 and sub is None:    # one row is no sum: the table was cut above its total
             continue
         for c, cell in enumerate(row.cells):
             if cell.value is None or c in ratio:
@@ -379,8 +384,13 @@ def total_row_checks(reading: Reading) -> list[dict]:
                     break
             if not ok or not vals:
                 continue
-            out.append({"row": i, "column": c, "stated": cell.value, "sum": sum(vals),
-                        "ok": abs(sum(vals) - cell.value) <= 0.5})
+            total = sum(vals)
+            # a grand total that includes the subtotal above ('Total' + 'Other fees' = 'Total fees')
+            if abs(total - cell.value) > 0.5 and sub is not None and c < len(sub.cells) \
+                    and sub.cells[c].value is not None and abs(total + sub.cells[c].value - cell.value) <= 0.5:
+                total += sub.cells[c].value
+            out.append({"row": i, "column": c, "stated": cell.value, "sum": total,
+                        "ok": abs(total - cell.value) <= 0.5})
     return out
 
 
