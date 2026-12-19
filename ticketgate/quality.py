@@ -1028,12 +1028,14 @@ def arithmetic_issues(chunks: list[dict]) -> list[dict]:
                       and not _subtotals_explain(rd, x)]
             if resum and all(x["ok"] or _subtotals_explain(rd, x) for x in resum):
                 failing = []               # every total adds up, or is a subtotal counted twice
+            groups = D.group_subtotal_rows(rd.rows)      # counted once, through their rows
             for x in D.ratio_columns(rd):
                 total_rows = [i for i, r in enumerate(rd.rows) if D.clean_text(r.label).lower().startswith("total")
                               and x < len(r.cells) and r.cells[x].value is not None
                               and abs(r.cells[x].value - 100) <= 0.5]
                 for i in total_rows[:1]:
-                    parts = [r.cells[x].value for r in rd.rows[:i] if x < len(r.cells) and r.cells[x].value is not None
+                    parts = [r.cells[x].value for k, r in enumerate(rd.rows[:i]) if x < len(r.cells)
+                             and r.cells[x].value is not None and k not in groups
                              and not D.SUB_ROW.search(D.clean_text(r.label))]
                     if parts and abs(sum(parts) - 100) > max(1.0, 0.05 * len(parts)):
                         checks.append({"row": i, "column": x, "stated": 100.0, "sum": sum(parts), "ok": False})

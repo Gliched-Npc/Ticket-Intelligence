@@ -345,6 +345,39 @@ def ratio_columns(reading: Reading) -> set[int]:
     return out
 
 
+def group_subtotal_rows(rows: list) -> set[int]:
+    """Rows that are unlabelled group subtotals: in every column the row equals
+    the sum of the two or more value rows since the previous such row (a
+    dash counts as 0), with at least one value not 0 ('Technology' over
+    'Software' and 'Hardware' in a sector table). Rounded values may differ
+    by 0.05 per row added."""
+    out: set[int] = set()
+    seg: list = []
+    for i, r in enumerate(rows):
+        cols = [c for c, cell in enumerate(r.cells) if cell.value is not None]
+        if len(seg) >= 2 and cols and any(r.cells[c].value for c in cols):
+            def part(x, c):
+                if c >= len(x.cells):
+                    return None
+                return x.cells[c].value if x.cells[c].value is not None else \
+                    0.0 if ("dash_empty" in x.cells[c].kinds or "empty" in x.cells[c].kinds) else None
+            ok = True
+            for c in range(len(r.cells)):
+                vals = [part(x, c) for x in seg]
+                want = r.cells[c].value if r.cells[c].value is not None else (
+                    0.0 if "dash_empty" in r.cells[c].kinds or "empty" in r.cells[c].kinds else None)
+                if want is None or any(v is None for v in vals) or abs(sum(vals) - want) > 0.05 * len(seg) + 1e-9:
+                    ok = False
+                    break
+            if ok:
+                out.add(i)
+                seg = []
+                continue
+        if any(cell.raw is not None for cell in r.cells) and not SUB_ROW.search(clean_text(r.label)):
+            seg.append(r)
+    return out
+
+
 def total_row_checks(reading: Reading) -> list[dict]:
     """Every checkable total: a row labelled 'total...' against the sum of
     the value rows above it (since the previous total; with that previous

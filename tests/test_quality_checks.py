@@ -71,6 +71,17 @@ def test_percentage_column_must_reach_100():
     assert Q.arithmetic_issues(table(rows, cols=("Share",))) == []
 
 
+
+def test_percentage_column_with_group_subtotals_counts_each_group_once():
+    # a sector table: 'Gizmos' and 'Widgets' are unlabelled subtotals of the rows above them (Montanaro p15)
+    cols = ("% of portfolio", "% of index")
+    rows = [("Gizmo parts", ["30.0%", "10.0%"]), ("Gizmo services", ["-", "15.0%"]), ("Gizmos", ["30.0%", "25.0%"]),
+            ("Widget parts", ["50.0%", "40.0%"]), ("Widget care", ["20.0%", "35.0%"]), ("Widgets", ["70.0%", "75.0%"]),
+            ("Total", ["100.0%", "100.0%"])]
+    assert Q.arithmetic_issues(table(rows, cols=cols)) == []
+    rows[3] = ("Widget parts", ["60.0%", "40.0%"])          # no longer a subtotal in every column: counted
+    assert types(table(rows, cols=cols), Q.arithmetic_issues) == ["arithmetic", "arithmetic"]   # both columns
+
 # --- calculations ---------------------------------------------------------------
 
 def test_stated_change_in_one_sentence():
