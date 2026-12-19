@@ -307,7 +307,7 @@ def is_period_label(raw: str) -> bool:
     return bool(_PERIOD_RE.match(clean_text(raw)))
 
 
-_UNIT_RE = re.compile(r"(£\s?'?000s?|£\s?m(?:illion)?\b|£\s?bn\b|\$\s?'?000|\$\s?m\b|€\s?'?000|"
+_UNIT_RE = re.compile(r"(£\s?['’]?000s?|£\s?m(?:illion)?\b|£\s?bn\b|\$\s?['’]?000|\$\s?m\b|€\s?['’]?000|"
                       r"€\s?m\b|\bthousands?\b|\bmillions?\b|\bbillions?\b|%)", re.I)
 
 
@@ -319,7 +319,7 @@ def find_unit(texts: list[str]) -> tuple[str | None, str | None]:
         m = _UNIT_RE.search(t)
         if m:
             raw = m.group(1)
-            norm = re.sub(r"[\s']", "", raw).lower().replace("000s", "000")
+            norm = re.sub(r"[\s'’]", "", raw).lower().replace("000s", "000")
             return norm, raw
     return None, None
 

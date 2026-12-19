@@ -90,3 +90,64 @@ def test_a_total_with_one_row_above_is_not_checked():
     assert D.check_total_rows(_plain([("Salary component", 25.0), ("Total pay and benefits", 26.0)])) \
         == "NOT_CHECKABLE"
     assert D.check_total_rows(_plain([("Gizmo", 10.0), ("Widget", 5.0), ("Total", 16.0)])) == "FAIL"
+
+
+def test_a_year_band_above_the_table_names_the_columns_under_it():
+    # a band "2030/31  2029/30" over pairs of sub-columns (HSE p95): the years make the names distinct
+    xs = (72, 280, 330, 400, 450)
+    row = lambda y, *c: [(x, y, t) for x, t in zip(xs, c) if t]
+    lines = ([(290, 712, "2030/31"), (410, 712, "2029/30")]
+             + row(700, "", "Income", "Costs", "Income", "Costs") + row(688, "", "£’000", "£’000", "£’000", "£’000")
+             + row(668, "Gizmo fees", "100", "90", "80", "70")
+             + row(652, "Widget levy", "20", "15", "10", "5")
+             + row(636, "Total", "120", "105", "90", "75"))
+    r = _reading(lines)
+    assert r.columns == ["2030/31 Income £’000", "2030/31 Costs £’000", "2029/30 Income £’000", "2029/30 Costs £’000"]
+    assert r.arithmetic == "PASS"
+
+
+def test_pieces_of_a_statement_keep_the_header_above_the_first_piece():
+    # "Notes 2030/31 2029/30" / "£'000 £'000" above the first piece; later pieces start at a sub-heading
+    # (HSE p104): every piece gets the years; the Notes column is not given a year
+    lines = ([(330, 712, "Notes 2030/31 2029/30")] + [(380, 700, "£’000"), (430, 700, "£’000")]
+             + [(72, 684, "Gizmo assets")]
+             + [(72, 668, "Gizmos"), (340, 668, "6"), (380, 668, "100"), (430, 668, "90")]
+             + [(72, 652, "Widgets"), (340, 652, "7"), (380, 652, "20"), (430, 652, "15")]
+             + [(72, 636, "Total gizmo assets"), (380, 636, "120"), (430, 636, "105")]
+             + [(72, 612, "Widget assets")]
+             + [(72, 596, "Sprockets"), (340, 596, "8"), (380, 596, "5"), (430, 596, "4")]
+             + [(72, 580, "Cogs"), (340, 580, "9"), (380, 580, "3"), (430, 580, "2")])
+    tables = _tables(lines)
+    assert len(tables) == 2
+    for t in tables:
+        cols = t.readings["text_layer"].columns
+        assert cols[1:] == ["2030/31 £’000", "2029/30 £’000"], cols
+        assert cols[0] is None or "20" not in cols[0], cols
+        assert t.unit == "£000"
+
+
+def test_two_dates_in_one_header_segment_are_two_columns():
+    # "31 March 2031 31 March 2030" printed as one run of text over two columns (HSE p85)
+    lines = ([(72, 700, "Gizmo group"), (300, 700, "31 March 2031 31 March 2030"), (470, 700, "31 March 2029")]
+             + [(72, 668, "Gizmo staff"), (320, 668, "976"), (390, 668, "1 004"), (480, 668, "1 018")]
+             + [(72, 652, "Widget staff"), (320, 652, "1 607"), (390, 652, "1 396"), (480, 652, "1 282")]
+             + [(72, 636, "Total"), (320, 636, "2 583"), (390, 636, "2 400"), (480, 636, "2 300")])
+    r = _reading(lines)
+    assert r.columns == ["31 March 2031", "31 March 2030", "31 March 2029"], r.columns
+
+
+def test_a_line_of_prose_with_a_year_is_not_a_header():
+    assert not A._is_header_line(A._Line([A._Seg("Restated in 2030", 72, 200, 0, 10, 10)], 0, 10, 10))
+    assert A._is_header_line(A._Line([A._Seg("Notes 2030/31 2029/30", 300, 480, 0, 10, 10)], 0, 10, 10))
+    assert A._notes_only(A._Line([A._Seg("Notes", 300, 330, 0, 10, 10)], 0, 10, 10))
+
+
+def test_a_note_label_on_its_own_line_inside_the_header():
+    # 'Note' printed between the year line and the unit line (Ofgem p95)
+    lines = ([(380, 716, "2030-31"), (440, 716, "2029-30")] + [(330, 710, "Note")]
+             + [(385, 704, "£000"), (445, 704, "£000")] + [(72, 684, "Gizmo assets:")]
+             + [(72, 668, "Gizmos"), (340, 668, "6"), (380, 668, "100"), (430, 668, "90")]
+             + [(72, 652, "Widgets"), (340, 652, "7"), (380, 652, "20"), (430, 652, "15")]
+             + [(72, 636, "Total"), (380, 636, "120"), (430, 636, "105")])
+    r = _reading(lines)
+    assert r.columns[1:] == ["2030-31 £000", "2029-30 £000"], r.columns

@@ -1258,3 +1258,38 @@ mostly reasoning questions, so most will still go to RAG).
   benefits'). Text-layer table totals over the four unseen reports: FAIL 15 ->
   4 (left: Montanaro p54, UKSA p103 x2, p116, failing before too), PASS 44 ->
   54; HSE 0 FAIL, 22 PASS. Tests: `test_native_wrapped_rows.py` (new, 6).
+
+## 19 Dec, swarm review of the 4 unseen reports (batch 20261219T084104Z-ef7ca7)
+
+One agent per report checked every issue against the rendered PDF pages
+(reports in the session scratchpad: review_hse.md, review_montanaro.md,
+review_ofgem.md, review_uksa.md).
+- No flagged issue is a real document error. All arithmetic FAILs (UKSA 10,
+  Montanaro 2) and the 1 UKSA conflict are false; all "headers not read" /
+  duplicate-column notices come from table reading, not the document.
+- Causes, in order of size: a table split at a bold sub-heading or a
+  label-only row, so later pieces have no header (HSE 28, Montanaro 11, UKSA
+  ~52); a two-line header (year over "£'000") not joined, so years are lost
+  and columns look duplicated (HSE 20, Montanaro 21, UKSA 14); a wrapped row
+  label whose first line has no numbers (UKSA p103/p116); subtotal rows added
+  with the rows they sum (Montanaro p15).
+- Ofgem's 0 issues means "not checked": 7 cover/divider pages were routed
+  SCANNED, so the whole PDF went the OCR route, where text pages get no
+  tables (tables.n = 0).
+- Real errors the checker missed (all need meaning-level or cross-page
+  checks): Ofgem p41 income/cost headings swapped and its sentence
+  contradicting itself; Ofgem p38 a row label used twice; Montanaro p64
+  "0.6%" vs 0.7% elsewhere; Montanaro p40 remuneration total vs p39 table.
+- Ask: a finished answer did not appear until a manual refresh (fixed,
+  09af3e1). The verifier read "9 240" as two numbers and withheld a correct
+  answer (fixed, 15983f0).
+- Text-layer table headers (same day, later): column labels printed above a
+  table (a year band over sub-columns, "Notes 2023/24 2022/23", "£'000
+  £'000", a lone "Note" line) are moved into the table and name the columns
+  under them; a band names every sub-column it is centred over; two dates in
+  one run of text ("31 March 2024 31 March 2023") are two columns; later
+  pieces of a statement split at sub-headings inherit the header (until a
+  heading). Labels outside the table's columns, or naming only a few of
+  them, are not used. "£’000" with a curly apostrophe is now a unit. Over
+  the 4 unseen PDFs: tables with missing headers 236 -> 157 (HSE 48 -> 30),
+  duplicate names 68 -> 68, PASS/FAIL unchanged.

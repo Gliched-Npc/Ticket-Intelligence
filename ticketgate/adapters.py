@@ -17,6 +17,7 @@ import ctypes
 import hashlib
 import json
 import os
+import re
 import statistics
 from dataclasses import dataclass
 
@@ -251,6 +252,45 @@ def _table_run_end(lines: list, i: int) -> int:
                 continue
         break
     return j
+
+
+_MONTHS = r"(?:jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*\.?"
+_HEADER_TOKEN = re.compile(r"notes?|(?:\d{1,2}\s+)?" + _MONTHS + r"\s+\d{4}|(?:19|20)\d{2}(?:\s?[/-]\s?\d{2,4})?"
+                           r"|[£$€]\s?['’]?000s?|[£$€]\s?(?:m|bn)|%", re.I)
+_HEADER_LINE = re.compile(r"\s*(?:(?:" + _HEADER_TOKEN.pattern + r")\s*)+", re.I)
+
+
+def _header_parts(ln) -> list[tuple[str, float, float]] | None:
+    """The column labels of a line made of labels only (years, dates, units, 'Notes': "2023/24 2022/23",
+    "£'000 £'000", "Notes 31 March 2024 31 March 2023"), each with its x-range; None for any other line.
+    Labels inside one segment get x-ranges in proportion to their characters."""
+    parts = []
+    for sg in ln.segs:
+        if not _HEADER_LINE.fullmatch(sg.text):
+            return None
+        w = (sg.x1 - sg.x0) / max(len(sg.text), 1)
+        parts += [(m.group(0), sg.x0 + w * m.start(), sg.x0 + w * m.end()) for m in _HEADER_TOKEN.finditer(sg.text)]
+    return parts or None
+
+
+def _notes_only(ln) -> bool:
+    return all(re.fullmatch(r"notes?", s.text.strip(), re.I) for s in ln.segs)
+
+
+def _split_labels(sg) -> list:
+    """A segment holding two or more column labels ("31 March 2024 31 March 2023") as one segment per label;
+    any other segment as it is."""
+    if not _HEADER_LINE.fullmatch(sg.text):
+        return [sg]
+    ms = list(_HEADER_TOKEN.finditer(sg.text))
+    if len(ms) < 2:
+        return [sg]
+    w = (sg.x1 - sg.x0) / max(len(sg.text), 1)
+    return [_Seg(m.group(0), sg.x0 + w * m.start(), sg.x0 + w * m.end(), sg.top, sg.bottom, sg.size) for m in ms]
+
+
+def _is_header_line(ln) -> bool:
+    return _header_parts(ln) is not None
 
 
 class NativeTextAdapter:
@@ -492,6 +532,7 @@ class NativeTextAdapter:
             return []
         blocks: list[D.Block] = []
         i = 0
+        inherit: list[_Line] = []     # header lines of the statement so far: a later piece of it has the same columns
 
         def bid() -> str:
             counter[0] += 1
@@ -516,7 +557,30 @@ class NativeTextAdapter:
                         last.text = last.text[: -len(prev.text)].rstrip("\n")
                         last.text_norm = D.clean_text(last.text)
                         last.words = last.text.split()
-                blocks.append(self._table_block(bid(), lines[i:j], title_line, page_no))
+                # column labels just above (a year band, "£'000"): moved into the table as its header lines
+                start = i - (1 if title_line is not None else 0)
+                k = start
+                while k > 0 and _is_header_line(lines[k - 1]) \
+                        and lines[k].top - lines[k - 1].bottom < 2.0 * max(lines[k].size, 1.0):
+                    k -= 1
+                above = lines[k:start]
+                if all(_notes_only(x) for x in above):      # 'Note' alone says nothing about the columns
+                    above = []
+                htext = "\n".join(x.text for x in above)
+                if above and blocks and blocks[-1].kind == D.KIND_PARAGRAPH and blocks[-1].text.endswith(htext):
+                    last = blocks[-1]
+                    if last.text == htext:
+                        blocks.pop()
+                    else:
+                        last.text = last.text[: -len(htext)].rstrip("\n")
+                        last.text_norm = D.clean_text(last.text)
+                        last.words = last.text.split()
+                else:
+                    above = []
+                if above:
+                    inherit = above
+                blocks.append(self._table_block(bid(), lines[i:j], title_line, page_no, above=above,
+                                                inherited=[] if above else inherit))
                 i = j
                 continue
             # heading: larger font than the body text
@@ -526,6 +590,7 @@ class NativeTextAdapter:
                         and len(lines[k].segs) < 3:
                     k += 1
                 blocks.append(self._text_block(bid(), D.KIND_HEADING, "large_font", lines[i:k]))
+                inherit = []
                 i = k
                 continue
             # paragraph: consecutive body lines with a small vertical gap
@@ -554,9 +619,45 @@ class NativeTextAdapter:
                        provenance=D.PROV_TEXT_LAYER, words=text.split())
 
     def _table_block(self, block_id: str, lines: list[_Line], title_line: _Line | None,
-                     page_no: int) -> D.Block:
+                     page_no: int, above: list[_Line] = (), inherited: list[_Line] = ()) -> D.Block:
         template = max(lines, key=lambda ln: len(ln.segs))
         anchors = [(s.x0, s.x1) for s in template.segs]
+        centres = [(a0 + a1) / 2 for a0, a1 in anchors]
+
+        step = min((b - a for a, b in zip(centres[1:], centres[2:])), default=1e9)
+        pad = min(step, 4.0 * template.size)
+        lo, hi = min(a0 for a0, _ in anchors[1:]) - pad, max(a1 for _, a1 in anchors[1:]) + pad
+
+        def spread(hlines: list[_Line], cap: float | None) -> list[str | None]:
+            # each value column takes the label nearest above it (a year band names all its sub-columns)
+            names: list[str | None] = [None] * len(anchors)
+            for hl in hlines:
+                parts = _header_parts(hl) or [(g.text, g.x0, g.x1) for g in hl.segs]
+                # only labels over the table's value columns (not text in the next column of the page)
+                parts = [x for x in parts if lo <= (x[1] + x[2]) / 2 <= hi]
+                if not parts:
+                    continue
+                pc = [(x0 + x1) / 2 for _, x0, x1 in parts]
+                near = {c: min(range(len(parts)), key=lambda q: abs(pc[q] - centres[c])) for c in range(1, len(anchors))}
+                got: dict[int, str] = {}
+                for q in range(len(parts)):
+                    cols = sorted(c for c in near if near[c] == q)
+                    # a label is centred over the columns it names: drop outer columns until it is
+                    while len(cols) > 1 and abs(sum(centres[c] for c in cols) / len(cols) - pc[q]) > 0.5 * step:
+                        cols.remove(max(cols, key=lambda c: abs(centres[c] - pc[q])))
+                    for c in cols:
+                        if cap is None or abs(pc[q] - centres[c]) <= cap:
+                            got[c] = parts[q][0]
+                # a header line names every value column but one (a notes column); labels over a few columns
+                # only belong to another table
+                if len(got) < len(anchors) - 2 and not _notes_only(hl):
+                    continue
+                for c, t in got.items():
+                    names[c] = t if names[c] is None else names[c] + " " + t
+            return names
+
+        # labels carried from an earlier piece of the same statement only where they sit right over a column
+        top_names = spread(list(above), None) if above else spread(list(inherited), 0.75 * (centres[-1] - centres[1]) / max(len(centres) - 2, 1))
 
         def column_of(seg: _Seg) -> int:
             best, best_ov = 0, -1e9
@@ -579,7 +680,7 @@ class NativeTextAdapter:
         grid: list[list[str | None]] = []
         for ln in lines:
             row: list[str | None] = [None] * len(anchors)
-            for s in ln.segs:
+            for s in [p for g in ln.segs for p in _split_labels(g)]:
                 c = column_of(s)
                 row[c] = s.text if row[c] is None else row[c] + " " + s.text
             # a short line without values continues the row above (a wrapped label or header)
@@ -607,6 +708,7 @@ class NativeTextAdapter:
                     cells.append(D.Cell(raw=v, kinds=kinds, value=value))
             rows.append(D.Row(label=r[0] or "", cells=cells))
         columns = [h for h in header[1:]] if header is not None else [None] * (len(anchors) - 1)
+        columns = [t if h is None else h if t is None else t + " " + h for t, h in zip(top_names[1:], columns)]
         reading = D.Reading(name="text_layer", reader="pdf text layer, columns by x-position",
                             provenance=D.PROV_TEXT_LAYER, columns=columns,
                             label_header=header[0] if header is not None else None,
@@ -615,7 +717,7 @@ class NativeTextAdapter:
         reading.arithmetic = D.check_total_rows(reading)
         reading.passes = reading.arithmetic != "FAIL"
         title = title_line.text if title_line is not None else None
-        unit, unit_raw = D.find_unit([title or ""] + [h or "" for h in (header or [])])
+        unit, unit_raw = D.find_unit([title or ""] + [D.clean_text(c or "") for c in columns])
         table = D.TableData(table_key=f"p{page_no:04d}-t{block_id[-3:]}", title=title, unit=unit,
                             unit_raw=unit_raw,
                             unit_source="title_or_header" if unit else None,
@@ -624,7 +726,7 @@ class NativeTextAdapter:
                             quality_class=D.Q_STAGE1_ONLY if reading.passes else D.Q_FAILED,
                             selection_rule="single reading from the text layer; arithmetic "
                                            "check on 'total' rows")
-        all_lines = ([title_line] if title_line is not None else []) + lines
+        all_lines = list(above) + ([title_line] if title_line is not None else []) + lines
         text = "\n".join(ln.text for ln in all_lines)
         return D.Block(block_id=block_id, kind=D.KIND_TABLE, label="text_layer_table",
                        bbox=[min(l.x0 for l in all_lines), min(l.top for l in all_lines),
