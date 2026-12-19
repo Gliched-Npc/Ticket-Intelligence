@@ -275,7 +275,11 @@ def job_panel(job_key: str) -> None:
                     except ValueError:
                         res = None
                     break
+            # the result is drawn by the page, outside this fragment: redraw the page once when it arrives
+            changed = ("ask_result" not in st.session_state) or st.session_state["ask_result"] != res
             st.session_state["ask_result"] = res
+            if changed and res is not None:
+                st.rerun(scope="app")
     _panel()
 
 
