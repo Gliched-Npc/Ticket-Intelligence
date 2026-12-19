@@ -429,6 +429,8 @@ class NativeTextAdapter:
             g.sort(key=lambda c: (c[1], c[6]))
             buf: list = []
             for c in g:
+                if buf and _superscript_digit(c, buf[-1]):
+                    continue                 # a footnote marker drawn small and raised: not part of the word
                 # a whitespace char was dropped, or the glyphs are a word space apart
                 if buf and (c[6] != buf[-1][6] + 1 or c[1] - buf[-1][2] > self.word_gap_em * max(c[5], 1.0)):
                     words.append(self._seg(buf, gid))
@@ -831,6 +833,12 @@ def _area(a) -> float:
 
 def _inside(pt, box, pad: float = 4.0) -> bool:
     return box[0] - pad <= pt[0] <= box[2] + pad and box[1] - pad <= pt[1] <= box[3] + pad
+
+
+def _superscript_digit(c, prev) -> bool:
+    """A digit drawn under 0.8 of the previous character's size with its foot raised by a fifth of that
+    size: a footnote marker such as the 33 in '5' + '33' (else read as 533)."""
+    return c[0].isdigit() and c[5] < 0.8 * prev[5] and c[4] < prev[4] - 0.2 * prev[5] and c[1] - prev[2] < prev[5]
 
 
 class FrozenRunAdapter:

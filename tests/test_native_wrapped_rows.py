@@ -237,3 +237,17 @@ def test_text_pages_of_an_ocr_routed_document_get_the_text_layer_reader():
     frozen2.pages[0].route = "MIXED"
     frozen2.pages[0].blocks[0].provenance = D.PROV_OCR
     assert A.text_pages_from_layer(frozen2, copy.deepcopy(native)) == []
+
+
+def test_a_small_raised_digit_after_a_number_is_a_footnote_marker():
+    five = ("5", 450.0, 455.0, 509.0, 521.0, 9.0, 0)
+    assert A._superscript_digit(("3", 455.2, 458.0, 507.0, 514.0, 6.0, 1), five)       # small, raised: a marker
+    assert not A._superscript_digit(("3", 455.2, 460.0, 509.0, 521.0, 9.0, 1), five)   # same size: part of 53
+    assert not A._superscript_digit(("3", 455.2, 458.0, 514.0, 521.0, 6.0, 1), five)  # small but on the line
+
+
+def test_a_percentage_total_under_rows_in_pence_is_not_a_sum():
+    r = _plain([("Share price (p)", 120.0), ("Dividend (p)", 10.0), ("Total return for the year (%)", 21.1)])
+    assert D.total_row_checks(r) == []
+    shares = _plain([("Gizmos (%)", 60.0), ("Widgets (%)", 40.0), ("Total (%)", 100.0)])
+    assert [x["ok"] for x in D.total_row_checks(shares)] == [True]

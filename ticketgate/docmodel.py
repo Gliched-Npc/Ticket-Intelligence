@@ -382,6 +382,9 @@ def group_subtotal_rows(rows: list) -> set[int]:
     return out
 
 
+_RATE_LABEL = re.compile(r"%|\bper\s*cent\b|\bpercentage\b", re.I)
+
+
 def total_row_checks(reading: Reading) -> list[dict]:
     """Every checkable total: a row labelled 'total...' against the sum of
     the value rows above it (since the previous total; with that previous
@@ -398,6 +401,11 @@ def total_row_checks(reading: Reading) -> list[dict]:
     breakdown = False
     for i, row in enumerate(reading.rows):
         if not clean_text(row.label).lower().startswith("total"):
+            continue
+        # 'Total return (%)' under rows in pence or £: a worked-out percentage, not their sum
+        if _RATE_LABEL.search(clean_text(row.label)) and not all(
+                _RATE_LABEL.search(clean_text(r.label)) for r in reading.rows[start:i] if r.label):
+            start, prev_total = i + 1, row
             continue
         # the rows after 'Total X Of which:' break that total down: the next total is not their sum
         after_breakdown, breakdown = breakdown, bool(_OF_WHICH_END.search(clean_text(row.label)))
