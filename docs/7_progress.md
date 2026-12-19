@@ -1336,3 +1336,14 @@ rendered page (scratchpad review2_*.md).
   coverage report; tables cut at wrapped labels/label-only rows; scope of a
   table not taken from its caption (entity); caption detection only at the
   start of a chunk; no cross-statement checks.
+- Rerun after 1a1387e (text pages of OCR-routed PDFs get the text-layer
+  reader) and d4ee13b ("not checked" notice), batch 20261219T152719Z-e3004f:
+  tables are now read in GIAA/TNA/Bankers (0-6 -> 51-112). Flags judged on the
+  page (scratchpad review3_rerun.md): 13 new problem flags, 0 real (sums: 4
+  misread - footnote markers glued to numbers, a wrapped label splitting a
+  table; 2 a percentage row treated as a sum; 5 broken references whose
+  caption is not linked to its table; 2 blank cells reported as unread).
+  "Not checked" notices: 3 of 8 fair (contents and prose pages trigger it).
+  None of the real errors found by hand was caught: they need cross-statement
+  and narrative-vs-table checks. Over both runs: 1 real flag (a rounding
+  total) out of about 70.
