@@ -99,12 +99,29 @@ def test_native_adapter_background_box_page_is_blank():
     V.check_model(doc)
 
 
-@pytest.mark.parametrize("content", [
-    b" ".join(b"%d 10 m %d 20 l S" % (i, i) for i in range(10, 60)),               # many shapes
-    b"10 10 m " + b" ".join(b"%d %d l" % (i, 10 + i % 7) for i in range(11, 120)) + b" S"])  # one shape, many segments
-def test_native_adapter_flags_textless_drawn_page(content):
-    # no text but much drawn (text as outlines, say): needs OCR, never blank
+_MANY_SHAPES = b" ".join(b"%d 10 m %d 20 l S" % (i, i) for i in range(10, 60))
+_ONE_LONG_SHAPE = b"10 10 m " + b" ".join(b"%d %d l" % (i, 10 + i % 7) for i in range(11, 120)) + b" S"
+
+
+@pytest.mark.parametrize("content", [_MANY_SHAPES, _ONE_LONG_SHAPE])
+def test_native_adapter_textless_drawn_page_is_noted_not_stopped(content):
+    # no text, no image, much drawn: nothing to OCR, so blank with a note (the screen routes it the same)
     doc = _one_page(content)
+    assert all(p.route == "TEXT_LAYER" and p.blank for p in doc.pages)
+    assert any("text drawn as outlines is not read" in n for n in doc.pages[0].notes)
+    V.check_model(doc)
+
+
+def test_native_adapter_divider_title_is_read():
+    # a section divider: a short title over a large drawing (UKSA pages 6, 12, 128)
+    doc = _one_page(b"BT /F1 24 Tf 20 100 Td (Accounts 04) Tj ET " + _MANY_SHAPES)
+    p = doc.pages[0]
+    assert p.route == "TEXT_LAYER" and not p.blank and "Accounts 04" in " ".join(b.text for b in p.blocks)
+    V.check_model(doc)
+
+
+def test_native_adapter_textless_page_with_image_needs_ocr():
+    doc = _one_page(b"q 100 0 0 100 0 0 cm BI /W 1 /H 1 /CS /G /BPC 8 ID \x80 EI Q")
     assert all(p.route == "NEEDS_OCR" and not p.blank for p in doc.pages)
     with pytest.raises(V.ConservationError):
         V.check_model(doc)
