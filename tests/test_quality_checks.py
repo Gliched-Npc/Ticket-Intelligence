@@ -245,3 +245,13 @@ def test_subtotals_counted_once_are_not_a_wrong_total():
     # a real error is still found
     bad = sub[:-1] + [("Total income", ["6,447", "4,986"])]
     assert [i["type"] for i in Q.arithmetic_issues(cs(bad))] == ["arithmetic"]
+
+
+def test_a_sub_heading_row_above_a_total_is_not_an_unread_cell():
+    rows = [("Gizmo rent", ["10", "9"]), ("Adjustments:", [None, None]), ("Gizmo wear", ["5", "4"]),
+            ("Total", ["15", "13"])]
+    cs = table(rows, status={"text_layer": "NOT_CHECKABLE"})
+    assert not [i for i in Q.missing_issues(cs) if "was not read" in i["summary"]]
+    rows[2] = ("Gizmo wear", [None, "4"])       # a value row with an unread cell is still reported
+    cs = table(rows, status={"text_layer": "NOT_CHECKABLE"})
+    assert [i for i in Q.missing_issues(cs) if "was not read" in i["summary"]]

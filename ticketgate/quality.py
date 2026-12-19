@@ -1365,7 +1365,8 @@ def missing_issues(chunks: list[dict], chart_readings: list[tuple[dict, dict]] |
                 label = D.clean_text(r["meta"]["row_label"] or "").lower()
                 if not label.startswith("total"):
                     continue
-                above = rows[start:i]
+                # a label-only row (a sub-heading such as 'Adjustments:') has no cells to read
+                above = [x for x in rows[start:i] if any(c["raw"] is not None for c in x["meta"]["cells"])]
                 for ci, cell in enumerate(r["meta"]["cells"]):
                     if cell["value"] is None or checked:
                         continue
