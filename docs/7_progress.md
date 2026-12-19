@@ -1220,3 +1220,14 @@ mostly reasoning questions, so most will still go to RAG).
   against `tickets_test`: the row, Run view (0 issues, GREEN gate) and Ask with
   the fake model and hash embedder ("What were staff costs in 2031?" ->
   "Staff costs, 2031: 1,200 (£000)", Answered, From database).
+- Blank page no longer stops a text-layer build (Montanaro p77, a plain
+  coloured inside cover: no text, no image, one full-page box of 5 segments).
+  The screen routed it BLANK, but `NativeTextAdapter` marked any page under 20
+  characters NEEDS_OCR, so the conservation check stopped the whole build.
+  Now a textless page with no image and at most `BLANK_MAX_SEGMENTS` (40) drawn
+  line segments is blank (route TEXT_LAYER, `blank=True`, a note). Segments,
+  not shapes, are counted, so text drawn as outlines (one shape of many
+  segments, or many shapes) stays NEEDS_OCR and still stops the build. The old
+  test that expected an empty page to fail was the same wrong rule and is
+  replaced. Tests: `test_rag_units.py` (+3); full backend suite 989 passed,
+  4 skipped. Montanaro now builds the model with page 77 blank.

@@ -81,10 +81,31 @@ def test_running_footers_marked_not_deleted(syn_doc):
         assert p.printed == str(p.physical)
 
 
-def test_native_adapter_flags_textless_page():
-    from pdfbuild import clean_pdf    # one page, empty text layer
+def test_native_adapter_empty_page_is_blank():
+    from pdfbuild import clean_pdf    # one page, empty text layer, nothing drawn
     doc = A.NativeTextAdapter().build(clean_pdf())
-    assert all(p.route == "NEEDS_OCR" for p in doc.pages)
+    assert all(p.blank and p.route == "TEXT_LAYER" for p in doc.pages)
+    V.check_model(doc)
+
+
+def _one_page(content: bytes):
+    from pdfbuild import CATALOG, PAGES, PAGE, build_pdf, stream_obj
+    return A.NativeTextAdapter().build(build_pdf({1: CATALOG, 2: PAGES, 3: PAGE, 4: stream_obj(content)}))
+
+
+def test_native_adapter_background_box_page_is_blank():
+    doc = _one_page(b"0.9 g 0 0 200 200 re f")       # a full-page coloured box, nothing else
+    assert all(p.blank and p.route == "TEXT_LAYER" for p in doc.pages)
+    V.check_model(doc)
+
+
+@pytest.mark.parametrize("content", [
+    b" ".join(b"%d 10 m %d 20 l S" % (i, i) for i in range(10, 60)),               # many shapes
+    b"10 10 m " + b" ".join(b"%d %d l" % (i, 10 + i % 7) for i in range(11, 120)) + b" S"])  # one shape, many segments
+def test_native_adapter_flags_textless_drawn_page(content):
+    # no text but much drawn (text as outlines, say): needs OCR, never blank
+    doc = _one_page(content)
+    assert all(p.route == "NEEDS_OCR" and not p.blank for p in doc.pages)
     with pytest.raises(V.ConservationError):
         V.check_model(doc)
 

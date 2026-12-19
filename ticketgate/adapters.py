@@ -23,6 +23,7 @@ from dataclasses import dataclass
 from ticketgate import docmodel as D
 
 NATIVE_VERSION = "native-text/2"   # 2: XY-cut reading order, embedded figures
+BLANK_MAX_SEGMENTS = 40             # a textless page with no image and at most this many drawn segments is blank
 FROZEN_VERSION = "frozen-run/2"   # 2: figure OCR lines kept with boxes (B1); no header promotion (B3)
 
 
@@ -259,6 +260,13 @@ class NativeTextAdapter:
                 tp = page.get_textpage()
                 words = self._words(tp, pdfium_c, h)
                 n_chars = tp.count_chars()
+                # no text and next to nothing drawn (no image, a few line segments, e.g. a background box):
+                # a blank page, as the screen routes it (BLANK). Text drawn as outlines has many segments,
+                # even in one shape, so that stays NEEDS_OCR.
+                objs = list(page.get_objects(max_depth=4)) if n_chars < self.min_chars and not words else None
+                blank = objs is not None and not any(o.type == pdfium_c.FPDF_PAGEOBJ_IMAGE for o in objs) and \
+                    sum(pdfium_c.FPDFPath_CountSegments(o.raw) if o.type == pdfium_c.FPDF_PAGEOBJ_PATH else 1
+                        for o in objs) <= BLANK_MAX_SEGMENTS
                 label = None
                 try:
                     label = pdf.get_page_label(i) or None
@@ -266,7 +274,7 @@ class NativeTextAdapter:
                     label = None
                 pg = D.Page(physical=i + 1, printed=label,
                             printed_source="pdf_page_label" if label else None,
-                            route="TEXT_LAYER" if n_chars >= self.min_chars else "NEEDS_OCR",
+                            route="TEXT_LAYER" if n_chars >= self.min_chars or blank else "NEEDS_OCR",
                             route_reason=f"text layer has {n_chars} chars (threshold {self.min_chars})",
                             coord_space="pt_top_left", size=[w, h])
                 pg.n_source_words = len(words)
@@ -274,6 +282,9 @@ class NativeTextAdapter:
                     figs = self._figures(page, pdfium_c, w, h, pg)
                     pg.blocks = self._page_blocks(i + 1, words, figs, w)
                     _attach_captions(pg.blocks, [w, h])
+                elif blank:
+                    pg.blank = True
+                    pg.notes.append(f"blank page: no text, no image, at most {BLANK_MAX_SEGMENTS} drawn line segments")
                 else:
                     pg.notes.append("no usable text layer: OCR needed, not available in this adapter")
                 pages.append(pg)
