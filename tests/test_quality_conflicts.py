@@ -110,6 +110,30 @@ def test_trap_same_words_in_two_paragraphs_are_not_compared():
     assert issues(a, b) == []
 
 
+def test_trap_two_values_in_one_sentence_are_two_measures():
+    # mean against median; own figure against a benchmark (unseen HSE p88, Ofgem p77)
+    for s in ("On 31 March 2031, our mean gizmo gap was 18% and our median was 21.2%.",
+              "In 2031-32, gizmo turnover was 16.3%. This compares to a sector average of 7.4% in 2031-32."
+              .replace(". This", ", which compares to")):
+        assert issues(chunk("paragraph", s)) == [], s
+
+
+def test_trap_sentences_naming_different_schemes_are_not_compared():
+    # one paragraph, parallel sentences about two named schemes or suppliers (unseen Ofgem p117, p123)
+    a = chunk("paragraph", "During 2031-32, Gizmo Office paid £58,968 to the agency for Ann Lee’s services. "
+                           "During 2031-32, Gizmo Office paid £7,500 to the Widget Policy Forum.")
+    b = chunk("paragraph", "Errors in payments during 2031-32 under the Widget Upgrade Scheme were estimated at 1.18%. "
+                           "Errors in payments during 2031-32 under the Gizmo Heat Schemes were estimated at 0.3%.")
+    assert issues(a) == [] and issues(b) == []
+
+
+def test_sentences_naming_the_same_body_still_conflict():
+    # a planted restatement in one paragraph: only one side names anything new, so it is still found
+    c = chunk("paragraph", "In 2031-32, Gizmo Office revenue was £52m. "
+                           "As audited by Widget LLP, Gizmo Office revenue in 2031-32 was £57m.")
+    assert [i["type"] for i in issues(c)] == ["conflict"]
+
+
 def test_trap_untitled_tables_are_not_compared():
     a = row("Gizmo spending", [("2031-32", "41.2", 41.2)], key="t1", title=None)
     b = row("Gizmo spending", [("2031-32", "44.0", 44.0)], key="t7", title=None)

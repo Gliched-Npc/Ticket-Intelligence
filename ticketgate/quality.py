@@ -833,6 +833,28 @@ def _same_context(a: dict, b: dict) -> bool:
     return True
 
 
+_NAME_WORD = re.compile(r"(?<=\s)[A-Z][\w’'&-]*")
+
+
+def _names(sentence: str) -> set[str]:
+    """Capitalised words after the first word, months left out: the named
+    bodies, schemes and people a sentence is about."""
+    return {w.lower().rstrip("’'s") for w in _NAME_WORD.findall(sentence)} - set(_MONTHS)
+
+
+def _distinct_prose(a: dict, b: dict) -> bool:
+    """Two prose values that are never one measure stated twice: both in one
+    sentence ('mean 18% and median 21.2%', 'turnover 16.3%, against an
+    average of 7.4%'), or in two sentences that each name someone or something
+    the other does not (two schemes, two suppliers)."""
+    if a["source"] not in _PROSE or b["source"] not in _PROSE:
+        return False
+    if a["context"] == b["context"]:
+        return True
+    na, nb = _names(a["context"]), _names(b["context"])
+    return bool(na - nb) and bool(nb - na)
+
+
 def _pick(cluster: list[dict]) -> dict:
     """The representative of agreeing facts: printed sources before model reads."""
     order = {"table": 0, "text": 1, "figure": 2, "email": 3, "chart_reading": 4}
@@ -877,7 +899,8 @@ def conflicts(fs: list[dict], *, similar=None) -> list[dict]:
         for i in range(len(clusters)):
             for j in range(i + 1, len(clusters)):
                 pairs = [(a, b) for a in clusters[i] for b in clusters[j]
-                         if not _same_table(a, b) and not _same_spot(a, b) and _same_context(a, b)]
+                         if not _same_table(a, b) and not _same_spot(a, b) and _same_context(a, b)
+                         and not _distinct_prose(a, b)]
                 if not pairs:
                     continue
                 a, b = pairs[0] if len(pairs) == 1 else (_pick([p[0] for p in pairs]), _pick([p[1] for p in pairs]))
