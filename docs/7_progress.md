@@ -1302,3 +1302,9 @@ review_ofgem.md, review_uksa.md).
   debatable); Ofgem 0 (OCR route). Ask "total HSE staff in post at 31 March
   2024" now answers 2 922 (was 2,871), via RAG: the database route needs the
   row label "Total staff" as a phrase in the question.
+- Group subtotals (65ea131): a row equal, in every column, to the sum of the
+  two or more value rows since the previous such row (dash = 0, rounding
+  0.05 per row) is an unlabelled group subtotal ('Technology' over its
+  sub-sectors) and counts once when a percentage column is checked against
+  100. Montanaro rebuilt alone (batch 20261219T135309Z-1334ff): arithmetic
+  4 -> 0, ambiguous 27.
