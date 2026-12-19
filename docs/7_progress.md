@@ -1347,3 +1347,10 @@ rendered page (scratchpad review2_*.md).
   None of the real errors found by hand was caught: they need cross-statement
   and narrative-vs-table checks. Over both runs: 1 real flag (a rounding
   total) out of about 70.
+- Fixes 908c54a (footnote markers, percentage totals) and f968518 (inline
+  captions, blank cells, "not checked" only for lost tables). Rerun stopped by
+  the user after 2 of 4 reports (laptop load): Bankers 2 false sums + 1 unfair
+  notice -> only its 39 header notices; DfT missing 6 -> 1 (conflict 11 and
+  arithmetic 44 unchanged). GIAA and TNA not rerun; GIAA's previous frozen run
+  was restored after the interrupted extraction (partial run kept in
+  work/superseded_runs/4f427d5368dd5100-partial-interrupted).
