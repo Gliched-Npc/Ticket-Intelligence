@@ -258,7 +258,7 @@ def test_a_sub_heading_row_above_a_total_is_not_an_unread_cell():
 
 
 def test_a_page_of_numbers_with_no_table_is_reported_as_not_checked():
-    nums = " ".join(f"Gizmo line {i} {100 + i},{i:03d}" for i in range(45))
+    nums = "\n".join(f"Gizmo line {i} {100 + i},{i:03d}" for i in range(45))
     page = [chunk("paragraph", nums, page=9)]
     out = Q.coverage_issues(page)
     assert len(out) == 1 and out[0]["type"] == "missing" and out[0]["class"] == "unchecked"
@@ -266,3 +266,29 @@ def test_a_page_of_numbers_with_no_table_is_reported_as_not_checked():
     # the same numbers on a page that has a table, or a page of prose with a few numbers: nothing
     assert Q.coverage_issues(page + table(GOOD, page=9)) == []
     assert Q.coverage_issues([chunk("paragraph", "Gizmo sales rose by 5% in 2031 to £4.2m.", page=9)]) == []
+
+
+def test_a_caption_run_into_a_paragraph_is_a_reference_target():
+    cs = table(GOOD, title="Table 1: Gizmo costs")
+    run_in = chunk("paragraph", "We spent less on gizmos this year Table 2: Gizmo travel by mode")
+    refs = chunk("paragraph", "Table 1 gives the costs and Table 2 gives travel.")
+    assert Q.reference_issues(cs + [run_in, refs]) == []
+    # a sentence naming a table ('in Table 2. These ...') is not a caption
+    prose = chunk("paragraph", "Travel is not included in Table 2. These are shown elsewhere.")
+    assert {i["details"]["target"] for i in Q.reference_issues(cs + [prose, refs])} == {"2"}
+
+
+def test_an_unread_cell_is_blank_when_the_others_already_make_the_total():
+    rows = [("Gizmo staff", ["17", "9.0"]), ("Gizmo rent", [None, "5.0"]), ("Gizmo fees", ["33", "2.0"]),
+            ("Gizmo tax", ["80", "1.0"]), ("Total gizmo costs", ["130", "17.0"])]
+    assert Q.missing_issues(table(rows, status={"stage1": "NOT_CHECKABLE"})) == []
+
+
+def test_contents_lines_prose_and_chart_axes_do_not_count_as_unread_tables():
+    contents = "\n".join(f"Gizmo section {i} {10 + i}" for i in range(40))
+    prose = "\n".join(f"We spent £{i}k on gizmos in 2031 (2030: £{i + 1}k) across our many regional offices." for i in range(40))
+    axis = "55 56 58 60 62 64 66 68 70 72 74 76 78 80 82 84 86 88 90 92 94 96 98 00 02 04"
+    for text in (contents, prose, axis):
+        assert Q.coverage_issues([chunk("paragraph", text, page=9)]) == []
+    rows = "\n".join(f"£{70 + i},000-£{74 + i},999 {i + 3}" for i in range(12))
+    assert len(Q.coverage_issues([chunk("paragraph", rows, page=9)])) == 1

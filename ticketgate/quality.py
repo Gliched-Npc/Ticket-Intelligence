@@ -1226,6 +1226,9 @@ _OTHER_DOC = re.compile(r"\b(?:report|publication|accounts|act|regulations?|stat
                         r"review|strategy|plan|framework|website|annual|document|letter)\b", re.I)
 _TARGET = re.compile(r"^\W{0,3}(note|figure|fig\.|table|chart|annex|appendix)\s+(\d{1,3}(?:\.\d{1,2})?[a-z]?|[A-Z])\b",
                      re.I)
+# a caption run into other text by the reader: 'Table 2: Expenditure ...' (a colon or dash after the number)
+_INLINE_CAPTION = re.compile(r"\b(figure|fig\.|table|chart|annex|appendix)\s+(\d{1,3}(?:\.\d{1,2})?[a-z]?|[A-Z])"
+                             r"\s*(?::|[–—]\s*[A-Z])", re.I)
 _NUMBERED_HEADING = re.compile(r"^\W{0,3}(\d{1,3}(?:\.\d{1,2})?)[.)]?\s*[A-Z][a-z]")
 _REF_KIND = {"fig.": "figure"}
 
@@ -1263,6 +1266,9 @@ def reference_issues(chunks: list[dict]) -> list[dict]:
             heads.append(m["title"])
         if "chart" in m and isinstance(m["chart"], dict) and "caption" in m["chart"] and m["chart"]["caption"]:
             heads.append(m["chart"]["caption"])
+        if c["kind"] in ("heading", "paragraph", "table", "chart", "figure_text"):
+            for mc in _INLINE_CAPTION.finditer(_body(c)):
+                tg.setdefault(_kind(mc.group(1)), set()).add(mc.group(2).lower())
         for h in heads:
             mt = _TARGET.match(h or "")
             # a paragraph is a caption only when the label stands alone ('Table 2: ...'),
@@ -1374,6 +1380,9 @@ def missing_issues(chunks: list[dict], chart_readings: list[tuple[dict, dict]] |
                     filled = [x for x in col if x["value"] is not None]
                     if len(filled) * 2 < len(col):
                         continue     # mostly blank: not a value column (a note column, say)
+                    # the filled cells already make the total: the unread one is a blank cell on the page
+                    if abs(sum(float(x["value"]) for x in filled) - float(cell["value"])) <= 0.5 * len(col):
+                        continue
                     if any(x["raw"] is None for x in col):
                         out.append(issue("missing", f"{where(_location(t))}: {title}: a cell above "
                                          f"'{r['meta']['row_label']}' under '{cell['column']}' was not read, "
@@ -1393,7 +1402,29 @@ def missing_issues(chunks: list[dict], chart_readings: list[tuple[dict, dict]] |
     return out
 
 
-NUMBERS_FOR_A_TABLE_PAGE = 40     # numbers outside tables on a page with no table: a table that was not read
+NUMBERS_FOR_A_TABLE_PAGE = 20     # numbers on figure lines of a page with no table: a table that was not read
+
+
+# an amount closing a line: with a currency sign, thousands separator, decimals or brackets (not a page number)
+_AMOUNT_END = re.compile(r"(?:[£$€]\s?[\d,.]+[kmbn]*|\(?\d{1,3}(?:,\d{3})+(?:\.\d+)?\)?|\(\d+(?:\.\d+)?\)|\d+\.\d+%?)\s*$")
+
+
+def _figure_line_numbers(text: str) -> int:
+    """Numbers on lines that are mostly numbers (a table row read as text). A contents line ('Our risks 15')
+    or a sentence carries a number or two among many words and does not count."""
+    n = 0
+    for line in text.split("\n"):
+        vals = [float(x["value"]) for x in V.numbers_in(V.mask_non_quantities(line)[0]) if x["value"] is not None]
+        k = len(vals)
+        toks = line.split()
+        steps = [round((b - a) % 100, 6) for a, b in zip(vals, vals[1:])]
+        if k >= 4 and k == len(toks) and max(steps.count(x) for x in steps) >= 0.8 * len(steps):
+            continue                    # '55 56 58 60 ...' or '0 10 20 30': a chart axis (one tick may be off)
+        if k >= 2 and 2 * k >= len(toks):
+            n += k
+        elif k == 1 and len(toks) >= 2 and re.search(r"[A-Za-z]", line) and _AMOUNT_END.search(line):
+            n += 1                      # 'Licences issued (3,197)': a label and an amount
+    return n
 
 
 def coverage_issues(chunks: list[dict]) -> list[dict]:
@@ -1410,8 +1441,7 @@ def coverage_issues(chunks: list[dict]) -> list[dict]:
         if c["kind"] in ("table", "table_row"):
             pages[k]["table"] = True
         elif not c["kind"].startswith(("figure", "chart", "email")):
-            masked = V.mask_non_quantities(c["text"] or "")[0]
-            pages[k]["n"] += len([n for n in V.numbers_in(masked) if n["value"] is not None])
+            pages[k]["n"] += _figure_line_numbers(c["text"] or "")
             if pages[k]["first"] is None:
                 pages[k]["first"] = c
     out = []
