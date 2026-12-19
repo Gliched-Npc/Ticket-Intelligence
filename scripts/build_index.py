@@ -148,6 +148,10 @@ def main() -> int:
                 if match:
                     doc = match[0][0].build(data)
                     bound_runs.add(match[0][1])
+                    try:                              # text pages of an OCR-routed PDF get the text-layer reader
+                        A.text_pages_from_layer(doc, Iso.native_document(data))
+                    except Iso.IsolatedFailure as e:
+                        report.setdefault("text_layer_pages", {})[p.part_id] = f"not used: {e}"
                 else:
                     try:
                         doc = Iso.native_document(data)      # isolated worker with a deadline

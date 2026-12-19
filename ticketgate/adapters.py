@@ -1386,3 +1386,31 @@ def _link_continuations(pages: list[D.Page]) -> None:
                 first.continuation_of = prev_last.table_key
                 first.flags.append(f"possible continuation of {prev_last.table_key}")
         prev_last = tables[-1].table if tables else None
+
+
+def text_pages_from_layer(doc: D.Document, native: D.Document) -> list[int]:
+    """Pages of a frozen-run document whose content all came from the text layer (route TEXT, or MIXED with
+    nothing read by OCR) are replaced by the text-layer reader's page, which also builds tables: one image
+    page (a cover) sends the whole PDF through OCR, and that route builds no tables on text pages.
+    Coordinates move to the run's px150 space. Returns the pages replaced."""
+    if native.n_pages != doc.n_pages:
+        return []
+    k = _FROZEN_DPI / 72.0
+    done = []
+    for i, (fp, npg) in enumerate(zip(doc.pages, native.pages)):
+        if fp.route not in ("TEXT", "MIXED") or npg.route != "TEXT_LAYER" or not npg.blocks:
+            continue
+        if any(b.provenance != D.PROV_TEXT_LAYER for b in fp.blocks):
+            continue                         # something on the page was read by OCR: keep the page as read
+        for b in npg.blocks:
+            if b.bbox:
+                b.bbox = [v * k for v in b.bbox]
+        npg.coord_space = "px150_upright"
+        npg.size = [v * k for v in npg.size] if npg.size else fp.size
+        npg.route, npg.route_reason = fp.route, (fp.route_reason or "") + "; read by the text-layer reader"
+        npg.printed, npg.printed_source = fp.printed, fp.printed_source
+        doc.pages[i] = npg
+        done.append(fp.physical)
+    if done:
+        doc.binding = dict(doc.binding or {}, text_layer_pages=done)
+    return done
