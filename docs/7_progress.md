@@ -1308,3 +1308,31 @@ review_ofgem.md, review_uksa.md).
   sub-sectors) and counts once when a percentage column is checked against
   100. Montanaro rebuilt alone (batch 20261219T135309Z-1334ff): arithmetic
   4 -> 0, ambiguous 27.
+
+## 19 Dec evening: frozen-code test on 4 new reports (batch 20261219T141658Z-b2e3f1)
+
+Code frozen at 30aeeed; the reports had never been opened (GIAA ARA, The
+National Archives ARA, Bankers Investment Trust AR 2024, DfT ARA, all
+2023-24/2024, public). One agent per report judged every flag against the
+rendered page (scratchpad review2_*.md).
+- Flags (conflict, arithmetic, missing, broken reference): 67 raised, 1 real
+  (a £1k rounding total the DfT page warns about). DfT 57 (11 conflicts all
+  two companies' tables under one note heading; 39 sums on tables cut at
+  wrapped labels / label-only rows; 4 'Total revenue' under balance lines;
+  2 blank cells that are really blank). GIAA 10 broken references, all its
+  own table captions merged into the chunk before them.
+- Coverage: GIAA, TNA and Bankers went the controller route because one
+  cover/divider page had no text layer; on that route text pages get no
+  tables, so 0 totals were checked in their accounts. Their low counts mean
+  "not checked", and nothing says so.
+- Missed real errors found by hand: Bankers cash flow closing cash 51,983 vs
+  balance sheet 66,689; NAV total return 21.1% vs about 17.5% from its parts;
+  TNA revaluation signs reversed (p119), variance split swapped (p109 vs
+  p47), IT asset opening balance vs cost/amortisation (p139); GIAA narrative
+  figures vs statements (582 vs 579, wrong year dates); DfT a sign error on
+  p298. Most need cross-statement or narrative-vs-table checks.
+- Honest result: on unseen documents precision is very low and recall is low.
+  General causes, in order: route chosen for the whole PDF by one page; no
+  coverage report; tables cut at wrapped labels/label-only rows; scope of a
+  table not taken from its caption (entity); caption detection only at the
+  start of a chunk; no cross-statement checks.
