@@ -1293,3 +1293,12 @@ review_ofgem.md, review_uksa.md).
   them, are not used. "£’000" with a curly apostrophe is now a unit. Over
   the 4 unseen PDFs: tables with missing headers 236 -> 157 (HSE 48 -> 30),
   duplicate names 68 -> 68, PASS/FAIL unchanged.
+- Rebuilt the 4 tickets on bb698ac (batch 20261219T132712Z-665e33, all
+  GREEN). Issues: HSE 54 -> 34 ambiguous; Montanaro ambiguous 43 -> 27,
+  arithmetic 2 -> 4 (the same p15 subtotal false alarm, now also on the 2023
+  columns, which have their own names); UKSA ambiguous 91 -> 65, conflicts
+  1 -> 3 (new: p161 'Low value and short term leases' in the expense table
+  104/288 vs the cash-flow table 199/377, an expense against cash paid,
+  debatable); Ofgem 0 (OCR route). Ask "total HSE staff in post at 31 March
+  2024" now answers 2 922 (was 2,871), via RAG: the database route needs the
+  row label "Total staff" as a phrase in the question.
