@@ -151,3 +151,67 @@ def test_a_note_label_on_its_own_line_inside_the_header():
              + [(72, 636, "Total"), (380, 636, "120"), (430, 636, "105")])
     r = _reading(lines)
     assert r.columns[1:] == ["2030-31 £000", "2029-30 £000"], r.columns
+
+
+def test_band_labels_aligned_over_the_first_sub_column_name_their_group():
+    # "2030/31" over the first of its two columns, not centred (UKSA p103)
+    xs = (72, 280, 380, 480, 580)
+    row = lambda y, *c: [(x, y, t) for x, t in zip(xs, c) if t]
+    lines = ([(280, 712, "2030/31"), (480, 712, "2029/30")]
+             + row(700, "Band", "Headcount", "FTE", "Headcount", "FTE")
+             + row(684, "Gizmo band", "70", "69", "65", "65") + row(668, "Widget band", "16", "16", "14", "14")
+             + row(652, "Total", "86", "85", "79", "79"))
+    r = _reading(lines)
+    assert r.columns == ["2030/31 Headcount", "2030/31 FTE", "2029/30 Headcount", "2029/30 FTE"], r.columns
+
+
+def test_a_label_on_two_lines_with_its_values_between_them_is_one_row():
+    # 'Gizmo band 1' / values / '(Deputy gizmo)' on baselines 5 points apart (UKSA p103)
+    lines = (_row(700, "Gizmo staff", "10", "20", "30")
+             + [(72, 686, "Gizmo band 1")] + _row(681, "", "5", "6", "7") + [(72, 676, "(Deputy gizmo)")]
+             + _row(660, "Widget staff", "1", "2", "3")
+             + _row(644, "Total", "16", "28", "40"))
+    r = _reading(lines)
+    assert [row.label for row in r.rows] == ["Gizmo staff", "Gizmo band 1 (Deputy gizmo)", "Widget staff", "Total"]
+    assert r.arithmetic == "PASS"
+
+
+def test_a_sub_heading_ending_in_a_colon_stays_in_the_table():
+    # 'Adjustments to gizmo items:' between groups; the total covers both groups (UKSA p116)
+    lines = (_row(700, "Total gizmo outturn", "300", "310", "10")
+             + [(72, 684, "Adjustments to gizmo items:")]
+             + _row(668, "Gizmo wear", "(20)", "(25)", "(5)") + _row(652, "Gizmo repairs", "5", "5", "")
+             + [(72, 636, "Adjustments to widget balances:")]
+             + _row(620, "Widget stock", "(10)", "", "10") + _row(604, "Widget payables", "8", "", "(8)")
+             + _row(588, "Total", "(17)", "(20)", "(3)"))
+    tables = _tables(lines)
+    assert len(tables) == 1
+    r = tables[0].readings["text_layer"]
+    assert "Adjustments to widget balances:" in [row.label for row in r.rows]
+    assert r.arithmetic == "PASS"
+
+
+def test_a_total_can_cover_only_the_rows_under_its_sub_heading():
+    lines = (_row(700, "Gizmo rent", "100", "90", "80") + _row(684, "Gizmo staff", "50", "40", "30")
+             + [(72, 668, "Non-cash items:")]
+             + _row(652, "Widget wear", "7", "6", "5") + _row(636, "Widget loss", "3", "2", "1")
+             + _row(620, "Total non-cash items", "10", "8", "6"))
+    assert _reading(lines).arithmetic == "PASS"
+
+
+def test_rows_after_a_total_of_which_are_its_breakdown():
+    rows = [D.Row(label=l, cells=[D.Cell(raw=v, kinds=["number"], value=float(v))]) for l, v in
+            [("Gizmo provisions", "5"), ("Widget provisions", "3"), ("Total provisions Of which:", "8"),
+             ("Take up", "10"), ("Release", "-2"), ("Total budget", "120")]]
+    r = D.Reading(name="t", reader="t", provenance=D.PROV_TEXT_LAYER, columns=["2031"], label_header=None,
+                  headers_complete=True, rows=rows, arithmetic="NOT_CHECKABLE")
+    assert [(x["row"], x["ok"]) for x in D.total_row_checks(r)] == [(2, True)]
+
+
+def test_a_cell_with_two_numbers_makes_the_table_not_checkable():
+    rows = [D.Row(label="Gizmos", cells=[D.Cell(raw="191,532 189,348", kinds=["text"], value=None)]),
+            D.Row(label="Widgets", cells=[D.Cell(raw="5", kinds=["number"], value=5.0)]),
+            D.Row(label="Total", cells=[D.Cell(raw="900", kinds=["number"], value=900.0)])]
+    r = D.Reading(name="t", reader="t", provenance=D.PROV_TEXT_LAYER, columns=["2031"], label_header=None,
+                  headers_complete=True, rows=rows, arithmetic="NOT_CHECKABLE")
+    assert D.total_row_checks(r) == [] and D.check_total_rows(r) == "NOT_CHECKABLE"

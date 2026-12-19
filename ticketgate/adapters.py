@@ -233,6 +233,37 @@ class _Line:
         return max(s.x1 for s in self.segs)
 
 
+def _values_only(ln) -> bool:
+    """A line of values alone (not column labels such as years or units)."""
+    return not _is_header_line(ln) and all("number" in D.parse_number(g.text)[0] or D.parse_number(g.text)[0] == ["dash_empty"] for g in ln.segs)
+
+
+def _merge_offset_lines(lines: list) -> list:
+    """A row whose label is set on two lines with its values centred between them ('SCS Pay Band 1' /
+    values / '(Deputy Director)', each line less than 0.6 of a line height below the last) is one line:
+    the label lines are joined where they overlap. Only where one of the lines is values alone, so text
+    in two columns of a page is never joined."""
+    out: list = []
+    last_top, has_values = None, False
+    for ln in lines:
+        h = max(ln.bottom - ln.top, 1.0)
+        if out and last_top is not None and 0 <= ln.top - last_top < 0.6 * h and (has_values or _values_only(ln)):
+            g = out[-1]
+            segs = [_Seg(x.text, x.x0, x.x1, x.top, x.bottom, x.size) for x in g.segs]
+            for n in ln.segs:
+                hit = next((x for x in segs if min(x.x1, n.x1) - max(x.x0, n.x0) > 0), None)
+                if hit is None:
+                    segs.append(_Seg(n.text, n.x0, n.x1, n.top, n.bottom, n.size))
+                else:
+                    hit.text, hit.x0, hit.x1 = hit.text + " " + n.text, min(hit.x0, n.x0), max(hit.x1, n.x1)
+            out[-1] = _Line(sorted(segs, key=lambda x: x.x0), g.top, max(g.bottom, ln.bottom), max(g.size, ln.size))
+            last_top, has_values = ln.top, has_values or _values_only(ln)
+            continue
+        out.append(ln)
+        last_top, has_values = ln.top, _values_only(ln)
+    return out
+
+
 def _table_run_end(lines: list, i: int) -> int:
     """End of the table run starting at lines[i]: lines with >= 3 segments,
     and a shorter line between two of them that sits close to both and reads
@@ -243,7 +274,9 @@ def _table_run_end(lines: list, i: int) -> int:
         if len(lines[j].segs) >= 3:
             j += 1
             continue
-        if j > i and j + 1 < len(lines) and len(lines[j + 1].segs) >= 3 and not lines[j].text[:1].isupper() \
+        # a label ending in ':' introduces the rows under it ('Adjustments to remove non-cash items:')
+        lead = lines[j].text.rstrip().endswith(":") and len(lines[j].segs) == 1
+        if j > i and j + 1 < len(lines) and len(lines[j + 1].segs) >= 3 and (lead or not lines[j].text[:1].isupper()) \
                 and not any("number" in D.parse_number(s.text)[0] and not D.is_period_label(s.text)
                             for s in lines[j].segs):      # a short line of values is a subtotal, not a wrap
             near = 2.0 * max(lines[j].size, 1.0)
@@ -464,6 +497,7 @@ class NativeTextAdapter:
                     leaf_figs.append(i - len(flow))
             lines = sorted((self._line(ws) for ws in by_line.values()),
                            key=lambda ln: (round(ln.top, 1), ln.x0))
+            lines = _merge_offset_lines(lines)
             blocks = self._blocks(page_no, lines, body, counter)
             blocks += [self._figure_block(page_no, k, figs[k], fig_words[k]) for k in leaf_figs]
             blocks.sort(key=lambda b: b.bbox[1])
@@ -640,7 +674,13 @@ class NativeTextAdapter:
                 pc = [(x0 + x1) / 2 for _, x0, x1 in parts]
                 near = {c: min(range(len(parts)), key=lambda q: abs(pc[q] - centres[c])) for c in range(1, len(anchors))}
                 got: dict[int, str] = {}
-                for q in range(len(parts)):
+                nv = len(anchors) - 1
+                if len(parts) < nv and nv % len(parts) == 0 and not _notes_only(hl):
+                    # k band labels over k equal groups of columns, in order, wherever each label is aligned
+                    m = nv // len(parts)
+                    got = {c: parts[(c - 1) // m][0] for c in range(1, len(anchors))
+                           if cap is None or abs(pc[(c - 1) // m] - centres[c]) <= cap * m}
+                for q in ([] if got else range(len(parts))):
                     cols = sorted(c for c in near if near[c] == q)
                     # a label is centred over the columns it names: drop outer columns until it is
                     while len(cols) > 1 and abs(sum(centres[c] for c in cols) / len(cols) - pc[q]) > 0.5 * step:
@@ -684,7 +724,7 @@ class NativeTextAdapter:
                 c = column_of(s)
                 row[c] = s.text if row[c] is None else row[c] + " " + s.text
             # a short line without values continues the row above (a wrapped label or header)
-            if grid and len(ln.segs) < 3 and not is_numeric_row(row):
+            if grid and len(ln.segs) < 3 and not is_numeric_row(row) and not ln.text.rstrip().endswith(":"):
                 join(grid[-1], row)
             else:
                 grid.append(row)

@@ -345,6 +345,10 @@ def ratio_columns(reading: Reading) -> set[int]:
     return out
 
 
+_NUMS = re.compile(r"\(?\d[\d,]*(?:\.\d+)?\)?%?")
+_OF_WHICH_END = re.compile(r"\bof\s+which:?\s*$", re.I)
+
+
 def group_subtotal_rows(rows: list) -> set[int]:
     """Rows that are unlabelled group subtotals: in every column the row equals
     the sum of the two or more value rows since the previous such row (a
@@ -386,14 +390,26 @@ def total_row_checks(reading: Reading) -> list[dict]:
     Percentage/ratio columns are left out (`ratio_columns`): they do not add up."""
     ratio = ratio_columns(reading)
     out = []
+    # a cell holding two or more numbers means the columns were not read in line: no sum says anything
+    if any(c.value is None and len(_NUMS.findall(c.raw)) >= 2 for r in reading.rows for c in r.cells if c.raw):
+        return out
     start = 0
     prev_total = None
+    breakdown = False
     for i, row in enumerate(reading.rows):
         if not clean_text(row.label).lower().startswith("total"):
             continue
-        # sub-rows ('of which') and label-only rows (a sub-heading, no cell read at all) add nothing
-        above = [r for r in reading.rows[start:i] if not SUB_ROW.search(clean_text(r.label))
-                 and any(c.raw is not None for c in r.cells)]
+        # the rows after 'Total X Of which:' break that total down: the next total is not their sum
+        after_breakdown, breakdown = breakdown, bool(_OF_WHICH_END.search(clean_text(row.label)))
+        if after_breakdown:
+            start, prev_total = i + 1, row
+            continue
+        # sub-rows ('of which') and label-only rows (a sub-heading, no cell read at all) add nothing;
+        # a total may also cover only the rows under the last sub-heading ('Adjustments ...:')
+        starts = [start] + [k + 1 for k in range(start, i) if all(c.raw is None for c in reading.rows[k].cells)]
+        blocks = [[r for r in reading.rows[a:i] if not SUB_ROW.search(clean_text(r.label))
+                   and any(c.raw is not None for c in r.cells)] for a in starts]
+        above = blocks[0]
         start = i + 1
         sub, prev_total = prev_total, row
         if len(above) < 2 and sub is None:    # one row is no sum: the table was cut above its total
@@ -418,6 +434,13 @@ def total_row_checks(reading: Reading) -> list[dict]:
             if not ok or not vals:
                 continue
             total = sum(vals)
+            if abs(total - cell.value) > 0.5:
+                for blk in blocks[1:]:
+                    part = [r.cells[c].value if c < len(r.cells) and r.cells[c].value is not None else 0.0
+                            for r in blk]
+                    if len(blk) >= 2 and abs(sum(part) - cell.value) <= 0.5:
+                        total = sum(part)
+                        break
             # a grand total that includes the subtotal above ('Total' + 'Other fees' = 'Total fees')
             if abs(total - cell.value) > 0.5 and sub is not None and c < len(sub.cells) \
                     and sub.cells[c].value is not None and abs(total + sub.cells[c].value - cell.value) <= 0.5:
