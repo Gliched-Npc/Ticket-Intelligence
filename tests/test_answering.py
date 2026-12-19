@@ -1861,3 +1861,15 @@ def test_ask_retriever_places_asked_question_first_so_select_questions_keeps_it(
     kept, earlier = A.select_questions(qs, thread)
     assert [q["qid"] for q in kept] == ["Q2"]
     assert [q["qid"] for q in earlier] == ["Q1"]
+
+
+def test_a_space_as_thousands_separator_is_one_value():
+    from decimal import Decimal
+    assert V.join_spaced("9 240") == "9240" and V.join_spaced("(4 287)") == "(4287)"
+    assert V.join_spaced("2 765.7") == "2765.7" and V.join_spaced("£135 373") == "£135373"
+    assert V.join_spaced("9 240 and 5") == "9 240 and 5"          # not one number: left as it is
+    assert V.parse_operand("9 240") == Decimal("9240") and V.parse_operand("(4 287)") == Decimal("-4287")
+    assert [n["value"] for n in V._quantities("9 240")] == [Decimal("9240")]
+    # a flattened row "9 240 8 100" can be read as 9240 or 8100: both are kept for matching a quote
+    sp = V.spaced_values("Control of major hazards 9 240 8 100")
+    assert Decimal("9240") in sp and Decimal("8100") in sp

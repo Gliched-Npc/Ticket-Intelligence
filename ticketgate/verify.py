@@ -167,10 +167,36 @@ def mask_non_quantities(text: str) -> tuple[str, list[dict]]:
     return "".join(chars), ignored
 
 
+# A space as the thousands separator ("135 373", "(4 287)", "2 765.7"), as many reports print it.
+_ONE_SPACED = re.compile(r"\s*[(\-−–]?\s*[£$€¥₹]?\s*\d{1,3}(?: \d{3})+(?:\.\d+)?\s*\)?\s*(?:%|bn|mn|m|k)?\s*", re.I)
+_SPACED_RUN = re.compile(r"(?<![\d,.])\d{1,3}(?: \d{3})+(?:\.\d+)?(?![\d,])")
+
+
+def join_spaced(s: str) -> str:
+    """A value that is one space-separated number written as one token
+    ("9 240" -> "9240"); any other text is returned as it is."""
+    s = s or ""
+    return re.sub(r"(?<=\d) (?=\d{3}\b)", "", s) if _ONE_SPACED.fullmatch(s) else s
+
+
+def spaced_values(text: str) -> list[Decimal]:
+    """Every number a run of space-separated digit groups can be read as
+    ("100 897 100 672" in a flattened row: 100897, 100672, ...), for
+    matching a value against a quote; never used to read a value."""
+    out = []
+    for m in _SPACED_RUN.finditer(text or ""):
+        whole, _, dec = m.group(0).partition(".")
+        g = whole.split(" ")
+        for i in range(len(g)):
+            for j in range(i + 1, len(g)):
+                out.append(Decimal("".join(g[i:j + 1]) + ("." + dec if dec and j == len(g) - 1 else "")).normalize())
+    return out
+
+
 def parse_operand(s: str) -> Decimal | None:
     """A model operand string to a signed Decimal. Brackets mean negative.
     A dash or an empty cell is not a number (None)."""
-    s = (s or "").strip()
+    s = join_spaced((s or "").strip())
     ns = numbers_in(s)
     vals = [n for n in ns if n["value"] is not None]
     if len(vals) != 1:
@@ -711,7 +737,7 @@ def has_dash_phrase(text: str) -> bool:
 
 
 def _quantities(text: str) -> list[dict]:
-    return [n for n in numbers_in(mask_non_quantities(norm_quote(text))[0]) if n["value"] is not None]
+    return [n for n in numbers_in(mask_non_quantities(norm_quote(join_spaced(text)))[0]) if n["value"] is not None]
 
 
 def _number_supported(n: dict, keys: set, nums: list, computed: list) -> bool:
@@ -1055,8 +1081,9 @@ def check_claim(cl: dict, ctx: _Ctx, computed: list) -> dict:
         else:
             qp.append(f"quote is not in {c}")
     qn = [n for n in numbers_in(norm_quote(q)) if n["value"] is not None]
-    qkeys = {("num", n["value"]) for n in qn}
-    qvals = [n["value"] for n in qn]
+    sp = spaced_values(norm_quote(q))
+    qkeys = {("num", n["value"]) for n in qn} | {("num", v) for v in sp}
+    qvals = [n["value"] for n in qn] + sp
     nq = norm_quote(q).casefold()
     if vt == "page":
         _check_page(cl, c, ctx, rec)
@@ -1075,7 +1102,7 @@ def check_claim(cl: dict, ctx: _Ctx, computed: list) -> dict:
             if norm_quote(value).casefold() not in nq and not quote_in(value.casefold(), q.casefold()):
                 qp.append(f"value {value!r} is not in the quote")
         else:
-            vq = [n for n in numbers_in(norm_quote(value)) if n["value"] is not None]   # one explicit value
+            vq = [n for n in numbers_in(norm_quote(join_spaced(value))) if n["value"] is not None]   # one value
             if len(vq) != 1:
                 p.append(f"value {value!r} is not a single number")
             elif not _number_supported(vq[0], qkeys, qvals, []):
