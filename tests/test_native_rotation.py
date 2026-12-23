@@ -9,6 +9,7 @@ import pytest
 
 import pdfbuild
 from ticketgate import adapters as A
+from ticketgate import quality_store as QS
 
 W, H = 792, 612                         # the page as displayed
 ITEMS = [(72, 520, "Gizmo costs by depot"), (300, 500, "2031"), (420, 500, "2030"),
@@ -57,3 +58,12 @@ def test_rotated_table_is_read(rot):
         (t,) = [b.table for p in doc.pages for b in p.blocks if b.table is not None]
         return [(row.label, [c.value for c in row.cells]) for row in t.readings["text_layer"].rows]
     assert rows(rot) == rows(0) and ("Total depots", [1500, 1430]) in rows(rot)
+
+
+@pytest.mark.parametrize("rot", [0, 90, 180, 270])
+def test_box_reread_finds_the_same_words(rot):
+    pdf = _pdf(rot)
+    word = next(w for w in _words(rot) if w.text == "1,430")
+    job = {"key": "k", "part_id": "p", "document_id": "d", "page": 1, "bbox": [word.x0, word.top, word.x1, word.bottom]}
+    out = QS.text_layer_reader(lambda _: pdf, {"d": 72})([job])
+    assert out["k"]["text"].strip() == "1,430"

@@ -335,6 +335,13 @@ def _displayed(page):
             270: lambda l, b, r, t: (w - t, h - r, w - b, h - l)}[page.get_rotation()]
 
 
+def pdf_box(page, x0: float, top: float, x1: float, bottom: float) -> tuple[float, float, float, float]:
+    """The inverse of _displayed: a box on the page as shown -> PDF (left, bottom, right, top)."""
+    w, h = page.get_size()
+    return {0: (x0, h - bottom, x1, h - top), 90: (top, x0, bottom, x1),
+            180: (w - x1, top, w - x0, bottom), 270: (h - bottom, w - x1, h - top, w - x0)}[page.get_rotation()]
+
+
 class NativeTextAdapter:
     """Pages with a text layer. A page whose layer has fewer than
     min_chars characters and that has an image is reported as needing OCR

@@ -122,6 +122,7 @@ def coord_dpi(conn, user_id: str, ticket_id: str) -> dict:
 def text_layer_reader(pdf_bytes_fn, dpi: dict, rotation_fn=None):
     """Reads the words inside each box from the PDF's own text layer."""
     from ticketgate import reread as RR
+    from ticketgate.adapters import pdf_box
 
     def read(jobs: list[dict]) -> dict:
         import pypdfium2 as pdfium
@@ -139,11 +140,11 @@ def text_layer_reader(pdf_bytes_fn, dpi: dict, rotation_fn=None):
                     out[j["key"]] = {"error": "rotated page: text layer not mapped"}
                     continue
                 page = doc[j["page"] - 1]
-                w, h = page.get_size()
                 s = 72 / dpi[j["document_id"]]
                 x0, y0, x1, y1 = (float(v) * s for v in j["bbox"])
                 tp = page.get_textpage()
-                text = tp.get_text_bounded(left=x0 - 2, bottom=h - y1 - 2, right=x1 + 2, top=h - y0 + 2)
+                left, bottom, right, top = pdf_box(page, x0, y0, x1, y1)
+                text = tp.get_text_bounded(left=left - 2, bottom=bottom - 2, right=right + 2, top=top + 2)
                 tp.close()
                 out[j["key"]] = {"text": text} if text and text.strip() else {"error": "no text layer here"}
         finally:
