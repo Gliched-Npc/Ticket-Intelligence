@@ -61,7 +61,8 @@ def main() -> int:
             "caption": t.caption_text(doc) or None,
             "cells": [{"r0": c.start_row_offset_idx, "r1": c.end_row_offset_idx,
                        "c0": c.start_col_offset_idx, "c1": c.end_col_offset_idx,
-                       "text": c.text, "header": c.column_header} for c in t.data.table_cells]})
+                       "text": c.text, "header": c.column_header,
+                       "box": [c.bbox.l, c.bbox.t, c.bbox.r, c.bbox.b] if c.bbox else None} for c in t.data.table_cells]})
     with open(args.out, "w", encoding="utf-8", newline="\n") as fh:
         json.dump({"version": importlib.metadata.version("docling"), "tables": tables}, fh, ensure_ascii=False)
     return 0

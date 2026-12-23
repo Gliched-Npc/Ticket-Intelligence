@@ -152,9 +152,152 @@ def _header_rows(grid: list[list[str]], marked: list[bool]) -> int:
     return k if any(_is_number(t) for row in grid[k:] for t in row) else n
 
 
-def to_reading(table: dict, page_words: set[str], reader: str, lines: list[list[str]] | None = None) -> D.Reading:
+_MONTHS = "jan|feb|mar|apr|may|jun|jul|aug|sep|sept|oct|nov|dec"
+_PERIOD_WORD = re.compile(rf"(?:(?:{_MONTHS})[a-z]*|\d{{1,2}}(?:st|nd|rd|th)?|as|at|to|the|for|year|years|period|"
+                          r"ended|ending|\(?restated\)?)$", re.I)
+_REFERENCE = re.compile(r"\b(?:notes?|ref(?:erence)?s?)$", re.I)
+
+
+def _year(text: str) -> str:
+    return next((t for t in (x.strip("()") for x in D.clean_text(text).split()) if D.is_period_label(t)), "")
+
+
+def _same_colour(a: tuple | None, b: tuple | None) -> bool:
+    return a is b or (a is not None and b is not None and all(abs(x - y) <= 4 for x, y in zip(a, b)))
+
+
+def period_columns(table: dict, n_head: int, value_cols: list[int], words: list,
+                   fills: list[tuple]) -> tuple[dict[int, str], list[str], list[int]] | None:
+    """Which columns each period heading ('2031', 'Year to 31 March 2031') printed above other column names covers.
+
+    words: the page's words inside the table (text, x0, x1, top, bottom, size); fills: (x0, top, x1, bottom, colour)
+    in paint order. Returns ({column: heading}, all headings, columns left unclear) or None without such a heading.
+    Every way to share the columns out among the headings is tried. One that gives a heading two columns of the
+    same name, or that the shading contradicts, is dropped. Unless exactly one is left, the columns are unclear."""
+    cells = [c for c in table["cells"] if "box" in c and c["box"] and c["text"].strip()]
+    body = [c for c in cells if c["r0"] >= n_head and c["c1"] - c["c0"] == 1]
+    numbers = [c for c in body if _is_number(D.clean_text(c["text"])) or not any(ch.isalpha() for ch in c["text"])]
+    if not numbers:
+        return None
+    end = min(c["box"][1] for c in body)
+    span: dict[int, tuple[float, float]] = {}
+    for k in value_cols:
+        own = [c["box"] for c in numbers if c["c0"] == k]
+        if own or not any(c["c0"] == k for c in body):       # not a column of words
+            own += [c["box"] for c in cells if c["r0"] < n_head and c["c0"] == k and c["c1"] == k + 1]
+            if own:
+                span[k] = (min(b[0] for b in own), max(b[2] for b in own))
+    # header words -> pieces of a printed line
+    pieces: list[list] = []
+    for w in sorted((w for w in words if (w.top + w.bottom) / 2 < end), key=lambda w: (round(w.top + w.bottom), w.x0)):
+        last = pieces[-1][-1] if pieces else None
+        if last and abs(w.top + w.bottom - last.top - last.bottom) <= 0.8 * w.size and 0 <= w.x0 - last.x1 <= w.size:
+            pieces[-1].append(w)
+        else:
+            pieces.append([w])
+
+    def heading(ws: list) -> bool:
+        ts = D.clean_text(" ".join(w.text for w in ws)).split()
+        years = [t for t in ts if D.is_period_label(t.strip("()"))]
+        return len(years) == 1 and all(t in years or _PERIOD_WORD.match(t) for t in ts)
+
+    def kind(ws: list) -> tuple[bool, str]:
+        ts = " ".join(w.text for w in ws)
+        return bool(re.search(rf"\b(?:{_MONTHS})", ts, re.I)), re.sub(r"\d", "0", _year(ts))
+
+    heads = [ws for ws in pieces if heading(ws)]
+    if not heads:
+        return None
+    # '1994' in the name '1994 Section' under '31 March 2031' is no heading: another kind of date
+    top = heads[0]
+    heads = [ws for ws in heads if kind(ws) == kind(top)]
+    level = [ws for ws in heads if abs(ws[0].top - top[0].top) <= 0.5 * top[0].size]
+    years = {_year(" ".join(w.text for w in ws)) for ws in heads}
+    others = [t for ws in pieces if ws not in heads for t in [D.clean_text(w.text) for w in ws] if D.is_period_label(t)]
+    # dates at several heights, or more years of the same kind, are parts of the columns' own names
+    if 1 < len(level) < len(heads) or any(t in years or (False, re.sub(r"\d", "0", t)) == kind(top) for t in others):
+        return None
+    heads.sort(key=lambda ws: ws[0].x0)
+    # the rest of a date set on two lines ('2030-31' over '(restated)') is no column name
+    named = [w for ws in pieces if ws not in heads and not all(_PERIOD_WORD.match(D.clean_text(w.text)) for w in ws)
+             for w in ws]
+
+    def below(k: int, y: float) -> list[str] | None:
+        """The column's own name under the heading's line; None when its name starts on that line or above."""
+        x0, x1 = span[k]
+        own = [w for w in named if x0 - 1 <= (w.x0 + w.x1) / 2 <= x1 + 1]
+        if any((w.top + w.bottom) / 2 <= y for w in own):
+            return None
+        return [w.text for w in own]
+
+    ys = [max(w.bottom for w in ws) for ws in heads]
+    names: dict[int, str] = {}
+    for k in span:
+        own = below(k, max(ys))
+        name = D.clean_text(" ".join(own)) if own else ""
+        if own and not _REFERENCE.search(name) and any(D.find_unit([t])[0] is None and any(ch.isalpha() for ch in t)
+                                                       for t in own):
+            names[k] = name.lower()
+    cols = sorted(names, key=lambda k: span[k][0])
+    mids = [(ws[0].x0 + ws[-1].x1) / 2 for ws in heads]
+    texts = [D.clean_text(" ".join(w.text for w in ws)) for ws in heads]
+    if len(cols) < 2 or len(cols) < len(heads):
+        return None
+    # a date outside the value columns (over the row labels, say) belongs to the whole table
+    left, right = min(span[k][0] for k in cols), max(span[k][1] for k in cols)
+    if any(not left - 1 <= m <= right + 1 for m in mids):
+        return None
+
+    def colour(x: float, y: float) -> tuple | None:
+        top = next((f[4] for f in reversed(fills) if f[0] <= x <= f[2] and f[1] <= y <= f[3]), None)
+        return None if top and min(top) >= 250 else top      # white is the page itself
+
+    y = [(ws[0].top + ws[0].bottom) / 2 for ws in heads]
+    head_colour = [colour(m, v) for m, v in zip(mids, y)]
+    centre = {k: (span[k][0] + span[k][1]) / 2 for k in cols}
+
+    def shares(i: int, start: int):
+        """Ways to give heads[i:] the columns from start on, each heading over its own columns."""
+        if i == len(heads):
+            if start == len(cols):
+                yield []
+            return
+        for stop in range(start + 1, len(cols) + 1):
+            if span[cols[start]][0] - 1 <= mids[i] <= span[cols[stop - 1]][1] + 1:
+                for rest in shares(i + 1, stop):
+                    yield [cols[start:stop], *rest]
+
+    ways = list(shares(0, 0))
+    distinct = [w for w in ways if all(len({names[k] for k in g}) == len(g) for g in w)]
+    ways = distinct or ways
+    if len(heads) == 1:
+        ways = [w for w in ways if head_colour[0] is not None
+                and all(_same_colour(colour(centre[k], y[0]), head_colour[0]) for k in cols)]
+    elif any(not _same_colour(a, b) for a, b in zip(head_colour, head_colour[1:])):
+        shaded = [w for w in ways if all(_same_colour(colour(centre[k], y[i]), head_colour[i])
+                                         for i, g in enumerate(w) for k in g)]
+        ways = shaded or (ways if len(ways) > 1 else [])
+    if len(ways) != 1:
+        return {}, texts, cols
+    # a column between two of one heading's columns is that heading's too, whatever its own name or values
+    return {k: texts[i] for i, g in enumerate(ways[0]) for k in value_cols if g[0] <= k <= g[-1]}, texts, []
+
+
+def _with_period(name: str | None, period: str, headings: list[str]) -> str:
+    """The column's name with this heading in front and the other headings taken out."""
+    if name and [h for h in set(headings) if f" {h} " in f" {name} "] == [period]:
+        return name
+    rest = f" {name or ''} "
+    for h in sorted(set(headings), key=len, reverse=True):
+        rest = rest.replace(f" {h} ", " ")
+    return D.clean_text(f"{period} {rest}")
+
+
+def to_reading(table: dict, page_words: set[str], reader: str, lines: list[list[str]] | None = None,
+               words: list | None = None, fills: list[tuple] | None = None) -> D.Reading:
     """lines: the words of each printed line inside the table's box. Two values in one cell that are not next to
-    each other on a line are two rows read as one; then every row of the table is held to its printed line."""
+    each other on a line are two rows read as one; then every row of the table is held to its printed line.
+    words, fills: see period_columns."""
     n_rows, n_cols = table["n_rows"], table["n_cols"]
     grid = [[""] * n_cols for _ in range(n_rows)]
     names: list[list[tuple[int, str]]] = [[] for _ in range(n_cols)]
@@ -187,6 +330,16 @@ def to_reading(table: dict, page_words: set[str], reader: str, lines: list[list[
     if first is not None and first + 1 < n_cols and header[first + 1] is None and mostly_text(first + 1):
         label_cols.append(first + 1)
     value_cols = [k for k in range(n_cols) if k not in label_cols]
+    # without a label column the first column holds the row names
+    under = value_cols if label_cols else value_cols[1:]
+    placed = period_columns(table, n_head, under, words, fills or []) if words else None
+    unclear = False
+    if placed:
+        periods, headings, unsure = placed
+        for k, period in periods.items():
+            header[k] = _with_period(header[k], period, headings)
+        # some columns carry a period and others do not, and the page does not settle it
+        unclear = any(not any(h in (header[k] or "") for h in headings) for k in unsure)
     columns = [header[k] for k in value_cols]
     cores = {_core(w) for w in page_words}
     printed = [[D.clean_text(t) for t in ln] for ln in lines or []]
@@ -219,7 +372,8 @@ def to_reading(table: dict, page_words: set[str], reader: str, lines: list[list[
         rows.append(D.Row(label=label, cells=cells, flags=flags))
     reading = D.Reading(name="text_layer", reader=reader, provenance=D.PROV_TEXT_LAYER, columns=columns,
                         label_header=header[first] if first is not None else None,
-                        headers_complete=all(columns), rows=rows, arithmetic="NOT_CHECKABLE")
+                        headers_complete=all(columns) and not unclear, rows=rows, arithmetic="NOT_CHECKABLE",
+                        flags=["unclear_heading: the page does not show which columns a period covers"] if unclear else [])
     reading.arithmetic = D.check_total_rows(reading)
     reading.passes = reading.arithmetic != "FAIL"
     return reading

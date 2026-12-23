@@ -314,3 +314,98 @@ def test_total_of_a_table_that_continues_is_checked_with_both_parts():
 def test_other_columns_are_not_a_continuation():
     rows = [["East", "2", "1"], ["West", "3", "4"]]
     assert _pages(("Costs", ["Gross 2031", "Net 2031"], rows), (None, ["Staff", "Depots"], rows))[1].continuation_of is None
+
+
+# -- which columns a period heading covers -------------------------------------
+
+def _placed(names, heads, docling, values=None, fills=(), label="Depots"):
+    """One value column every 60 pt from x=100, names on line 2 and values below. heads: (text, column its middle
+    is over, line); docling: the header text Docling gave each column; '|' in a name starts a new line."""
+    n, words, cells = len(names), [], []
+    values = values or [str(11 + k) for k in range(n)]
+
+    def put(text, mid, top):
+        x = mid - 4 * len(text) / 2
+        for t in text.split():
+            words.append(A._Seg(t, x, x + 4 * len(t), top, top + 8, 8))
+            x += 4 * len(t) + 2
+    for text, col, line in heads:
+        put(text, 100 + 60 * col + 20, 100 + 10 * line)
+    for k, name in enumerate(names):
+        for i, part in enumerate(name.split("|")):
+            put(part, 100 + 60 * k + 20, 120 + 10 * i)
+    first = 1 if label else 0        # no label: the table starts with a value column
+    if label:
+        cells.append({"r0": 1, "r1": 2, "c0": 0, "c1": 1, "text": label, "header": False, "box": [10, 160, 60, 168]})
+    for k in range(n):
+        x = 100 + 60 * k
+        cells.append({"r0": 0, "r1": 1, "c0": k + first, "c1": k + first + 1, "text": docling[k], "header": True,
+                      "box": [x, 100, x + 40, 150]})
+        if values[k]:
+            cells.append({"r0": 1, "r1": 2, "c0": k + first, "c1": k + first + 1, "text": values[k], "header": False,
+                          "box": [x, 160, x + 40, 168]})
+    t = {"bbox": [0, 90, 600, 200], "n_rows": 2, "n_cols": n + first, "caption": None, "cells": cells}
+    return DT.to_reading(t, {label, *values}, "docling x", None, words, list(fills))
+
+
+def test_heading_stretched_over_one_column_too_many():
+    r = _placed(["Gross", "Net", "Gross", "Net"], [("2031", 1, 0), ("2030", 3, 0)],
+                ["2031 Gross", "2031 Net", "2031 Gross", "2030 Net"])
+    assert r.columns == ["2031 Gross", "2031 Net", "2030 Gross", "2030 Net"] and r.headers_complete
+
+
+def test_heading_given_to_one_column_only():
+    r = _placed(["Staff", "Others", "Total", "Total"], [("2031", 1, 0), ("2030", 3, 1)],
+                ["Staff", "2031 Others", "Total", "2030 Total"])
+    assert r.columns == ["2031 Staff", "2031 Others", "2031 Total", "2030 Total"]
+
+
+def test_shading_settles_what_the_names_do_not():
+    args = (["Total", "Staff", "Others", "Total"], [("2031", 0, 0), ("2030", 3, 0)],
+            ["2031 Total", "Staff", "Others", "2030 Total"])
+    r = _placed(*args, fills=[(0, 90, 270, 200, (240, 250, 250)), (270, 90, 600, 200, (220, 240, 245))])
+    assert r.columns == ["2031 Total", "2031 Staff", "2031 Others", "2030 Total"]
+    r = _placed(*args)          # nothing on the page tells: no guess, and a warning
+    assert r.columns == ["2031 Total", "Staff", "Others", "2030 Total"]
+    assert not r.headers_complete and r.flags[0].startswith("unclear_heading")
+
+
+def test_one_heading_needs_shading_over_all_columns():
+    args = (["Rail", "Roads", "Total"], [("2031", 2, 0)], ["Rail", "Roads", "2031 Total"])
+    assert _placed(*args, fills=[(0, 90, 600, 112, (150, 200, 180))]).columns == ["2031 Rail", "2031 Roads", "2031 Total"]
+    white = _placed(*args, fills=[(0, 90, 600, 200, (255, 255, 255))])
+    assert white.columns == ["Rail", "Roads", "2031 Total"] and white.flags
+
+
+def test_a_column_in_the_middle_of_a_group_belongs_to_it():
+    r = _placed(["Gross", "Fees", "Net", "Gross", "Net"], [("2031", 2, 0), ("2030", 4, 0)],
+                ["Gross", "Fees", "2031 Net", "Gross", "2030 Net"], values=["5", "none", "4", "3", ""])
+    assert r.columns == ["2031 Gross", "2031 Fees", "2031 Net", "2030 Gross", "2030 Net"]
+
+
+@pytest.mark.parametrize("names,heads,docling", [
+    # the year is the whole name; the change column has none
+    (["£'000", "£'000", "Change|%"], [("2031", 0, 0), ("2030", 1, 0)], ["2031 £'000", "2030 £'000", "Change %"]),
+    # a note column
+    (["Note", "Gross", "Net"], [("2031", 1, 0), ("2030", 2, 0)], ["Note", "2031 Gross", "2030 Net"]),
+    # one name has a year of its own on its only line
+    (["Baseline", "2032 Target", "Actual"], [("2031", 0, 0)], ["2031 Baseline", "2032 Target", "Actual"]),
+    # dates at several heights belong to the names under them
+    (["Exits", "Exits", "Other", "Other"], [("2031", 0, 1), ("2030", 1, 1), ("2031", 2, 0), ("2030", 3, 0)],
+     ["2031 Exits", "2030 Exits", "2031 Other", "2030 Other"]),
+])
+def test_headers_that_are_right_stay(names, heads, docling):
+    assert _placed(names, heads, docling, fills=[(0, 90, 600, 112, (150, 200, 180))]).columns == docling
+
+
+def test_a_year_inside_a_name_is_no_heading():
+    r = _placed(["Staff", "1994|Section", "Staff", "1994|Section"], [("31 March 2031", 1, 0), ("31 March 2030", 3, 0)],
+                ["31 March 2031 Staff", "31 March 2031 1994 Section", "31 March 2031 Staff", "31 March 2030 1994 Section"])
+    assert r.columns == ["31 March 2031 Staff", "31 March 2031 1994 Section",
+                         "31 March 2030 Staff", "31 March 2030 1994 Section"]
+
+
+def test_row_names_in_the_first_column_get_no_year():
+    r = _placed(["Share|of time", "Staff", "Staff"], [("2031", 1, 0), ("2030", 2, 0)],
+                ["Share of time", "2031 Staff", "2030 Staff"], values=["50%", "4", "3"], label="")
+    assert r.columns == ["Share of time", "2031 Staff", "2030 Staff"]
