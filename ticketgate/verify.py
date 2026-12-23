@@ -831,6 +831,24 @@ def _match_row_cells(row: dict, col_header: str) -> tuple[list[dict], bool]:
     return [], False
 
 
+_YEAR = re.compile(r"\b(?:19|20)\d\d\b")
+# the year of a law, of a person's time in office, or a comparison '(2030: 19%)' is not the year of the row's values
+_OTHER_YEAR = re.compile(r"\b(?:act|regulations?|order|section|until|since|from|formerly)\b|\(\s*(?:19|20)\d\d\s*:", re.I)
+_DATE_PART = re.compile(r"\d+|(?:jan|feb|mar|apr|may|jun|jul|aug|sept?|oct|nov|dec)[a-z]*")
+
+
+def _row_names_period(np_want: str, cell: dict, row: dict) -> bool:
+    """The period is the one date in the row's name ('FY 2031', 'Balance at 1 April 2030') and the column has no year."""
+    label = row["meta"]["row_label"] or ""
+    if _YEAR.search(cell["column"]) or not _YEAR.search(np_want) or _OTHER_YEAR.search(label):
+        return False
+    name = f" {norm_period(label)} "
+    if len(set(_YEAR.findall(name))) != 1 or f" {np_want} " not in name:
+        return False
+    before, after = name.split(f" {np_want} ", 1)
+    return not any(_DATE_PART.fullmatch(t) for t in before.split()[-1:] + after.split()[:1])
+
+
 def _period_matches_cell(period_raw: str, cell: dict, row: dict, meta: dict) -> tuple[bool, bool]:
     """Returns (ok, used_token_fallback) for a single-column period check."""
     np_want = norm_period(period_raw)
@@ -845,6 +863,8 @@ def _period_matches_cell(period_raw: str, cell: dict, row: dict, meta: dict) -> 
     p_toks = [tok for tok in np_want.split() if tok not in _PERIOD_FILLER]
     if not p_toks:
         return False, False
+    if _row_names_period(np_want, cell, row):
+        return True, False
     all_where = where + " " + " ".join(norm_period(str(x["column"])) for x in _cells(row))
     where_set = set(where.split())
     all_set = set(all_where.split())

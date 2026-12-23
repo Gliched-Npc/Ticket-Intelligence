@@ -1873,3 +1873,23 @@ def test_a_space_as_thousands_separator_is_one_value():
     # a flattened row "9 240 8 100" can be read as 9240 or 8100: both are kept for matching a quote
     sp = V.spaced_values("Control of major hazards 9 240 8 100")
     assert Decimal("9240") in sp and Decimal("8100") in sp
+
+
+# --- the year of a value may be printed in its row name ------------------------------
+
+@pytest.mark.parametrize("period, label, column, ok", [
+    ("FY 2031", "FY 2031", "Payments", True),
+    ("1 April 2030", "Carrying value at 1 April 2030", "Loans", True),
+    ("2030/31", "Costs in 2030/31", "Total", True),
+    ("FY 2031", "FY 2032", "Payments", False),
+    ("1 April 2030", "Balance at 1 April 2030", "2031/32", False),            # the column has its own year
+    ("2030", "Balance at 31 March 2030", "Total", False),                    # a date is not the whole year
+    ("2030", "Costs in 2030/31", "Total", False),
+    ("2030", "Depots Act 2030", "Total", False),
+    ("27 July 2030", "Director (until 27 July 2030)", "Pay", False),
+    ("2030", "Tax at 25% (2030: 19%)", "Total", False),                      # last year's figure beside this year's
+    ("2030", "Depots opened in 2030 and 2031", "Total", False)])
+def test_period_in_the_row_name(period, label, column, ok):
+    from ticketgate import verify as V
+    row = {"meta": {"row_label": label, "cells": [{"column": column, "raw": "5"}]}}
+    assert V._period_matches_cell(period, row["meta"]["cells"][0], row, {"title": "Depots"})[0] is ok
