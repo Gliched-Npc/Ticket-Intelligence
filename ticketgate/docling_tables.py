@@ -8,9 +8,11 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import subprocess
 import tempfile
 
+from ticketgate import docmodel as D
 from ticketgate.db import PROJECT_ROOT
 
 DEFAULT_PYTHON = os.path.join(PROJECT_ROOT, "work", ".venv-docling", "Scripts", "python.exe")
@@ -55,3 +57,99 @@ def read_tables(pdf: bytes, n_pages: int, *, python: str = DEFAULT_PYTHON, scrip
         with open(out, encoding="utf-8") as fh:
             got = json.load(fh)
     return f"docling {got['version']}", {int(p): ts for p, ts in got["tables"].items()}
+
+
+# ---------------------------------------------------------------------------
+# Docling's cells -> a reading of the document model
+# ---------------------------------------------------------------------------
+
+def _is_number(text: str) -> bool:
+    return "number" in D.parse_number(text)[0] and not D.is_period_label(text)
+
+
+def _core(token: str) -> str:
+    return re.sub(r"^\D+|\D+$", "", token)
+
+
+def _verified(text: str, page_cores: set[str]) -> bool:
+    """Every number of a cell must be printed on the page as it stands. Rows read as one cell glue two numbers
+    ('8,892' + '6,836'). Cells with words in them are not values and are not checked."""
+    if any(ch.isalpha() for ch in text):
+        return True
+    return all(c in page_cores for c in map(_core, text.split()) if c)
+
+
+def _header_rows(grid: list[list[str]], marked: list[bool]) -> int:
+    """Rows at the top that belong to the header: the ones Docling marked, then rows of units or periods only.
+    Without a marked row: rows of column names over columns of numbers."""
+    n = next((i for i, m in enumerate(marked) if not m), len(marked))
+
+    def period_or_unit(t: str) -> bool:
+        return D.is_period_label(t) or D.find_unit([t])[0] is not None and not _is_number(t)
+
+    def is_header(row: list[str]) -> bool:
+        filled = [t for t in row[1:] if t]
+        if not filled or any(_is_number(t) for t in filled):
+            return False
+        if all(period_or_unit(t) for t in filled):
+            return True
+        return not any(marked) and len(row) > 2 and 2 * len(filled) >= len(row) - 1
+
+    k = n
+    while k < len(grid) and is_header(grid[k]):
+        k += 1
+    return k if any(_is_number(t) for row in grid[k:] for t in row) else n
+
+
+def to_reading(table: dict, page_words: set[str], reader: str) -> D.Reading:
+    n_rows, n_cols = table["n_rows"], table["n_cols"]
+    grid = [[""] * n_cols for _ in range(n_rows)]
+    names: list[list[tuple[int, str]]] = [[] for _ in range(n_cols)]
+    marked = [False] * n_rows
+    for c in table["cells"]:
+        text = D.clean_text(c["text"])
+        grid[c["r0"]][c["c0"]] = text
+        for r in range(c["r0"], c["r1"]):
+            marked[r] = marked[r] or c["header"]
+        for k in range(c["c0"], c["c1"]):             # a merged header cell names every column under it
+            names[k].append((c["r0"], text))
+    n_head = _header_rows(grid, marked)
+    header: list[str | None] = []
+    for col in names:
+        parts: list[str] = []
+        for r, t in sorted(col):
+            if r < n_head and t and t not in parts:
+                parts.append(t)
+        header.append(" ".join(parts) or None)
+    body = [row for row in grid[n_head:] if any(row)]
+
+    def mostly_text(k: int) -> bool:
+        filled = [row[k] for row in body if row[k]]
+        words = sum(any(ch.isalpha() for ch in t) or (k == 0 and D.is_period_label(t)) for t in filled)
+        return 2 * words > len(filled)
+
+    first = next((k for k in range(n_cols) if mostly_text(k)), None)
+    label_cols = [] if first is None else [first]
+    if first is not None and first + 1 < n_cols and header[first + 1] is None and mostly_text(first + 1):
+        label_cols.append(first + 1)
+    value_cols = [k for k in range(n_cols) if k not in label_cols]
+    columns = [header[k] for k in value_cols]
+    cores = {_core(w) for w in page_words}
+    rows = []
+    for row in body:
+        cells, flags = [], []
+        for k in value_cols:
+            t = row[k]
+            if t and not _verified(t, cores):
+                cells.append(D.Cell(raw=None, kinds=["unverified"]))
+                flags.append(f"unverified_cell: {header[k] or 'header unknown'}: {t}")
+            else:
+                kinds, value = D.parse_number(t)
+                cells.append(D.Cell(raw=t or None, kinds=kinds, value=value))
+        rows.append(D.Row(label=" ".join(row[k] for k in label_cols if row[k]), cells=cells, flags=flags))
+    reading = D.Reading(name="text_layer", reader=reader, provenance=D.PROV_TEXT_LAYER, columns=columns,
+                        label_header=header[first] if first is not None else None,
+                        headers_complete=all(columns), rows=rows, arithmetic="NOT_CHECKABLE")
+    reading.arithmetic = D.check_total_rows(reading)
+    reading.passes = reading.arithmetic != "FAIL"
+    return reading

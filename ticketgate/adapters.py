@@ -357,7 +357,9 @@ class NativeTextAdapter:
         self.column_gap_em = column_gap_em
         self.heading_ratio = heading_ratio
 
-    def build(self, pdf_bytes: bytes) -> D.Document:
+    def build(self, pdf_bytes: bytes, tables: tuple[str, dict[int, list[dict]]] | None = None) -> D.Document:
+        """tables: what docling_tables.read_tables returned for this PDF. Then no table is made from the
+        spacing of the words; without it the spacing rules find the tables."""
         import pypdfium2 as pdfium
         import pypdfium2.raw as pdfium_c
 
@@ -394,7 +396,8 @@ class NativeTextAdapter:
                     pg.notes.append("no usable text layer: OCR needed, not available in this adapter")
                 elif words:
                     figs = self._figures(page, pdfium_c, w, h, pg)
-                    pg.blocks = self._page_blocks(i + 1, words, figs, w)
+                    page_tables = None if tables is None else tables[1][i + 1] if i + 1 in tables[1] else []
+                    pg.blocks = self._page_blocks(i + 1, words, figs, w, page_tables, tables[0] if tables else None)
                     _attach_captions(pg.blocks, [w, h])
                 else:
                     pg.blank = True
@@ -410,7 +413,8 @@ class NativeTextAdapter:
         _number_and_label_pages(pages)
         return D.Document(document_key=sha, source_sha256=sha, adapter="native_text",
                           adapter_version=NATIVE_VERSION, n_pages=len(pages), pages=pages,
-                          binding={"kind": "native_text", "source_sha256": sha})
+                          binding={"kind": "native_text", "source_sha256": sha,
+                                   **({"table_reader": tables[0]} if tables else {})})
 
     # -- characters -> words ------------------------------------------------------
     def _words(self, page, tp, pdfium_c) -> list[_Seg]:
@@ -486,44 +490,77 @@ class NativeTextAdapter:
 
     # -- page: XY-cut leaves -> lines -> blocks ---------------------------------
     def _page_blocks(self, page_no: int, words: list[_Seg], figs: list[list[float]],
-                     page_w: float) -> list[D.Block]:
+                     page_w: float, tables: list[dict] | None = None, reader: str | None = None) -> list[D.Block]:
         if not words and not figs:
             return []
+        page_words = {x.text for x in words}
+        table_words: list[list[_Seg]] = [[] for _ in tables or []]
         body = statistics.median(x.size for x in words) if words else 10.0
         # words inside an embedded figure belong to the figure, not the text flow
         fig_words: list[list[_Seg]] = [[] for _ in figs]
         flow: list[_Seg] = []
         for wd in words:
             cx, cy = (wd.x0 + wd.x1) / 2.0, (wd.top + wd.bottom) / 2.0
+            t = next((t for t, tb in enumerate(tables or []) if _inside((cx, cy), tb["bbox"], pad=1.0)), None)
+            if t is not None:
+                table_words[t].append(wd)
+                continue
             k = next((k for k, f in enumerate(figs) if _inside((cx, cy), f, pad=0.0)), None)
             if k is None:
                 flow.append(wd)
             else:
                 fig_words[k].append(wd)
         items = [([wd.x0, wd.top, wd.x1, wd.bottom], wd.line) for wd in flow] + \
-                [(list(f), None) for f in figs]
+                [(list(f), None) for f in figs] + [(list(tb["bbox"]), None) for tb in tables or []]
         leaves = xy_cut(items, page_w, min_gutter=1.0 * body, min_vgap=0.5 * body,
                         piece_gap=self.column_gap_em * body, min_lines=2)
         counter = [0]
         out: list[D.Block] = []
         for leaf in leaves:
             by_line: dict[int, list[_Seg]] = {}
-            leaf_figs = []
+            leaf_figs, leaf_tables = [], []
             for i in leaf:
                 if i < len(flow):
                     by_line.setdefault(flow[i].line, []).append(flow[i])
-                else:
+                elif i < len(flow) + len(figs):
                     leaf_figs.append(i - len(flow))
+                else:
+                    leaf_tables.append(i - len(flow) - len(figs))
             lines = sorted((self._line(ws) for ws in by_line.values()),
                            key=lambda ln: (round(ln.top, 1), ln.x0))
             lines = _merge_offset_lines(lines)
-            blocks = self._blocks(page_no, lines, body, counter)
+            blocks = self._blocks(page_no, lines, body, counter, spacing_tables=tables is None)
             blocks += [self._figure_block(page_no, k, figs[k], fig_words[k]) for k in leaf_figs]
+            blocks += [self._docling_block(page_no, k, tables[k], table_words[k], page_words, reader)
+                       for k in leaf_tables]
             blocks.sort(key=lambda b: b.bbox[1])
             out.extend(blocks)
         for i, b in enumerate(out):
             b.order = i
+        if tables:
+            _title_tables(out, body)
         return out
+
+    @staticmethod
+    def _docling_block(page_no: int, k: int, table: dict, words: list[_Seg], page_words: set[str],
+                       reader: str) -> D.Block:
+        """A table Docling found, with the words of the page inside its box. The title is set by _title_tables."""
+        from ticketgate import docling_tables as DT
+        by_line: dict[int, list[_Seg]] = {}
+        for wd in words:
+            by_line.setdefault(wd.line, []).append(wd)
+        lines = sorted(by_line.values(), key=lambda ws: min(x.top for x in ws))
+        text = "\n".join(" ".join(x.text for x in sorted(ws, key=lambda s: s.x0)) for ws in lines)
+        reading = DT.to_reading(table, page_words, reader)
+        data = D.TableData(table_key=f"p{page_no:04d}-t{k + 1:03d}", title=table["caption"], unit=None, unit_raw=None,
+                           unit_source=None, readings={"text_layer": reading}, selected="text_layer",
+                           primary="text_layer", alternate=None,
+                           quality_class=D.Q_STAGE1_ONLY if reading.passes else D.Q_FAILED,
+                           selection_rule="single reading from the text layer (Docling); numbers checked against "
+                                          "the page's words; arithmetic check on 'total' rows")
+        return D.Block(block_id=f"p{page_no:04d}-t{k + 1:03d}", kind=D.KIND_TABLE, label="text_layer_table",
+                       bbox=[float(v) for v in table["bbox"]], order=0, text=text, text_norm=D.clean_text(text),
+                       provenance=D.PROV_TEXT_LAYER, words=text.split(), table=data)
 
     def _figures(self, page, pdfium_c, w: float, h: float, pg: D.Page) -> list[list[float]]:
         """Embedded image regions big enough to be a figure (touching images
@@ -579,12 +616,13 @@ class NativeTextAdapter:
 
     # -- lines -> blocks --------------------------------------------------------
     def _blocks(self, page_no: int, lines: list[_Line], body: float,
-                counter: list[int]) -> list[D.Block]:
+                counter: list[int], spacing_tables: bool = True) -> list[D.Block]:
         """Blocks of one reading-order leaf; body is the page's body size and
         counter the page's block number, so ids run on across leaves."""
         if not lines:
             return []
         blocks: list[D.Block] = []
+        run_end = _table_run_end if spacing_tables else (lambda _lines, k: k)
         i = 0
         inherit: list[_Line] = []     # header lines of the statement so far: a later piece of it has the same columns
 
@@ -595,7 +633,7 @@ class NativeTextAdapter:
         while i < len(lines):
             ln = lines[i]
             # table: a run of >= 2 consecutive lines with >= 3 segments (short wrapped lines inside it included)
-            j = _table_run_end(lines, i)
+            j = run_end(lines, i)
             if j - i >= 2:
                 title_line = None
                 prev = lines[i - 1] if i > 0 else None
@@ -652,7 +690,7 @@ class NativeTextAdapter:
             while k < len(lines):
                 nxt = lines[k]
                 gap = nxt.top - lines[k - 1].bottom
-                if _table_run_end(lines, k) - k >= 2:
+                if run_end(lines, k) - k >= 2:
                     break
                 if nxt.size >= self.heading_ratio * body:
                     break
@@ -793,6 +831,21 @@ class NativeTextAdapter:
                              max(l.x1 for l in all_lines), max(l.bottom for l in all_lines)],
                        order=0, text=text, text_norm=D.clean_text(text),
                        provenance=D.PROV_TEXT_LAYER, words=text.split(), table=table)
+
+
+def _title_tables(blocks: list[D.Block], size: float) -> None:
+    """Title and unit of Docling's tables: its caption, else a one-line block just above the table, else the
+    label header, where a title inside the table's box ends up."""
+    for b in blocks:
+        if b.table is None:
+            continue
+        t, r = b.table, b.table.readings[b.table.primary]
+        above = [o for o in blocks if o.kind in (D.KIND_HEADING, D.KIND_PARAGRAPH) and "\n" not in o.text
+                 and min(o.bbox[2], b.bbox[2]) > max(o.bbox[0], b.bbox[0])
+                 and -0.5 * size <= b.bbox[1] - o.bbox[3] <= 2.0 * size]
+        t.title = t.title or (max(above, key=lambda o: o.bbox[3]).text if above else None) or r.label_header
+        t.unit, t.unit_raw = D.find_unit([D.clean_text(x or "") for x in [t.title, r.label_header, *r.columns]])
+        t.unit_source = "title_or_header" if t.unit else None
 
 
 def _number_and_label_pages(pages: list[D.Page]) -> None:
