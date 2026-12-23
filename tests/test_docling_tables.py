@@ -409,3 +409,12 @@ def test_row_names_in_the_first_column_get_no_year():
     r = _placed(["Share|of time", "Staff", "Staff"], [("2031", 1, 0), ("2030", 2, 0)],
                 ["Share of time", "2031 Staff", "2030 Staff"], values=["50%", "4", "3"], label="")
     assert r.columns == ["Share of time", "2031 Staff", "2030 Staff"]
+
+
+def test_curly_quotes_and_control_characters_do_not_hold_back_a_row():
+    grid = [["Line", "2031", "2030"], ["Directors' fees\x08", "12", "11"], ["Roads Crew", "5 6", "7 8"]]
+    lines = ["Line 2031 2030", "Directors’ fees 12 11", "Roads 5 7", "Crew 6 8"]
+    r = _read_lines(grid, lines)
+    assert DT.has_merged_rows(r)
+    assert [c.value for c in r.rows[0].cells] == [12, 11]
+    assert [c.value for c in r.rows[1].cells] == [None, None]

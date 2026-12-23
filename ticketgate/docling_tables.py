@@ -97,9 +97,15 @@ def _verified(text: str, page_cores: set[str]) -> bool:
 _SPACED = re.compile(r"\d \d{3}(?!\d)")
 
 
+def _plain(text: str) -> str:
+    """For comparing Docling's text with the page's: Docling writes curly quotes straight and keeps control characters."""
+    return "".join(ch for ch in D.clean_text(text.translate({0x2018: "'", 0x2019: "'", 0x201C: '"', 0x201D: '"'}))
+                   if ch.isprintable())
+
+
 def _printed_together(text: str, lines: list[list[str]]) -> bool:
     """The words of a cell stand next to each other on one printed line."""
-    want = [D.clean_text(t) for t in text.split()]
+    want = [_plain(t) for t in text.split()]
     return any(want == ln[i:i + len(want)] for ln in lines for i in range(len(ln)))
 
 
@@ -112,7 +118,8 @@ def _line_label(line: list[str]) -> tuple[str, list[str]]:
 def _on_its_line(label: str, texts: list[str], lines: list[list[str]]) -> bool:
     """The values of a row are printed on one line, that line's label is part of the row's label, and the rest
     of the row's label is not the label of another line with values."""
-    values = Counter(t for x in texts for t in x.split() if any(ch.isdigit() for ch in t))
+    label = _plain(label)
+    values = Counter(_plain(t) for x in texts for t in x.split() if any(ch.isdigit() for ch in t))
     if not values:
         return True
     for line in lines:
@@ -342,7 +349,7 @@ def to_reading(table: dict, page_words: set[str], reader: str, lines: list[list[
         unclear = any(not any(h in (header[k] or "") for h in headings) for k in unsure)
     columns = [header[k] for k in value_cols]
     cores = {_core(w) for w in page_words}
-    printed = [[D.clean_text(t) for t in ln] for ln in lines or []]
+    printed = [[_plain(t) for t in ln] for ln in lines or []]
 
     def glued(t: str) -> bool:
         if _glued(t):
