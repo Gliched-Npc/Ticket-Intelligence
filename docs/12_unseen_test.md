@@ -70,6 +70,7 @@ of 480 rows in 20 tables; DfT 40 rows in 10 tables; a few elsewhere. Counting on
 | unseen test (before the title-row fix) | 165 (82%) | **143 (71%)** |
 | after the title-row fix, not unseen | 186 (92%) | **164 (81%)** |
 | old reader | 29 (14%) | 29 (14%) |
+| 208 values of the 8 older reports | 195 (94%) | 191 (92%) |
 
 ## Questions and answers (24 Dec, code f24d622, no change during the test)
 38 questions with answers written first (`answer_keys/question_key.csv`, commit 8df2847), one email per report, loaded with
