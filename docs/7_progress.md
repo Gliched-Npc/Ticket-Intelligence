@@ -1361,3 +1361,12 @@ rendered page (scratchpad review2_*.md).
 right for 30%; the layout model plus existing rules or table models get 49-53%. No option is good
 enough as it is. Standard Docling, added later the same day, gets 92% at 0.3-0.6 s a page.
 Causes, method and limits: `docs/9_table_reader_comparison.md`.
+
+## 23 Dec: Docling reads the tables on text pages (branch `docling-tables`)
+
+Built (dbf5242, 4bb1346, ab581af, d24acc4): sideways pages upright; Docling worker in its own venv; number check;
+old reader as fallback. Suite: 1,152 passed, 1 skipped. 208-cell key: 93% through our code (old reader 30%).
+Fresh run of 3 reports: unknown headers 30-64% -> 0.5-4%. Details: `docs/9_table_reader_comparison.md`.
+Open: merged rows on dense tables (Montanaro p15); sum check over withheld cells and over continued tables;
+"note not found" false warnings; storage checks are the slowest step (DfT 936 s); about 15 s Docling start per PDF.
+Next: user checks the key; proof on 4 unopened reports (plan task 6).

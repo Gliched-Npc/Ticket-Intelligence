@@ -81,3 +81,44 @@ minutes for reports of 100 to 332 pages. Docling: see below.
 
 ## Tests the same day
 Backend, database, scanner and UI tests: no failures. One skip needs `work/extract_run`, which was deleted earlier.
+
+## Through the project's own code (branch `docling-tables`, commit `d24acc4`)
+Same 208 cells, key and rule, scored on the document model the project builds:
+
+| | Value found | Row right | Column right | All right |
+|---|---|---|---|---|
+| Our code with Docling | 99% | 94% | 98% | **93%** (194) |
+
+No page is worse than the old reader. Pass mark was 187. The key is still unchecked by a second person.
+Correction: Docling writes glued cells with a space (`8,892 6,836`); the earlier text here showed them without it.
+Both halves are printed on the page, so a words-only check misses them. The code now treats two values in
+one cell as unverified, and drops the values of a row with two such cells.
+
+### Fresh run, nothing frozen reused (batch `20261223T134045Z-a5af94`)
+| Report | Pages | Upload before | Upload now | Number cells with unknown header, before -> now | Unverified cells |
+|---|---|---|---|---|---|
+| Montanaro | 78 | 1.7 min | 4.7 min | 30% -> 3% | 23 |
+| GIAA | 114 | 6.6 min | 4.7 min | 64% -> 0.5% | 2 |
+| DfT | 332 | 24.8 min | 33.2 min | 59% -> 4% | 64 |
+
+Times vary between runs. For DfT, reading the text and tables took 214 s against 7 s before, about 0.6 s a page.
+The largest parts of the 33 minutes were the storage checks (936 s; 629 s before) and re-reading 69 cells for
+the document checks (593 s), not Docling.
+
+Pages that had a "table" before and none now: 15. Of the 11 looked at, the old tables were chart labels,
+a page of note numbers or empty rows; no real table was seen to be lost.
+
+### Document-check warnings
+| Report | Before | Now |
+|---|---|---|
+| DfT | 44 sums, 11 conflicts | 39 sums, 0 conflicts, 30 "note not found" |
+| GIAA | 2 sums, 5 "not found" | 0 |
+| Montanaro | 0 sums | 4 sums, 2 "not found", 1 "cell not read" |
+
+- **"Note not found" (DfT):** the check runs only when at least half of a document's notes are found. Before, 0%
+  were found, so it was silent; now 63% are, so it runs and reports headings it cannot recognise.
+- **Sums (DfT):** 6 pages warned before too, 5 are new, 7 are gone. Tables that continue from the page before
+  (150, 152, 165, 185) are summed without their first part; others mix balances and totals (259, 260).
+- **Montanaro page 15 is a real step back:** a dense 40-row sector table. Docling merged neighbouring rows; the
+  merged values are withheld, not stored wrongly, but the old reader read this page without sum warnings.
+  The sum check then adds up a column with withheld cells, which it should not do.
