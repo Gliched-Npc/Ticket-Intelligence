@@ -59,3 +59,51 @@ that prints its headings again lower down is warned (`heading_check`). 17 tables
 
 Still wrong: Peace Corps p50, two columns read as one by Docling, so "240 687" is stored as one number (240 and 687 on the page).
 The table is warned, the number itself is not.
+
+## Correction (24 Dec): the row score above is too kind
+The scorer accepted a row name found anywhere in the row. Where a table has a group column first ("Depreciation") and the
+row names in the second column, the reader stores the row without a name and puts the name in a value column. Woodland: 167
+of 480 rows in 20 tables; DfT 40 rows in 10 tables; a few elsewhere. Counting only the stored row name:
+
+| value, row and column | first said | strict |
+|---|---|---|
+| unseen test (before the title-row fix) | 165 (82%) | **143 (71%)** |
+| after the title-row fix, not unseen | 186 (92%) | **164 (81%)** |
+| old reader | 29 (14%) | 29 (14%) |
+
+## Questions and answers (24 Dec, code f24d622, no change during the test)
+38 questions with answers written first (`answer_keys/question_key.csv`, commit 8df2847), one email per report, loaded with
+`ingest_batch.py`, asked with `answer_ticket.py --provider gemini --reuse` (Flash-Lite). Montanaro is an older report.
+
+| report | right | no answer | other figure | not in the report: said so |
+|---|---|---|---|---|
+| Montanaro | 4/5 | 1 | 0 | 1/1 |
+| Peace Corps | 5/8 | 3 | 0 | 1/1 |
+| Woodland | 4/6 | 1 | 1 | 1/1 |
+| NHS | 5/8 | 3 | 0 | 1/1 |
+| **asked** | **18/27 (67%)** | **8** | **1** | **4/4** |
+| Anna Maria | not loaded, 7 questions could not be asked | | | |
+
+Other figure: Woodland 3, "total costs" 81.4m on p63; the answer gives total expenditure 69.5m (p62). Both are printed; the question
+can be read either way. Four right answers are marked "partly"; two of them for conflicts that are not real (Montanaro 2, 4).
+
+### Why there was no answer
+In 7 of the 8 the model's first answer had the right number. Our check rejected it and the repair call then gave up.
+
+| cause | questions |
+|---|---|
+| lower half of a two-year table is stored under the first year, so the check cannot find the year | Montanaro 1, Peace Corps 6, NHS 6 |
+| the year is in the row name ("FY 2025", "at 1 April 2022"); the check looks only at column, title and section | Peace Corps 3, NHS 8 |
+| row stored without its name (see the correction above) | Woodland 1 |
+| two numbers joined in one cell ("240 687"): refusing is right | Peace Corps 8 |
+| first answer came from another table: refusing is right | NHS 4 |
+
+The two-year tables gave no wrong year in 10 questions: 6 right, 4 without an answer.
+
+### Loading
+- Anna Maria failed: the PDF is encrypted (opens without a password). `work/extract/controller.py` counts pages with pypdf, which needs
+  the `cryptography` package; it is missing in `work/.venv`. Only PDFs with a page that needs OCR reach this. Bay Lake and Bankers are
+  encrypted too.
+- NHS: 121 contradictions reported; 120 compare the Group table with the Trust table of the same note (p161-170). False alarms.
+  They make the check take 10.5 minutes, at loading and again when questions are asked.
+- No answer of the 31 was delivered from the database; all went through search (RAG). Not traced yet.

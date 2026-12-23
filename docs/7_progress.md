@@ -1392,3 +1392,8 @@ Next: user decides on the title-row fix; questions-and-answers test; a scanned r
 Headings under a title bar are kept (native-text/7); 21 of 21 such misses fixed, nothing changed in the 8 older reports.
 Tables that print their headings again lower down (often last year's half) are now warned: 17 tables in 12 reports.
 Not done: splitting those tables. Details: `docs/12_unseen_test.md`.
+
+### Questions test (f24d622, no code change)
+18 of 27 right (67%), 8 without an answer, 1 other figure, 4 of 4 "not in the report" right. 6 good first answers were lost to our own check.
+Anna Maria did not load (encrypted PDF). NHS: 120 false contradictions (Group against Trust). No answer came from the database.
+Table score corrected: unseen 71% (not 82%), after the fix 81% (not 92%): row names in a second column are lost. `docs/12_unseen_test.md`.
