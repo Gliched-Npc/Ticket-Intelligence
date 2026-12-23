@@ -3,8 +3,11 @@ where the words of a page go. Made-up names and values."""
 
 from __future__ import annotations
 
+import importlib
+
 import pytest
 
+import make_fixtures as F
 from test_native_scaled_text import _scaled_pdf
 from ticketgate import adapters as A
 from ticketgate import docling_tables as DT
@@ -70,9 +73,35 @@ def test_glued_number_is_not_a_value(glued):
     assert r.rows[0].cells[1].value == 6836
 
 
-def test_two_numbers_in_one_cell_are_no_value():
-    cell = _read([["", "2031", "2030"], ["Depots", "8,892 6,836", "5"]]).rows[0].cells[0]
-    assert cell.value is None
+@pytest.mark.parametrize("text", ["8,892 6,836", "6,752 -", "- (3,034)", "£'000 2,724", "£000 2,724", "0.47 0.47"])
+def test_two_cells_read_as_one_are_no_value(text):
+    r = _read([["", "2031", "2030"], ["Depots", text, "5"], ["Roads", "7", "9"]])
+    assert (r.rows[0].cells[0].raw, r.rows[0].cells[0].kinds) == (None, ["unverified"])
+    assert r.rows[0].cells[1].value == 5 and r.rows[1].flags == []
+
+
+@pytest.mark.parametrize("text", ["£0 - £25,000", "10-15 (20-25)", "16 999", "(10 277 )", "5 %", "£ 300", "< £10", "1.1 *", "-"])
+def test_ranges_and_spaced_numbers_are_one_cell(text):
+    r = _read([["", "2031", "2030"], ["Depots", text, "5"], ["Roads", "7", "9"]])
+    assert r.rows[0].cells[0].raw == text and r.rows[0].flags == []
+
+
+def test_two_rows_read_as_one_give_no_values():
+    r = _read([["", "2031", "2030", "2029"], ["North South", "5 7", "6 8", "9"], ["East", "1", "2", "3"]])
+    assert [c.raw for c in r.rows[0].cells] == [None] * 3 and len(r.rows[0].flags) == 3
+    assert [c.value for c in r.rows[1].cells] == [1, 2, 3]
+
+
+def test_units_stuck_to_two_values_do_not_drop_the_row():
+    r = _read([["", "2031", "2030", "2029"], ["North", "£000 5", "£000 6", "9"], ["East", "1", "2", "3"]])
+    assert [c.raw for c in r.rows[0].cells] == [None, None, "9"]
+
+
+def test_unlabelled_subtotals_are_counted_once():
+    grid = [["", "2031", "2030"], ["Fees", "5", "4"], ["Sales", "3", "2"], ["", "8", "6"], ["Loans", "2", "1"],
+            ["Deposits", "-", "3"], ["", "2", "4"], ["Total", "10", "10"]]
+    assert _read(grid).arithmetic == "PASS"
+    assert _read(grid[:-1] + [["Total", "11", "10"]]).arithmetic == "FAIL"
 
 
 def test_leading_number_column_keeps_label():
@@ -148,3 +177,34 @@ def test_title_inside_the_header_cell_is_kept():
     t = dict(_table(grid), bbox=[70, 140, 450, 216])
     table = next(b.table for b in _page([t]).pages[0].blocks if b.table)
     assert table.title == "Table 9: Gizmo costs (£000) Item" and table.unit_raw == "£000"
+
+
+# --- which reader a build uses -----------------------------------------------------
+
+@pytest.fixture
+def bi():
+    return importlib.import_module("scripts.build_index")
+
+
+def test_docling_used_is_reported(bi, monkeypatch):
+    seen = []
+    monkeypatch.setattr(bi.DT, "read_tables", lambda pdf, n: seen.append(n) or ("docling x", {1: [_boxed()]}))
+    doc, reader = bi.text_document(_scaled_pdf(LINES))
+    (t,) = [b.table for _, b in doc.blocks() if b.table]
+    assert (reader, seen) == ("docling x", [1]) and t.readings[t.primary].reader == "docling x"
+    assert doc.binding["table_reader"] == "docling x"
+
+
+def test_docling_failure_falls_back(bi, monkeypatch, capsys):
+    def fail(pdf, n):
+        raise DT.DoclingError("no result within 1s")
+    monkeypatch.setattr(bi.DT, "read_tables", fail)
+    pdf = _scaled_pdf(LINES)
+    doc, reader = bi.text_document(pdf)
+    assert reader == "spacing rules: no result within 1s" and "Docling not used" in capsys.readouterr().err
+    assert doc.model_sha256() == A.NativeTextAdapter().build(pdf).model_sha256()
+
+
+def test_fully_scanned_pdf_skips_docling(bi, monkeypatch):
+    monkeypatch.setattr(bi.DT, "read_tables", lambda *a: pytest.fail("called"))
+    assert bi.text_document(F.ferry_scan_pdf())[1].startswith("none")

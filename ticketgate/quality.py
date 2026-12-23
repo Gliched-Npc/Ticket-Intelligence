@@ -972,36 +972,6 @@ def _fmt(x: float) -> str:
     return f"{x:,.2f}".rstrip("0").rstrip(".")
 
 
-def _collapsed_sum(values: list[float]) -> float:
-    """Sum of a column's values where a value equal to the sum of the two or
-    more items just above it is their subtotal and replaces them (a balance
-    sheet's 'net current assets', 'income from investments' over its parts)."""
-    items: list[float] = []
-    for v in values:
-        for k in range(2, len(items) + 1):
-            if abs(sum(items[-k:]) - v) <= 0.5:
-                del items[-k:]
-                break
-        items.append(v)
-    return sum(items)
-
-
-def _subtotals_explain(rd, x: dict) -> bool:
-    """The failed total adds up once subtotals above it are counted once. Its
-    block starts after the previous total row, or at it ('Total', 'Less
-    recoveries', 'Total net costs'); either start may explain it."""
-    fresh, running = [], []
-    for r in rd.rows[:x["row"]]:
-        has = x["column"] < len(r.cells) and r.cells[x["column"]].value is not None
-        if D.clean_text(r.label).lower().startswith("total"):
-            fresh, running = [], ([r.cells[x["column"]].value] if has else [])
-            continue
-        if has:
-            fresh.append(r.cells[x["column"]].value)
-            running.append(r.cells[x["column"]].value)
-    return any(len(v) >= 2 and abs(_collapsed_sum(v) - x["stated"]) <= 0.5 for v in (fresh, running))
-
-
 def arithmetic_issues(chunks: list[dict]) -> list[dict]:
     """Total rows that do not add up: a stored reading status FAIL (the
     extraction's own check, which knows subtotals), pointed at the failing
@@ -1025,8 +995,8 @@ def arithmetic_issues(chunks: list[dict]) -> list[dict]:
             resum = D.total_row_checks(rd)
             located = [x for x in resum if not x["ok"] and failing]
             checks = [x for x in located if x["sum"] != 0 and abs(x["sum"] - 2 * x["stated"]) > 0.5
-                      and not _subtotals_explain(rd, x)]
-            if resum and all(x["ok"] or _subtotals_explain(rd, x) for x in resum):
+                      and not D.subtotals_explain(rd, x)]
+            if resum and all(x["ok"] or D.subtotals_explain(rd, x) for x in resum):
                 failing = []               # every total adds up, or is a subtotal counted twice
             groups = D.group_subtotal_rows(rd.rows)      # counted once, through their rows
             for x in D.ratio_columns(rd):

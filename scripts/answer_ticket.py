@@ -360,6 +360,9 @@ def run_build(ticket: str, user: str, database: str, frozen: list[str], embedder
     i = p.stdout.rindex('{\n "build_id"')
     out = json.loads(p.stdout[i:])
     rep = json.load(open(os.path.join(PROJECT_ROOT, out["run_dir"], "report.json"), encoding="utf-8"))
+    for reader in rep["table_reader"].values() if "table_reader" in rep else []:
+        if reader.startswith("spacing rules"):
+            log(f"WARNING tables: Docling was not used, the older, less accurate reader was ({reader[15:]})")
     return out["build_id"], rep
 
 
@@ -388,6 +391,7 @@ def conservation_summary(rep: dict | None) -> dict:
                                                        "max_abs_diff") if k in rep["m5_embed"]},
             "storage": {"readback": rep["m6_store"]["readback"], "identities": rep["m6_store"]["identities"],
                         "hnsw_recall_at_10": rep["m6_store"]["hnsw_recall_at_10"]["recall_mean"]},
+            "table_reader": rep["table_reader"] if "table_reader" in rep else None,
             "frozen_verify": rep["frozen_verify"] if "frozen_verify" in rep else None}
 
 

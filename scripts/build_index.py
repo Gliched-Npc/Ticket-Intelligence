@@ -40,6 +40,7 @@ from ticketgate import conservation as K  # noqa: E402
 from ticketgate import db  # noqa: E402
 from ticketgate import docmodel as D  # noqa: E402
 from ticketgate import embedding as E  # noqa: E402
+from ticketgate import docling_tables as DT  # noqa: E402
 from ticketgate import isolated as Iso  # noqa: E402
 from ticketgate import lanes as Lanes  # noqa: E402
 from ticketgate import quoted as Q  # noqa: E402
@@ -73,6 +74,20 @@ def alternative_of(p: C.EmailPart, parts: list[C.EmailPart]) -> C.EmailPart | No
         return None
     sib = [q for q in parts if q.parent_part_id == p.parent_part_id and q.declared_type == "text/plain"]
     return sib[0] if sib else None
+
+
+def text_document(data: bytes) -> tuple[D.Document, str]:
+    """The text-layer document of a PDF and the table reader used. Docling reads the tables; if it fails, the
+    spacing rules do, and the reader says why. A PDF with no page of text has no tables to read here."""
+    scan = Iso.pages_needing_ocr(data, A.NativeTextAdapter().min_chars)
+    if len(scan["pages_needing_ocr"]) == scan["n_pages"]:
+        return Iso.native_document(data), "none: no page has text"
+    try:
+        tables = DT.read_tables(data, scan["n_pages"])
+    except DT.DoclingError as e:
+        print(f"tables: Docling not used ({e}); the older spacing rules read them", file=sys.stderr)
+        return Iso.native_document(data), f"spacing rules: {e}"
+    return Iso.native_document(data, tables), tables[0]
 
 
 def write_json(path: str, obj) -> None:
@@ -120,6 +135,7 @@ def main() -> int:
         parts, messages = tk["parts"], tk["messages"]
         frozens = [A.FrozenRunAdapter(d) for d in args.frozen_run]
         report["frozen_verify"] = {}
+        report["table_reader"] = {}
         for fr, d in zip(frozens, args.frozen_run):
             report["frozen_verify"][d] = fr.verify()
         bound_runs: set[str] = set()
@@ -149,12 +165,13 @@ def main() -> int:
                     doc = match[0][0].build(data)
                     bound_runs.add(match[0][1])
                     try:                              # text pages of an OCR-routed PDF get the text-layer reader
-                        A.text_pages_from_layer(doc, Iso.native_document(data))
+                        native, report["table_reader"][p.part_id] = text_document(data)
+                        A.text_pages_from_layer(doc, native)
                     except Iso.IsolatedFailure as e:
                         report.setdefault("text_layer_pages", {})[p.part_id] = f"not used: {e}"
                 else:
                     try:
-                        doc = Iso.native_document(data)      # isolated worker with a deadline
+                        doc, report["table_reader"][p.part_id] = text_document(data)
                     except Iso.IsolatedFailure as e:
                         unread[p.part_id] = f"not read: {e}"
                         del data

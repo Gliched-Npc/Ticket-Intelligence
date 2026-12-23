@@ -167,5 +167,5 @@ def test_a_pdf_whose_isolated_extraction_fails_is_recorded_not_read(pg, tmp_path
     for name in ("risk_note.pdf", "statement.png"):            # both are PDFs by their bytes
         mine = [r for r in rows if str(r["part_id"]) == files[name]]
         assert len(mine) == 1 and mine[0]["kind"] == C.K_ATTACHMENT, name
-        assert "not read: text-layer extraction: timeout" in mine[0]["text"], mine[0]["text"]
+        assert "not read: scanned-page check: timeout" in mine[0]["text"], mine[0]["text"]
         assert F.AMBER_PDF_TEXT not in mine[0]["text"]

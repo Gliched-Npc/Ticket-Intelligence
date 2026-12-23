@@ -458,11 +458,43 @@ def total_row_checks(reading: Reading) -> list[dict]:
     return out
 
 
+def _collapsed_sum(values: list[float]) -> float:
+    """Sum of a column's values where a value equal to the sum of the two or
+    more items just above it is their subtotal and replaces them (a balance
+    sheet's 'net current assets', 'income from investments' over its parts)."""
+    items: list[float] = []
+    for v in values:
+        for k in range(2, len(items) + 1):
+            if abs(sum(items[-k:]) - v) <= 0.5:
+                del items[-k:]
+                break
+        items.append(v)
+    return sum(items)
+
+
+def subtotals_explain(rd, x: dict) -> bool:
+    """The failed total adds up once subtotals above it are counted once. Its
+    block starts after the previous total row, or at it ('Total', 'Less
+    recoveries', 'Total net costs'); either start may explain it."""
+    fresh, running = [], []
+    for r in rd.rows[:x["row"]]:
+        cell = r.cells[x["column"]] if x["column"] < len(r.cells) else None
+        value = None if cell is None else 0.0 if "dash_empty" in cell.kinds else cell.value
+        if clean_text(r.label).lower().startswith("total"):
+            fresh, running = [], ([value] if value is not None else [])
+            continue
+        if value is not None:
+            fresh.append(value)
+            running.append(value)
+    return any(len(v) >= 2 and abs(_collapsed_sum(v) - x["stated"]) <= 0.5 for v in (fresh, running))
+
+
 def check_total_rows(reading: Reading) -> str:
     """Generic arithmetic check: a row labelled 'total...' should equal the
     sum of the value rows above it (since the previous total). PASS if every
-    checkable total agrees, FAIL if any disagrees, NOT_CHECKABLE otherwise."""
+    checkable total agrees, FAIL if any disagrees, NOT_CHECKABLE otherwise.
+    A total that agrees once unlabelled subtotals are counted once agrees."""
     checks = total_row_checks(reading)
     if not checks:
         return "NOT_CHECKABLE"
-    return "PASS" if all(c["ok"] for c in checks) else "FAIL"
+    return "PASS" if all(c["ok"] or subtotals_explain(reading, c) for c in checks) else "FAIL"

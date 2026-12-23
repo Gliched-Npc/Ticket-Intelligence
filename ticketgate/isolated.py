@@ -48,9 +48,9 @@ def call(fn, args: tuple, what: str, timeout_s: float | None = None):
 
 # --- the work done inside the worker (top-level so spawn can pickle it) -------------
 
-def _native_document(data: bytes):
+def _native_document(data: bytes, tables=None):
     from ticketgate import adapters as A
-    return A.NativeTextAdapter().build(data)
+    return A.NativeTextAdapter().build(data, tables)
 
 
 def _pages_needing_ocr(data: bytes, min_chars: int) -> dict:
@@ -71,8 +71,8 @@ def _pages_needing_ocr(data: bytes, min_chars: int) -> dict:
 
 # --- what the pipeline calls --------------------------------------------------------
 
-def native_document(data: bytes, timeout_s: float | None = None):
-    return call(_native_document, (data,), "text-layer extraction", timeout_s)
+def native_document(data: bytes, tables=None, timeout_s: float | None = None):
+    return call(_native_document, (data, tables), "text-layer extraction", timeout_s)
 
 
 def pages_needing_ocr(data: bytes, min_chars: int, timeout_s: float | None = None) -> dict:

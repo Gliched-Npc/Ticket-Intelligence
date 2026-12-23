@@ -71,9 +71,22 @@ def _core(token: str) -> str:
     return re.sub(r"^\D+|\D+$", "", token)
 
 
+_CURRENCY_UNIT = re.compile(r"[£$€]\s?['’]?000s?")
+
+
+def _glued(text: str) -> bool:
+    """Two printed cells read as one ('8,892 6,836', '6,752 -', "£'000 2,724"). A range ('£0 - £25') is one cell."""
+    if any(ch.isalpha() for ch in text) or "number" in D.parse_number(text)[0]:
+        return False
+    toks = re.sub(r"([£$€]) |(\S) (?=%)", r"\1\2", text).split()
+    kinds = ["-" if D.parse_number(t)[0] == ["dash_empty"] else
+             "n" if _CURRENCY_UNIT.fullmatch(t) or "number" in D.parse_number(t)[0] else "" for t in toks]
+    return sum(k != "" for k in kinds) >= 2 and kinds != ["n", "-", "n"]
+
+
 def _verified(text: str, page_cores: set[str]) -> bool:
-    """Every number of a cell must be printed on the page as it stands. Rows read as one cell glue two numbers
-    ('8,892' + '6,836'). Cells with words in them are not values and are not checked."""
+    """Every number of a cell must be printed on the page as it stands. Cells with words in them are not
+    values and are not checked."""
     if any(ch.isalpha() for ch in text):
         return True
     return all(c in page_cores for c in map(_core, text.split()) if c)
@@ -138,9 +151,10 @@ def to_reading(table: dict, page_words: set[str], reader: str) -> D.Reading:
     rows = []
     for row in body:
         cells, flags = [], []
+        two_rows = sum(_glued(row[k]) and not _CURRENCY_UNIT.match(row[k]) for k in value_cols) >= 2   # no sure label
         for k in value_cols:
             t = row[k]
-            if t and not _verified(t, cores):
+            if t and (two_rows or _glued(t) or not _verified(t, cores)):
                 cells.append(D.Cell(raw=None, kinds=["unverified"]))
                 flags.append(f"unverified_cell: {header[k] or 'header unknown'}: {t}")
             else:
