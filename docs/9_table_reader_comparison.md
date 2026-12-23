@@ -122,3 +122,32 @@ a list of note numbers or no rows at all; no real table was seen among them.
 - **Montanaro page 15 is a real step back:** a dense 40-row sector table. Docling merged neighbouring rows; the
   merged values are withheld, not stored wrongly, but the old reader read this page without sum warnings.
   The sum check then adds up a column with withheld cells, which it should not do.
+
+## Fixes 1 to 3 and the second fresh run (batch `20261223T150920Z-7f7194`)
+| Report | Upload before -> now | Sum warnings | "Note not found" |
+|---|---|---|---|
+| Montanaro | 4.7 -> 3.4 min | 4 -> 0 | 2 -> 0 |
+| GIAA | 4.7 -> 4.2 min | 0 | 0 |
+| DfT | 33.2 -> 24.4 min | 39 -> 4 | 30 -> 0 |
+
+208-cell key: 93% (194), unchanged. Suite with slow and clamd tests: 1,169 passed, 1 skipped.
+The 4 DfT warnings left match the printed numbers: p298 a printed sign, p312 a total 356 off its two sections,
+p185 and p315 off by 1 (probably rounding).
+Injection test: 337 totals that agreed were each changed; the old check caught 337, the new one 333. The 4 are
+"Total revenue" rows (p259, p260), which are not sums of the rows above.
+
+Bugs found in the Docling wiring and fixed: values stored under another row's label without a flag (DfT p237);
+two cells `55 966` stored as 55,966; correct note lists held back; text above and below a table joined into one
+heading (GIAA p107); continued tables never linked on text pages.
+
+### Open
+- **Wrong year on a column.** Docling stretches a year heading over one column too many: DfT p185 has 2022-23
+  values under "2023-24". 28 tables have a repeated dated column name (27 DfT, 1 Montanaro p51), 350 values
+  under those names. p185 was compared with the page; the others were not. Such a table gets an "ambiguous" warning, but
+  the wrong year is stored and can be used in an answer.
+- DfT p237 has no usable values in its merged rows: both readers fail on it, so they are held back.
+- The merged-row check needs two values glued in one cell. A merge without that sign is not seen.
+- A wrong "Total" directly under a single confirmed subtotal is no longer flagged.
+- 4 of 26 page-to-page links join a similar but separate table (p243, 245, 286, 287). It is a search hint only.
+- Slow storage check (DfT 985 of 1,466 s): `tg.read_embeddings` gets a row-by-row plan because the tables are not
+  analysed after the load. 965 rows took 28 s; 4,317 rows with fresh statistics took 2 s. Not fixed.

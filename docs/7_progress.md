@@ -1370,3 +1370,8 @@ Fresh run of 3 reports: unknown headers 30-64% -> 0.5-4%. Details: `docs/9_table
 Open: merged rows on dense tables (Montanaro p15); sum check over withheld cells and over continued tables;
 "note not found" false warnings; storage checks are the slowest step (DfT 936 s); about 15 s Docling start per PDF.
 Next: user checks the key; proof on 4 unopened reports (plan task 6).
+
+### Fixes 1 to 3 (1f886c2, 792a135, b1f89fe)
+Merged rows, false sum warnings, false note warnings: done, rerun fresh, results in `docs/9_table_reader_comparison.md`.
+Next: wrong year on repeated column names (most serious), then statistics after load (slow check); then the user's
+check of the key and 4 unopened reports.
