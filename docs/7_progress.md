@@ -1387,3 +1387,8 @@ correct only the heading mistakes that show up there.
 Four new reports, 202 random values: new reader 165 (82%) fully right, old 29 (14%). Biggest cause: a title row makes our code
 drop the headings under it (21 values). Units in dollars and group names are weak. Details: `docs/12_unseen_test.md`.
 Next: user decides on the title-row fix; questions-and-answers test; a scanned report; 2 reports kept unopened.
+
+### Title-row fix and a warning for repeated headings
+Headings under a title bar are kept (native-text/7); 21 of 21 such misses fixed, nothing changed in the 8 older reports.
+Tables that print their headings again lower down (often last year's half) are now warned: 17 tables in 12 reports.
+Not done: splitting those tables. Details: `docs/12_unseen_test.md`.

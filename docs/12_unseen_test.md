@@ -37,3 +37,25 @@ No wrong year was found. Four of the 32 have no warning.
   Lanarkshire Council 2023-24.
 - Tables with a title row above headings marked by Docling: 9 of 30 in Peace Corps, 2 of 105 in NHS (pages 110, 155,
   counted by script, not looked at), 0 of 715 in the 8 older reports, 0 in Anna Maria and Woodland.
+
+## Title-row fix (after the test; these four reports are no longer unseen)
+Rule: unmarked rows without numbers above the first row Docling marked as headings are the table's title, not data. If the
+marked row holds numbers (NHS p110: a person's pay marked as headings), nothing changes.
+
+| | before | after |
+|---|---|---|
+| value, row and column, these 202 values | 165 (82%) | 186 (92%), not an unseen score |
+| Peace Corps | 30/53 | 51/53 |
+| unit | 102/188 | 123/188 |
+| 208 values of the 8 older reports | 195 | 195 |
+
+Same Docling output, all 937 tables of the 12 reports compared: names or rows changed in 14 (13 Peace Corps, 1 NHS), no
+number lost or altered (the 750 on p48 moved from the row name into its column); 0 of 715 in the older reports. All 21 title-row misses are fixed; 11 real misses are left.
+
+Side effect found while checking: Peace Corps p48 holds 2024 and, lower down under its own headings, 2023 in one table. With
+names filled in, the old "no column names" warning was gone and the 2023 rows sat under a title saying 2024. Now a table
+that prints its headings again lower down is warned (`heading_check`). 17 tables: 7 in the new reports, 10 in 6 older ones
+(e.g. Montanaro p50), all real. Only a warning: the lower part is still not split off or given its own period.
+
+Still wrong: Peace Corps p50, two columns read as one by Docling, so "240 687" is stored as one number (240 and 687 on the page).
+The table is warned, the number itself is not.
