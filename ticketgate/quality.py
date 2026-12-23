@@ -1235,6 +1235,10 @@ def reference_issues(chunks: list[dict]) -> list[dict]:
         if "title" in m and m["title"]:
             heads.append(m["title"])
         if "chart" in m and isinstance(m["chart"], dict) and "caption" in m["chart"] and m["chart"]["caption"]:
+        for h in (c["meta"]["heading_chain"] if "heading_chain" in c["meta"] else None) or []:      # section headings are not always chunks of their own
+            mn = _NUMBERED_HEADING.match(h) or re.match(r"\W{0,3}note\s+(\d{1,3}(?:\.\d{1,2})?)\b", h, re.I)
+            if mn:
+                tg.setdefault("note", set()).add(mn.group(1).lower())
             heads.append(m["chart"]["caption"])
         if c["kind"] in ("heading", "paragraph", "table", "chart", "figure_text"):
             for mc in _INLINE_CAPTION.finditer(_body(c)):
@@ -1248,7 +1252,10 @@ def reference_issues(chunks: list[dict]) -> list[dict]:
             if mt:
                 tg.setdefault(_kind(mt.group(1)), set()).add(mt.group(2).lower())
             mn = _NUMBERED_HEADING.match(h or "")
-            if mn and c["kind"] in ("heading", "table"):
+            # a paragraph can open with the note's heading as its own line ('15 Gizmo assets'); '15. Any ...' is a list
+            if mn and (c["kind"] in ("heading", "table")
+                       or c["kind"] == "paragraph" and re.match(r"\d[\d.]* ", h) and ". " not in h
+                       and "\n" in _body(c).strip() and not h.rstrip().endswith((".", ",", ";", ":"))):
                 tg.setdefault("note", set()).add(mn.group(1).lower())
     found = []
     for c in chunks:
