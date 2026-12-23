@@ -411,6 +411,9 @@ class NativeTextAdapter:
             pdf.close()
         D.mark_running_headers(pages)
         _number_and_label_pages(pages)
+        if tables:
+            _link_continuations(pages, same_headers=True)
+            _recheck_continued(pages)
         return D.Document(document_key=sha, source_sha256=sha, adapter="native_text",
                           adapter_version=NATIVE_VERSION, n_pages=len(pages), pages=pages,
                           binding={"kind": "native_text", "source_sha256": sha,
@@ -1450,9 +1453,13 @@ def _attach_captions(blocks: list[D.Block], size: list[float]) -> None:
             b.chart["caption_block"] = best.block_id
 
 
-def _link_continuations(pages: list[D.Page]) -> None:
+def _link_continuations(pages: list[D.Page], same_headers: bool = False) -> None:
     """Hint only: a table at the top of a page with no title, whose column
-    count equals the last table on the previous page, may continue it."""
+    count equals the last table on the previous page, may continue it.
+    same_headers: also ask for no heading above it and mostly the same words in the column headers."""
+    def words(t: D.TableData) -> set[str]:
+        return set(re.findall(r"\w+", " ".join(c or "" for c in t.readings[t.primary].columns).lower()))
+
     prev_last: D.TableData | None = None
     for p in pages:
         tables = [b for b in p.blocks if b.kind == D.KIND_TABLE and b.table is not None]
@@ -1461,7 +1468,11 @@ def _link_continuations(pages: list[D.Page]) -> None:
             n_first = len(first.readings[first.primary].columns)
             n_prev = len(prev_last.readings[prev_last.primary].columns)
             title = (first.title or "").lower()
-            if (not first.title or "continued" in title) and n_first == n_prev and n_first > 0:
+            same = first.title and first.title == prev_last.title
+            a, z = words(prev_last), words(first)
+            fits = not same_headers or 2 * len(a & z) > len(a | z) and not any(
+                b.kind == D.KIND_HEADING for b in p.blocks[:p.blocks.index(tables[0])])
+            if (not first.title or same or "continued" in title) and n_first == n_prev and n_first > 0 and fits:
                 first.continuation_of = prev_last.table_key
                 first.flags.append(f"possible continuation of {prev_last.table_key}")
         prev_last = tables[-1].table if tables else None
@@ -1492,4 +1503,17 @@ def text_pages_from_layer(doc: D.Document, native: D.Document) -> list[int]:
         done.append(fp.physical)
     if done:
         doc.binding = dict(doc.binding or {}, text_layer_pages=done)
+def _recheck_continued(pages: list[D.Page]) -> None:
+    """The totals of a table that continues another, checked with the rows of the pages before."""
+    rows: dict[str, list[D.Row]] = {}
+    for b in (b for p in pages for b in p.blocks if b.table is not None):
+        t, r = b.table, b.table.readings[b.table.primary]
+        before = rows[t.continuation_of] if t.continuation_of else []
+        rows[t.table_key] = before + r.rows
+        if before:
+            r.arithmetic = D.check_total_rows(r, before)
+            r.passes = r.arithmetic != "FAIL"
+            t.quality_class = D.Q_STAGE1_ONLY if r.passes else D.Q_FAILED
+
+
     return done

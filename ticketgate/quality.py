@@ -981,7 +981,18 @@ def arithmetic_issues(chunks: list[dict]) -> list[dict]:
     A percentage column whose total row says 100 must add up to 100. A
     failure that adds up once subtotals are counted once is not an issue."""
     out = []
-    for t, rows in _tables(chunks):
+    tables = _tables(chunks)
+    by_key = {(t["part_id"], t["meta"]["table_key"]): (t["meta"], rows) for t, rows in tables}
+
+    def rows_before(part: str, m: dict) -> list[D.Row]:
+        """Rows of the tables this one continues, first page first."""
+        got: list[D.Row] = []
+        while "continuation_of" in m and (part, m["continuation_of"]) in by_key:
+            m, rows = by_key[(part, m["continuation_of"])]
+            got = _reading_of(rows).rows + got
+        return got
+
+    for t, rows in tables:
         m = t["meta"]
         status = m["arithmetic"] if "arithmetic" in m else {}
         failing = sorted(k for k, v in status.items() if v == "FAIL")
@@ -993,22 +1004,17 @@ def arithmetic_issues(chunks: list[dict]) -> list[dict]:
             # twice the total is a subtotal counted again, and a sum of zero a grand total
             # over earlier totals: neither is a located failure
             resum = D.total_row_checks(rd)
+            sums = D.explained_totals(rd, rows_before(t["part_id"], m))
+            for x in resum:
+                if not x["ok"] and (x["row"], x["column"]) in sums:
+                    x["sum"] = sums[(x["row"], x["column"])]
+                    x["ok"] = abs(x["sum"] - x["stated"]) <= 0.5
             located = [x for x in resum if not x["ok"] and failing]
             checks = [x for x in located if x["sum"] != 0 and abs(x["sum"] - 2 * x["stated"]) > 0.5
                       and not D.subtotals_explain(rd, x)]
             if resum and all(x["ok"] or D.subtotals_explain(rd, x) for x in resum):
                 failing = []               # every total adds up, or is a subtotal counted twice
-            groups = D.group_subtotal_rows(rd.rows)      # counted once, through their rows
-            for x in D.ratio_columns(rd):
-                total_rows = [i for i, r in enumerate(rd.rows) if D.clean_text(r.label).lower().startswith("total")
-                              and x < len(r.cells) and r.cells[x].value is not None
-                              and abs(r.cells[x].value - 100) <= 0.5]
-                for i in total_rows[:1]:
-                    parts = [r.cells[x].value for k, r in enumerate(rd.rows[:i]) if x < len(r.cells)
-                             and r.cells[x].value is not None and k not in groups
-                             and not D.SUB_ROW.search(D.clean_text(r.label))]
-                    if parts and abs(sum(parts) - 100) > max(1.0, 0.05 * len(parts)):
-                        checks.append({"row": i, "column": x, "stated": 100.0, "sum": sum(parts), "ok": False})
+            checks += [x for x in D.percent_total_checks(rd) if not x["ok"]]
         else:
             checks = []
         if not failing and not checks:
@@ -1229,16 +1235,16 @@ def reference_issues(chunks: list[dict]) -> list[dict]:
         if c["page_printed"] not in (None, ""):
             pages.setdefault(part, set()).add(str(c["page_printed"]).strip().lower())
         heads = []
+        for h in (c["meta"]["heading_chain"] if "heading_chain" in c["meta"] else None) or []:      # section headings are not always chunks of their own
+            mn = _NUMBERED_HEADING.match(h) or re.match(r"\W{0,3}note\s+(\d{1,3}(?:\.\d{1,2})?)\b", h, re.I)
+            if mn:
+                tg.setdefault("note", set()).add(mn.group(1).lower())
         if c["kind"] in ("heading", "paragraph", "table", "chart", "figure_text"):
             heads.append(_body(c).strip().split("\n")[0])
         m = c["meta"]
         if "title" in m and m["title"]:
             heads.append(m["title"])
         if "chart" in m and isinstance(m["chart"], dict) and "caption" in m["chart"] and m["chart"]["caption"]:
-        for h in (c["meta"]["heading_chain"] if "heading_chain" in c["meta"] else None) or []:      # section headings are not always chunks of their own
-            mn = _NUMBERED_HEADING.match(h) or re.match(r"\W{0,3}note\s+(\d{1,3}(?:\.\d{1,2})?)\b", h, re.I)
-            if mn:
-                tg.setdefault("note", set()).add(mn.group(1).lower())
             heads.append(m["chart"]["caption"])
         if c["kind"] in ("heading", "paragraph", "table", "chart", "figure_text"):
             for mc in _INLINE_CAPTION.finditer(_body(c)):

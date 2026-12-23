@@ -299,6 +299,11 @@ def parse_number(raw: str) -> tuple[list[str], float | None]:
     return ["text"], None
 
 
+def is_number_list(raw: str) -> bool:
+    """Note or page numbers in one cell: '3, 4', '18, 21-22, 31'."""
+    return bool(re.fullmatch(r"\d+[\d.\-–]*(?:, \d+[\d.\-–]*)+", clean_text(raw)))
+
+
 _PERIOD_RE = re.compile(r"^(19|20)\d\d([-/](\d\d|(19|20)\d\d))?$")
 
 
@@ -394,7 +399,8 @@ def total_row_checks(reading: Reading) -> list[dict]:
     ratio = ratio_columns(reading)
     out = []
     # a cell holding two or more numbers means the columns were not read in line: no sum says anything
-    if any(c.value is None and len(_NUMS.findall(c.raw)) >= 2 for r in reading.rows for c in r.cells if c.raw):
+    if any(c.value is None and len(_NUMS.findall(c.raw)) >= 2 and not is_number_list(c.raw)
+           for r in reading.rows for c in r.cells if c.raw):
         return out
     start = 0
     prev_total = None
@@ -489,12 +495,100 @@ def subtotals_explain(rd, x: dict) -> bool:
     return any(len(v) >= 2 and abs(_collapsed_sum(v) - x["stated"]) <= 0.5 for v in (fresh, running))
 
 
-def check_total_rows(reading: Reading) -> str:
+def explained_totals(reading: Reading, before: list[Row] | tuple = ()) -> dict[tuple[int, int], float]:
+    """(total row, column) -> the sum it stands for, for totals that are more than the rows just above them.
+    before: the rows of the table this one continues from the page before. Rows are compared whole: a total is
+    explained when its columns agree with the same rows above (three or more columns: all but one may do, and the
+    sum of the last shows how far off it is), those rows being, with confirmed subtotals counted once,
+      - everything above, or everything since a subtotal, total or sub-heading;
+      - the last totals ('Total budget' over two sections with a breakdown between them);
+      - or nothing but one confirmed sum ('Total revenue' under 'Net assets'): then it is no sum of the rows above."""
+    ratio = ratio_columns(reading)
+    rows = [*before, *reading.rows]
+    out: dict[tuple[int, int], float] = {}
+    items: list[tuple[list, bool]] = []      # (values, a block may start here)
+    totals: list[list] = []
+    boundary = True
+
+    def agreeing(parts: list[list], want: list, cols: list[int]) -> list[int]:
+        hit = [c for c in cols if all(p[c] is not None for p in parts)
+               and abs(sum(p[c] for p in parts) - want[c]) <= 0.5]
+        enough = len(hit) == len(cols) or len(cols) >= 3 and len(hit) == len(cols) - 1
+        return hit if enough and any(want[c] for c in hit) else []
+
+    for i, row in enumerate(rows):
+        if all(c.raw is None and "unverified" not in c.kinds for c in row.cells):
+            boundary = True
+            continue
+        if SUB_ROW.search(clean_text(row.label)):
+            continue
+        # an unread value is None (its column says nothing), a blank or a dash is 0
+        vals = [c.value if c.value is not None else 0.0 if {"dash_empty", "empty"} & set(c.kinds) else None
+                for c in row.cells] + [0.0] * (len(reading.columns) - len(row.cells))
+        cols = [c for c, cell in enumerate(row.cells) if cell.value is not None and c not in ratio]
+        is_total = clean_text(row.label).lower().startswith("total")
+        best: tuple[list[int], int] = ([], 0)
+        for k in range(2, len(items) + 1):
+            if is_total and k < len(items) and not items[-k][1]:
+                continue
+            hit = agreeing([v for v, _ in items[-k:]], vals, cols)
+            if hit and len(hit) >= len(best[0]):
+                best = (hit, k)
+        k = best[1]
+        if is_total and i >= len(before):
+            parts = [v for v, _ in items[-k:]] if k else next(
+                (totals[-n:] for n in range(2, len(totals) + 1) if agreeing(totals[-n:], vals, cols)), None)
+            nonzero = [v for v, _ in items if any(v)]
+            if parts:
+                out |= {(i - len(before), c): sum(p[c] for p in parts) for c in cols if all(p[c] is not None for p in parts)}
+            elif len(nonzero) == 1 and items[-1][0] is nonzero[0] and items[-1][1] and not totals:
+                out |= {(i - len(before), c): vals[c] for c in cols}
+        if k:
+            del items[-k:]
+        items.append((vals, bool(k) or is_total or boundary))
+        boundary = False
+        if is_total:
+            totals.append(vals)
+    return out
+
+
+def percent_total_checks(reading: Reading) -> list[dict]:
+    """A percentage column whose total row says 100 must add up to 100, group subtotals counted once.
+    A column with a value held back as unverified is not summed."""
+    out = []
+    groups = group_subtotal_rows(reading.rows)
+    for x in ratio_columns(reading):
+        for i, row in enumerate(reading.rows):
+            if not (clean_text(row.label).lower().startswith("total") and x < len(row.cells)
+                    and row.cells[x].value is not None and abs(row.cells[x].value - 100) <= 0.5):
+                continue
+            above = [(k, r.cells[x]) for k, r in enumerate(reading.rows[:i]) if x < len(r.cells)]
+            parts = [c.value for k, c in above if c.value is not None and k not in groups
+                     and not SUB_ROW.search(clean_text(reading.rows[k].label))]
+            if parts and not any("unverified" in c.kinds for _, c in above):
+                out.append({"row": i, "column": x, "stated": 100.0, "sum": sum(parts),
+                            "ok": abs(sum(parts) - 100) <= max(1.0, 0.05 * len(parts))})
+            break
+    return out
+
+
+def totals_add_up(reading: Reading) -> bool:
+    """At least one total could be checked and none disagrees."""
+    percent = percent_total_checks(reading)
+    status = check_total_rows(reading)
+    return status != "FAIL" and all(x["ok"] for x in percent) and (status == "PASS" or bool(percent))
+
+
+def check_total_rows(reading: Reading, before: list[Row] | tuple = ()) -> str:
     """Generic arithmetic check: a row labelled 'total...' should equal the
     sum of the value rows above it (since the previous total). PASS if every
     checkable total agrees, FAIL if any disagrees, NOT_CHECKABLE otherwise.
-    A total that agrees once unlabelled subtotals are counted once agrees."""
+    A total that agrees once unlabelled subtotals are counted once agrees.
+    before: the rows of the table this one continues."""
     checks = total_row_checks(reading)
     if not checks:
         return "NOT_CHECKABLE"
-    return "PASS" if all(c["ok"] or subtotals_explain(reading, c) for c in checks) else "FAIL"
+    failed = [c for c in checks if not c["ok"] and not subtotals_explain(reading, c)]
+    sums = explained_totals(reading, before) if failed else {}
+    at = [(c["row"], c["column"]) for c in failed]
+    return "PASS" if all(k in sums and abs(sums[k] - c["stated"]) <= 0.5 for k, c in zip(at, failed)) else "FAIL"

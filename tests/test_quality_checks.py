@@ -292,3 +292,62 @@ def test_contents_lines_prose_and_chart_axes_do_not_count_as_unread_tables():
         assert Q.coverage_issues([chunk("paragraph", text, page=9)]) == []
     rows = "\n".join(f"£{70 + i},000-£{74 + i},999 {i + 3}" for i in range(12))
     assert len(Q.coverage_issues([chunk("paragraph", rows, page=9)])) == 1
+
+
+def _failing(rows, cols=("2031", "2030"), **k):
+    return table(rows, cols=cols, status={"text_layer": "FAIL"}, **k)
+
+
+def test_a_total_under_another_sum_is_not_a_sum_of_the_rows_above():
+    rows = [("Gizmo assets", ["1,821", "1,947"]), ("Gizmo debts", ["(906)", "(1,198)"]),
+            ("Net gizmo assets", ["915", "749"]), ("Total gizmo revenue", ["1,189", "930"])]
+    assert Q.arithmetic_issues(_failing(rows)) == []
+    rows[2] = ("Net gizmo assets", ["916", "749"])           # not the sum of the rows above it: nothing is explained
+    assert Q.arithmetic_issues(_failing(rows))
+
+
+def test_one_column_that_disagrees_is_still_reported():
+    # both of the document's sections add up except one printed sign
+    cols = ("a", "b", "c", "All")
+    rows = [("Gizmo loans", ["8", "8", "23", "39"]), ("Gizmo receipts", ["29", "29", "57", "(115)"]),
+            ("Total", ["37", "37", "80", "154"])]
+    out = Q.arithmetic_issues(_failing(rows, cols=cols))
+    assert len(out) == 1 and "'Total' under 'All' is 154 but the rows above add up to -76" in out[0]["summary"]
+
+
+def test_grand_total_of_sections_with_a_breakdown_between():
+    cols = ("2031", "2030", "2029")
+    rows = [("Gizmo pay", ["5", "4", "3"]), ("Gizmo rent", ["6", "5", "4"]), ("Total running", ["11", "9", "7"]),
+            ("Of which:", [None] * 3), ("Head office", ["7", "3", "2"]), ("Depots", ["4", "6", "5"]),
+            ("Gizmo plant", ["20", "10", "8"]), ("Gizmo land", ["1", "2", "3"]), ("Total capital", ["21", "12", "11"]),
+            ("Of which:", [None] * 3), ("Head office", ["20", "9", "8"]), ("Depots", ["1", "3", "3"]),
+            ("Total budget", ["32", "21", "18"])]
+    assert not [i for i in Q.arithmetic_issues(_failing(rows, cols=cols)) if "Total budget" in i["summary"]]
+    rows[-1] = ("Total budget", ["32", "26", "18"])
+    (i,) = [i for i in Q.arithmetic_issues(_failing(rows, cols=cols)) if "Total budget" in i["summary"]]
+    assert "'2030' is 26 but the rows above add up to 21" in i["summary"]
+
+
+def test_total_is_checked_with_the_page_before():
+    first = table([("Gizmo pay", ["50", "40"]), ("Gizmo rent", ["30", "20"])], cols=("2031", "2030"))
+    def second(total):
+        t = _failing([("Gizmo fuel", ["2", "1"]), ("Gizmo tax", ["3", "4"]), ("Total", [total, "65"])])
+        t[0]["meta"]["continuation_of"] = first[0]["meta"]["table_key"]
+        return first + t
+    assert Q.arithmetic_issues(second("85")) == []
+    assert len(Q.arithmetic_issues(second("95"))) >= 1
+
+
+def test_percentage_column_with_a_value_held_back_is_not_summed():
+    rows = [("Gizmo staff", ["60%"]), ("Gizmo rent", [None]), ("Total", ["100%"])]
+    cs = table(rows, cols=("Share",))
+    cs[2]["meta"]["cells"][0]["kinds"] = ["unverified"]
+    assert Q.arithmetic_issues(cs) == []
+
+
+def test_section_names_and_heading_lines_are_note_targets():
+    under = chunk("paragraph", "Gizmos are lent.", meta={"heading_chain": ["11. Gizmo loans"]})
+    opens = chunk("paragraph", "15 Gizmo assets and debts\nThe company holds gizmos.")
+    listed = chunk("paragraph", "16. Any member may ask\nabout gizmos")
+    refs = chunk("paragraph", "See Note 11, Note 15 and Note 16.")
+    assert [i["details"]["target"] for i in Q.reference_issues([under, opens, listed, refs])] == ["16"]
