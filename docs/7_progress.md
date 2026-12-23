@@ -1375,3 +1375,10 @@ Next: user checks the key; proof on 4 unopened reports (plan task 6).
 Merged rows, false sum warnings, false note warnings: done, rerun fresh, results in `docs/9_table_reader_comparison.md`.
 Next: wrong year on repeated column names (most serious), then statistics after load (slow check); then the user's
 check of the key and 4 unopened reports.
+
+### Year headings, slow check, heading check (d20c7b2, 8a29871, 36f7a8a and the two commits after it)
+63 tables with a missing or wrong year fixed, none made worse; key 195 of 208 (94%). Check after saving: DfT 985 s
+to 569 s and its second half fixed since; Montanaro 103 s to 7 s. New check of column names against the page: warns only,
+21 of 33 known wrong tables. Docling's cell matching off: tested and rejected (64%). Details: `docs/11_table_issue_counts.md`.
+Next: test on unopened real reports with real questions (the user approves the list); user checks 20-30 key rows; then
+correct only the heading mistakes that show up there.
