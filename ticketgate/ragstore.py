@@ -266,11 +266,15 @@ def search_dense(conn, user_id, ticket_id, vec: np.ndarray, k: int, *, exact: bo
 def hnsw_recall(conn, user_id, ticket_id, build_id, queries: np.ndarray, k: int = 10) -> dict:
     """Overlap of HNSW top-k with exact top-k for each query vector."""
     per = []
-    for q in queries:
-        approx = [c for c, _ in search_dense(conn, user_id, ticket_id, q, k, build_id=build_id)]
-        exact = [c for c, _ in search_dense(conn, user_id, ticket_id, q, k, exact=True,
-                                            build_id=build_id)]
-        per.append(len(set(approx) & set(exact)) / max(1, len(exact)))
+    with conn.transaction():
+        # shortcut: as in readback_check. Until the tables are analysed the planner sorts the build's rows and skips
+        # the HNSW index, so on a fresh build this compares exact with exact; upgrade by analysing after the load.
+        conn.execute("SET LOCAL enable_nestloop = off")
+        for q in queries:
+            approx = [c for c, _ in search_dense(conn, user_id, ticket_id, q, k, build_id=build_id)]
+            exact = [c for c, _ in search_dense(conn, user_id, ticket_id, q, k, exact=True,
+                                                build_id=build_id)]
+            per.append(len(set(approx) & set(exact)) / max(1, len(exact)))
     return {"queries": len(per), "k": k, "recall_mean": float(np.mean(per)) if per else None,
             "recall_min": float(np.min(per)) if per else None,
             "queries_below_1": int(sum(1 for x in per if x < 1.0))}
