@@ -23,7 +23,7 @@ from dataclasses import dataclass
 
 from ticketgate import docmodel as D
 
-NATIVE_VERSION = "native-text/3"   # 2: XY-cut reading order, embedded figures; 3: sideways pages read as displayed
+NATIVE_VERSION = "native-text/4"   # 2: XY-cut reading order, embedded figures; 3: sideways pages read as displayed
 MANY_SEGMENTS = 40                  # a low-text page drawing more line segments than this gets a note
 FROZEN_VERSION = "frozen-run/2"   # 2: figure OCR lines kept with boxes (B1); no header promotion (B3)
 
@@ -532,9 +532,15 @@ class NativeTextAdapter:
             lines = sorted((self._line(ws) for ws in by_line.values()),
                            key=lambda ln: (round(ln.top, 1), ln.x0))
             lines = _merge_offset_lines(lines)
-            blocks = self._blocks(page_no, lines, body, counter, spacing_tables=tables is None)
+            blocks = []
+            # text above and below a table is never one block
+            for end in [*sorted((tables[k]["bbox"][1] + tables[k]["bbox"][3]) / 2 for k in leaf_tables), float("inf")]:
+                above = [ln for ln in lines if (ln.top + ln.bottom) / 2 < end]
+                lines = [ln for ln in lines if (ln.top + ln.bottom) / 2 >= end]
+                if above:
+                    blocks += self._blocks(page_no, above, body, counter, spacing_tables=tables is None)
             blocks += [self._figure_block(page_no, k, figs[k], fig_words[k]) for k in leaf_figs]
-            blocks += [self._docling_block(page_no, k, tables[k], table_words[k], page_words, reader)
+            blocks += [self._docling_block(page_no, k, tables[k], table_words[k], page_words, reader, body)
                        for k in leaf_tables]
             blocks.sort(key=lambda b: b.bbox[1])
             out.extend(blocks)
@@ -544,9 +550,17 @@ class NativeTextAdapter:
             _title_tables(out, body)
         return out
 
-    @staticmethod
-    def _docling_block(page_no: int, k: int, table: dict, words: list[_Seg], page_words: set[str],
-                       reader: str) -> D.Block:
+    def _spacing_reading(self, page_no: int, lines: list[list[_Seg]], body: float, n_cols: int) -> D.Reading | None:
+        """The table read by the spacing rules, if they find one table with as many columns whose totals add up."""
+        found = [b.table for b in self._blocks(page_no, _merge_offset_lines([self._line(ws) for ws in lines]), body, [0])
+                 if b.table]
+        if len(found) != 1:
+            return None
+        r = found[0].readings[found[0].primary]
+        return r if len(r.columns) == n_cols and D.totals_add_up(r) else None
+
+    def _docling_block(self, page_no: int, k: int, table: dict, words: list[_Seg], page_words: set[str],
+                       reader: str, body: float) -> D.Block:
         """A table Docling found, with the words of the page inside its box. The title is set by _title_tables."""
         from ticketgate import docling_tables as DT
         by_line: dict[int, list[_Seg]] = {}
@@ -554,13 +568,24 @@ class NativeTextAdapter:
             by_line.setdefault(wd.line, []).append(wd)
         lines = sorted(by_line.values(), key=lambda ws: min(x.top for x in ws))
         text = "\n".join(" ".join(x.text for x in sorted(ws, key=lambda s: s.x0)) for ws in lines)
-        reading = DT.to_reading(table, page_words, reader)
+        printed: list[list[_Seg]] = []
+        for wd in sorted(words, key=lambda x: x.top + x.bottom):
+            if printed and abs(wd.top + wd.bottom - printed[-1][0].top - printed[-1][0].bottom) <= 0.8 * wd.size:
+                printed[-1].append(wd)
+            else:
+                printed.append([wd])
+        reading = DT.to_reading(table, page_words, reader,
+                                [[x.text for x in sorted(ws, key=lambda s: s.x0)] for ws in printed])
+        rule = "single reading from the text layer (Docling); numbers checked against the page's words"
+        if DT.has_merged_rows(reading):
+            other = self._spacing_reading(page_no, lines, body, len(reading.columns))
+            if other:
+                reading, rule = other, "Docling read rows as one; the spacing rules' reading adds up and is used"
         data = D.TableData(table_key=f"p{page_no:04d}-t{k + 1:03d}", title=table["caption"], unit=None, unit_raw=None,
                            unit_source=None, readings={"text_layer": reading}, selected="text_layer",
                            primary="text_layer", alternate=None,
                            quality_class=D.Q_STAGE1_ONLY if reading.passes else D.Q_FAILED,
-                           selection_rule="single reading from the text layer (Docling); numbers checked against "
-                                          "the page's words; arithmetic check on 'total' rows")
+                           selection_rule=rule + "; arithmetic check on 'total' rows")
         return D.Block(block_id=f"p{page_no:04d}-t{k + 1:03d}", kind=D.KIND_TABLE, label="text_layer_table",
                        bbox=[float(v) for v in table["bbox"]], order=0, text=text, text_norm=D.clean_text(text),
                        provenance=D.PROV_TEXT_LAYER, words=text.split(), table=data)
@@ -1478,6 +1503,19 @@ def _link_continuations(pages: list[D.Page], same_headers: bool = False) -> None
         prev_last = tables[-1].table if tables else None
 
 
+def _recheck_continued(pages: list[D.Page]) -> None:
+    """The totals of a table that continues another, checked with the rows of the pages before."""
+    rows: dict[str, list[D.Row]] = {}
+    for b in (b for p in pages for b in p.blocks if b.table is not None):
+        t, r = b.table, b.table.readings[b.table.primary]
+        before = rows[t.continuation_of] if t.continuation_of else []
+        rows[t.table_key] = before + r.rows
+        if before:
+            r.arithmetic = D.check_total_rows(r, before)
+            r.passes = r.arithmetic != "FAIL"
+            t.quality_class = D.Q_STAGE1_ONLY if r.passes else D.Q_FAILED
+
+
 def text_pages_from_layer(doc: D.Document, native: D.Document) -> list[int]:
     """Pages of a frozen-run document whose content all came from the text layer (route TEXT, or MIXED with
     nothing read by OCR) are replaced by the text-layer reader's page, which also builds tables: one image
@@ -1503,17 +1541,4 @@ def text_pages_from_layer(doc: D.Document, native: D.Document) -> list[int]:
         done.append(fp.physical)
     if done:
         doc.binding = dict(doc.binding or {}, text_layer_pages=done)
-def _recheck_continued(pages: list[D.Page]) -> None:
-    """The totals of a table that continues another, checked with the rows of the pages before."""
-    rows: dict[str, list[D.Row]] = {}
-    for b in (b for p in pages for b in p.blocks if b.table is not None):
-        t, r = b.table, b.table.readings[b.table.primary]
-        before = rows[t.continuation_of] if t.continuation_of else []
-        rows[t.table_key] = before + r.rows
-        if before:
-            r.arithmetic = D.check_total_rows(r, before)
-            r.passes = r.arithmetic != "FAIL"
-            t.quality_class = D.Q_STAGE1_ONLY if r.passes else D.Q_FAILED
-
-
     return done

@@ -208,3 +208,109 @@ def test_docling_failure_falls_back(bi, monkeypatch, capsys):
 def test_fully_scanned_pdf_skips_docling(bi, monkeypatch):
     monkeypatch.setattr(bi.DT, "read_tables", lambda *a: pytest.fail("called"))
     assert bi.text_document(F.ferry_scan_pdf())[1].startswith("none")
+
+
+# --- rows read as one ----------------------------------------------------------------
+
+def _read_lines(grid, lines):
+    return DT.to_reading(_table(grid), {w for ln in lines for w in ln.split()}, "docling x", [ln.split() for ln in lines])
+
+
+MERGED = [["", "2031", "2030"], ["Tools", "4", "3"], ["Fuel", "9", "7"], ["Roads Crew", "6 1", "2"], ["Rent", "5", "8"]]
+PRINTED = ["2031 2030", "Tools 4 3", "Fuel 9 7", "Roads 6 2", "Crew 1 8", "Rent 5 5"]
+
+
+def test_merged_row_holds_back_the_whole_row_and_rows_off_their_line():
+    r = _read_lines(MERGED, PRINTED)
+    assert DT.has_merged_rows(r)
+    got = {x.label: [c.value for c in x.cells] for x in r.rows}
+    # '2' is printed beside Roads, but the label holds two rows; Rent's 8 is printed beside Crew
+    assert got == {"Tools": [4, 3], "Fuel": [9, 7], "Roads Crew": [None, None], "Rent": [None, None]}
+
+
+def test_two_rows_joined_into_a_spaced_number_are_no_value():
+    r = _read_lines([["", "2031"], ["Roads Crew", "55 966"]], ["2031", "Roads 55", "Crew 966"])
+    assert r.rows[0].cells[0].raw is None
+    r = _read_lines([["", "2031"], ["£1,000 fund", "625 522"]], ["2031", "£1,000 fund 625 522"])
+    assert r.rows[0].cells[0].value == 625522 and r.rows[0].flags == []
+
+
+def test_wrapped_text_cells_do_not_count_as_merged_rows():
+    r = _read_lines([["", "What", "2031"], ["Roads", "repairs in 2030 and 2031", "7"]],
+                    ["What 2031", "repairs in 2030", "Roads 7", "and 2031"])
+    assert not DT.has_merged_rows(r) and r.rows[0].cells[1].value == 7
+
+
+@pytest.mark.parametrize("text", ["3, 4", "18, 21-22, 31", "156,734 (-62%)"])
+def test_lists_and_a_value_with_its_change_are_one_cell(text):
+    r = _read([["", "Note", "2030"], ["Depots", text, "5"], ["Roads", "7", "9"]])
+    assert r.rows[0].cells[0].raw == text and r.rows[0].flags == []
+
+
+def test_title_across_the_table_is_not_a_column_name():
+    t = _table([["Limits", "", "", ""], ["", "", "2031", "2030"], ["A:", "Depots", "5", "4"]], 2, [(0, 0, 4)])
+    t["cells"][0]["header"] = True
+    r = DT.to_reading(t, {"5", "4"}, "docling x")
+    assert r.columns == ["2031", "2030"] and r.label_header == "Limits" and r.rows[0].label == "A: Depots"
+
+
+def _dense(total):
+    rows = [("Roads", "6", "2"), ("Crew", "1", "8"), ("Fuel", "9", "7"), ("Total", total, "17")]
+    lines = [(72, 720, "The depots were busy in the year and the staff worked"), (300, 620, "2031"), (420, 620, "2030")]
+    for i, (a, b, c) in enumerate(rows):
+        lines += [(72, 600 - 20 * i, a), (300, 600 - 20 * i, b), (420, 600 - 20 * i, c)]
+    grid = [["", "2031", "2030"], ["Roads Crew", "6 1", "2 8"], ["Fuel", "9", "7"], ["Total", total, "17"]]
+    doc = A.NativeTextAdapter().build(_scaled_pdf(lines), ("docling x", {1: [dict(_table(grid), bbox=[70, 160, 450, 260])]}))
+    (t,) = [b.table for _, b in doc.blocks() if b.table]
+    return t
+
+
+def test_spacing_rules_replace_a_merged_table_only_when_the_totals_add_up():
+    t = _dense("16")
+    r = t.readings[t.primary]
+    assert [x.label for x in r.rows] == ["Roads", "Crew", "Fuel", "Total"] and "spacing rules" in t.selection_rule
+    t = _dense("19")
+    r = t.readings[t.primary]
+    assert r.reader == "docling x" and [c.raw for c in r.rows[0].cells] == [None, None]
+
+
+def test_text_above_and_below_a_table_stays_apart():
+    # two headings with only the table between them were one heading block
+    ad = A.NativeTextAdapter()
+    words = [A._Seg(t, x, x + 40, y, y + size, size, line=i) for i, (t, x, y, size) in enumerate(
+        [("Costs", 72, 170, 16), ("Income", 72, 300, 16)] + [(f"w{k}", 72 + 60 * (k % 3), 400 + 12 * (k // 3), 10)
+                                                             for k in range(9)])]
+    table = dict(_table(GRID), bbox=[70, 190, 450, 295])
+    out = ad._page_blocks(1, words, [], 612, [table], "docling x")
+    assert [b.text for b in out if b.kind == D.KIND_HEADING] == ["Costs", "Income"]
+
+
+# --- tables over two pages -------------------------------------------------------------
+
+def _pages(*tables, heads=None):
+    pages = []
+    for i, (title, cols, rows) in enumerate(tables, 1):
+        r = _read([["", *cols], *rows])
+        t = D.TableData(table_key=f"p{i:04d}-t001", title=title, unit=None, unit_raw=None, unit_source=None,
+                        readings={"text_layer": r}, selected="text_layer", primary="text_layer", alternate=None,
+                        quality_class=D.Q_STAGE1_ONLY, selection_rule="")
+        b = D.Block(block_id=f"b{i}", kind=D.KIND_TABLE, label="", bbox=[0, 0, 1, 1], order=0, text="", text_norm="",
+                    provenance=D.PROV_TEXT_LAYER, table=t)
+        pages.append(D.Page(physical=i, printed=None, printed_source=None, route="TEXT_LAYER", route_reason="",
+                            coord_space="pt_top_left", size=[1, 1], blocks=[b]))
+    A._link_continuations(pages, same_headers=True)
+    A._recheck_continued(pages)
+    return [p.blocks[0].table for p in pages]
+
+
+def test_total_of_a_table_that_continues_is_checked_with_both_parts():
+    cols, first = ["2031", "2030"], [["North", "50", "40"], ["South", "30", "20"]]
+    ok = _pages(("Costs", cols, first), (None, cols, [["East", "2", "1"], ["West", "3", "4"], ["Total", "85", "65"]]))[1]
+    assert ok.continuation_of == "p0001-t001" and ok.readings["text_layer"].arithmetic == "PASS"
+    bad = _pages(("Costs", cols, first), (None, cols, [["East", "2", "1"], ["West", "3", "4"], ["Total", "95", "65"]]))[1]
+    assert bad.readings["text_layer"].arithmetic == "FAIL" and bad.quality_class == D.Q_FAILED
+
+
+def test_other_columns_are_not_a_continuation():
+    rows = [["East", "2", "1"], ["West", "3", "4"]]
+    assert _pages(("Costs", ["Gross 2031", "Net 2031"], rows), (None, ["Staff", "Depots"], rows))[1].continuation_of is None
