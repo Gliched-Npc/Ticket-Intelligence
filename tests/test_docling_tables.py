@@ -456,3 +456,40 @@ def test_a_value_or_one_name_twice_is_reported():
 ])
 def test_names_as_printed_are_not_reported(names, docling):
     assert _checked(names, [], docling) == (docling, [], True)
+
+
+# --- a title bar inside the table, above the headings ------------------------------
+
+def _bar(first, spans, header):
+    grid = [first, header, ["Depots", "5", "4", "9"], ["Roads", "7", "9", "16"]]
+    t = _table(grid, 0, spans)
+    for c in t["cells"]:
+        c["header"] = c["r0"] == 1 and c["c0"] > 0 and bool(c["text"])
+    return DT.to_reading(t, set("5 4 9 7 16".split()), "docling x")
+
+
+@pytest.mark.parametrize("first, spans", [
+    (["Table 9 Gizmo costs", "", "", ""], [(0, 0, 4)]),
+    (["Table 9 Gizmo costs", "", "", ""], []),
+    (["Table 9", "Gizmo costs", "", ""], [(0, 1, 4)])])
+def test_headings_under_a_title_bar_are_kept(first, spans):
+    r = _bar(first, spans, ["", "2031", "2030", "Total"])
+    assert r.columns == ["2031", "2030", "Total"] and r.label_header == "Table 9 Gizmo costs"
+    assert [x.label for x in r.rows] == ["Depots", "Roads"]
+
+
+def test_a_title_bar_over_two_columns_is_not_the_value_columns_name():
+    t = _table([["Table 9 Gizmo costs", ""], ["", "2031"], ["Depots", "5"]], 0, [(0, 0, 2)])
+    t["cells"][-3]["header"] = True
+    r = DT.to_reading(t, {"5"}, "docling x")
+    assert r.columns == ["2031"] and r.label_header == "Table 9 Gizmo costs"
+
+
+def test_values_marked_as_headings_under_a_line_stay_values():
+    r = _bar(["Yearly report", "", "", ""], [(0, 0, 4)], ["Tools", "5", "7", "9"])
+    assert r.columns == [None, None, None] and [c.value for c in r.rows[1].cells] == [5, 7, 9]
+
+
+def test_a_text_row_above_marked_cells_is_not_a_title_bar():
+    r = _bar(["Tools", "old", "new", ""], [], ["", "2031", "2030", "Total"])
+    assert r.rows[0].label == "Tools"

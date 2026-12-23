@@ -137,6 +137,20 @@ def has_merged_rows(reading: D.Reading) -> bool:
     return any(f.startswith("merged_row") for r in reading.rows for f in r.flags)
 
 
+def _title_rows(table: dict) -> int:
+    """Rows of a title bar ('Note 9' | 'Leases') above the first row Docling marked as column names. A marked row
+    with numbers in it holds values, not names; then nothing above it is a title bar."""
+    first = min((c["r0"] for c in table["cells"] if c["header"]), default=0)
+    texts = [(c, D.clean_text(c["text"])) for c in table["cells"] if D.clean_text(c["text"])]
+    if any(_is_number(t) for c, t in texts if c["r0"] <= first):
+        return 0
+    for r in range(first):
+        filled = [c for c, _ in texts if c["r0"] == r]
+        if len(filled) > 1 and not any(c["c0"] <= 1 and c["c1"] == table["n_cols"] > 2 for c in filled):
+            return 0
+    return first
+
+
 def _header_rows(grid: list[list[str]], marked: list[bool]) -> int:
     """Rows at the top that belong to the header: the ones Docling marked, then rows of units or periods only.
     Without a marked row: rows of column names over columns of numbers."""
@@ -401,9 +415,16 @@ def to_reading(table: dict, page_words: set[str], reader: str, lines: list[list[
     each other on a line are two rows read as one; then every row of the table is held to its printed line.
     words, fills: see period_columns."""
     n_rows, n_cols = table["n_rows"], table["n_cols"]
+    n_title = _title_rows(table)
+    bar = [c for c in table["cells"] if c["r0"] < n_title]
+    if bar:
+        # the title bar goes to the label header; the heading rules below must not take its words for column names
+        table = {**table, "cells": [c for c in table["cells"] if c["r0"] >= n_title]}
+        edge = max((c["box"][3] for c in bar if "box" in c and c["box"]), default=0)
+        words = [w for w in words or [] if (w.top + w.bottom) / 2 > edge]
     grid = [[""] * n_cols for _ in range(n_rows)]
     names: list[list[tuple[int, str]]] = [[] for _ in range(n_cols)]
-    marked = [False] * n_rows
+    marked = [r < n_title for r in range(n_rows)]
     for c in table["cells"]:
         text = D.clean_text(c["text"])
         grid[c["r0"]][c["c0"]] = text
@@ -473,8 +494,10 @@ def to_reading(table: dict, page_words: set[str], reader: str, lines: list[list[
                 kinds, value = D.parse_number(t)
                 cells.append(D.Cell(raw=t or None, kinds=kinds, value=value))
         rows.append(D.Row(label=label, cells=cells, flags=flags))
+    title = [D.clean_text(c["text"]) for c in sorted(bar, key=lambda c: (c["r0"], c["c0"]))]
+    label_header = " ".join(t for t in [*title, header[first] if first is not None else None] if t) or None
     reading = D.Reading(name="text_layer", reader=reader, provenance=D.PROV_TEXT_LAYER, columns=columns,
-                        label_header=header[first] if first is not None else None,
+                        label_header=label_header,
                         headers_complete=all(columns) and not unclear and not doubts, rows=rows, arithmetic="NOT_CHECKABLE",
                         flags=["unclear_heading: the page does not show which columns a period covers"] * unclear
                         + [f"heading_check: {x}" for x in doubts])
