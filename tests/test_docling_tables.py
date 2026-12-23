@@ -493,3 +493,15 @@ def test_values_marked_as_headings_under_a_line_stay_values():
 def test_a_text_row_above_marked_cells_is_not_a_title_bar():
     r = _bar(["Tools", "old", "new", ""], [], ["", "2031", "2030", "Total"])
     assert r.rows[0].label == "Tools"
+
+
+def test_headings_printed_again_lower_down_are_warned():
+    grid = [["At 31 March 2031", "Lower end", "Upper end"], ["Depots", "5", "4"],
+            ["At 31 March 2030", "Lower end", "Upper end"], ["Depots", "7", "9"]]
+    r = DT.to_reading(_table(grid), {"5", "4", "7", "9"}, "docling x")
+    assert not r.headers_complete and "printed again" in r.flags[0]
+    assert [c.value for c in r.rows[-1].cells] == [7, 9] and r.columns == ["Lower end", "Upper end"]
+    r = DT.to_reading(_table(grid[:2] + [["Roads", "-", "-"]]), {"5", "4"}, "docling x")
+    assert r.headers_complete and r.flags == []
+    units = [["", "2031 £m", "2030 £m"], ["Depots", "5", "4"], ["", "£m", "£m"], ["Roads", "7", "9"]]
+    assert _read(units).headers_complete

@@ -464,6 +464,14 @@ def to_reading(table: dict, page_words: set[str], reader: str, lines: list[list[
         # some columns carry a period and others do not, and the page does not settle it
         unclear = any(not any(h in (header[k] or "") for h in headings) for k in unsure)
     doubts = heading_problems(table, n_head, {k: header[k] for k in under}, words, fills or [], rules or []) if words else []
+
+    def heading_again(k: int, t: str) -> bool:
+        without_unit = t.replace(D.find_unit([t])[1] or "", "")
+        return (any(ch.isalnum() for ch in without_unit) and not _is_number(t)
+                and f" {t.lower()} " in f" {(header[k] or '').lower()} ")
+
+    if any(sum(heading_again(k, row[k]) for k in under) >= 2 for row in body):
+        doubts.append("the headings are printed again lower down; the rows below may belong to another period")
     columns = [header[k] for k in value_cols]
     cores = {_core(w) for w in page_words}
     printed = [[_plain(t) for t in ln] for ln in lines or []]
