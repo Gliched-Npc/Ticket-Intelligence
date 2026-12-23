@@ -1354,3 +1354,10 @@ rendered page (scratchpad review2_*.md).
   arithmetic 44 unchanged). GIAA and TNA not rerun; GIAA's previous frozen run
   was restored after the interrupted extraction (partial run kept in
   work/superseded_runs/4f427d5368dd5100-partial-interrupted).
+
+## 23 Dec: table reader comparison (no code changed)
+
+32 random pages, 208 hand-keyed cells: the current text-layer table reader gets value, row and column
+right for 30%; the layout model plus existing rules or table models get 49-53%. No option is good
+enough as it is. Standard Docling, added later the same day, gets 92% at 0.3-0.6 s a page.
+Causes, method and limits: `docs/9_table_reader_comparison.md`.

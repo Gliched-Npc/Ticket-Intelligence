@@ -1,0 +1,209 @@
+report,page,mark,value,row_label,column,current,region_rules,models_ocr_fixed_header,models_text_fixed_header,docling
+hse,104,1,10,Cash and cash equivalents,Notes,ok,ok,ok,ok,ok
+hse,104,3,35 222,Revaluation reserve,2022/23,ok,no value,ok,ok,ok
+hse,104,4,16 999,Right of Use assets,2023/24,ok,no value,ok,ok,ok
+hse,104,5,56 991,Trade and other receivables,2023/24,ok,no value,ok,ok,ok
+hse,104,6,6,"Property, plant and equipment",Notes,ok,ok,ok,ok,ok
+hse,104,7,(76),Provisions and pension liabilities,2022/23,ok,col,ok,ok,ok
+hse,104,9,(15 863),Total assets less total liabilities,2023/24,row,no value,ok,ok,ok
+hse,90,2,70,Number of engagements reassessed for compliance or assurance purposes during the year,,no value,row,ok,ok,ok
+hse,90,3,6,Total number of exit packages by type,2022/23,ok,row+col,col,col,ok
+hse,90,4,118,Subject to off-payroll legislation and determined as in-scope of IR35,,no value,row,row,ok,ok
+hse,90,5,249 815,Total resource cost £,2022/23,ok,no value,col,col,ok
+hse,90,7,3,Total number of individuals on-payroll and off-payroll that have been deemed 'Board members and/or senior officials with financial responsibility' during the financial year. This figure should include both on-payroll and off-payroll engagements,,row,row,row,row,ok
+hse,90,8,625 522,Total resource cost £,2023/24,ok,no value,col,col,ok
+hse,90,9,3,"£0 – £25,000",2022/23,ok,row+col,col,col,ok
+hse,126,1,1 508,,31 March 2023,no value,no value,col,col,ok
+hse,126,2,2 605,Commercial contracts,31 March 2024 Within 1 Year,ok,no value,col,col,col
+hse,126,3,6 002,VAT,31 March 2024,ok,no value,ok,ok,ok
+hse,126,4,17 122,Trade receivables,31 March 2023,ok,no value,ok,ok,ok
+hse,126,5,26 013,Accrued income,31 March 2024,ok,no value,ok,ok,ok
+hse,126,6,999,Other receivables,31 March 2024,ok,col,ok,ok,ok
+hse,126,8,2 106,Trade receivables,31 March 2024,ok,no value,col,col,ok
+hse,126,9,56 991,,31 March 2024,no value,no value,ok,ok,ok
+hse,106,1,(4 207),Recognised in Statement of Comprehensive Net Expenditure,Total Reserves,col,no value,col,col,ok
+hse,106,2,1 967,Recognised in Statement of Comprehensive Net Expenditure,Total Reserves,col,no value,col,col,ok
+hse,106,3,"4,6",Net gain/(loss) on revaluation of land and buildings,Notes,col,no value,col,col,ok
+hse,106,4,23 485,Balance at 31 March 2023,Total Reserves,col,no value,no value,no value,ok
+hse,106,5,(203 411),Comprehensive net expenditure for the year,General Fund,col,no value,col,col,ok
+hse,106,6,(28 658),Balance as at 1 April 2023,Total Reserves,col,no value,col,col,ok
+hse,106,7,35 222,Balance as at 1 April 2023,Revaluation Reserve,col,no value,col,col,ok
+hse,106,8,165 751,Parliamentary funding received,Total Reserves,col,no value,col,row+col,ok
+hse,106,9,165 751,Parliamentary funding received,General Fund,col,no value,col,row+col,ok
+montanaro,40,2,"79,126,859",Total votes cast,Remuneration Report Number of votes cast,ok,col,col,col,ok
+montanaro,40,3,"12,449",Barbara Powley,31 March 2023,row+col,ok,ok,ok,ok
+montanaro,40,6,"106,246",Against,Remuneration Report Number of votes cast,ok,col,col,col,ok
+montanaro,40,7,99.89,For,Remuneration Policy %,no value,col,col,no value,ok
+montanaro,58,1,"204,694",,31 March 2024 Level 1,ok,col,col,col,ok
+montanaro,58,2,"11,137",,31 March 2024,no value,ok,ok,ok,ok
+montanaro,58,3,"204,694",Equity investments,31 March 2024 Level 1,ok,col,col,col,ok
+montanaro,58,9,134,Other payables,31 March 2024,ok,ok,ok,col,ok
+montanaro,27,1,"15,783,567",Clients of Hargreaves Lansdown,Ordinary shares,row,ok,ok,ok,ok
+montanaro,27,6,9.4%,Clients of Hargreaves Lansdown,% of voting rights,row+col,ok,col,col,ok
+montanaro,27,8,"11,605,000",Border to Coast Pensions Partnership,Ordinary shares,col,ok,ok,ok,ok
+montanaro,27,9,4.9%,West Yorkshire Pension Fund,% of voting rights,no value,ok,col,col,ok
+montanaro,55,1,"1,095",Investment management fee,31 March 2023 Total,col,col,col,col,ok
+montanaro,55,2,55,Registrar fee,31 March 2023,ok,ok,ok,ok,ok
+montanaro,55,4,134,,31 March 2023 Revenue,col,col,col,col,ok
+montanaro,55,6,498,Interest payable on loan,31 March 2024 Capital,col,ok,col,col,ok
+montanaro,55,7,124,Interest payable on loan,31 March 2023 Revenue,col,col,col,col,ok
+montanaro,55,8,643,,31 March 2023,no value,ok,ok,ok,ok
+montanaro,55,9,30,Loan commitment fee,31 March 2023 Capital,col,ok,col,col,ok
+ofgem,103,1,"2,677",Net operating expenditure/(income),Corporate Services,col,ok,ok,ok,ok
+ofgem,103,2,"(64,022)",Net operating expenditure/(income),Total,ok,ok,ok,ok,ok
+ofgem,103,4,"(206,255)",Income,Total,no value,ok,ok,ok,ok
+ofgem,103,7,"(68,195)",Income,Regulatory Activities,col,ok,ok,ok,ok
+ofgem,103,9,"58,561",Gross expenditure,Delivery & Schemes,col,ok,ok,ok,ok
+ofgem,94,1,3,Other operating expenditure,Note,col,col,ok,ok,ok
+ofgem,94,2,"189,348",Total operating expenditure,2023-24,col,ok,ok,ok,ok
+ofgem,94,3,"(63,845)",Comprehensive net income for the year,2022-23,no value,ok,ok,ok,ok
+ofgem,94,4,"(1,159)",Finance income,2023-24,col,ok,ok,ok,ok
+ofgem,94,6,"130,470",Staff costs,2023-24,col,ok,ok,ok,ok
+ofgem,94,7,"58,878",Other operating expenditure,2023-24,col,ok,ok,ok,ok
+ofgem,94,8,"(191,532)",Total operating income,2023-24,no value,ok,ok,no value,ok
+ofgem,94,9,"(64,022)",Net operating income,2022-23,no value,ok,ok,ok,ok
+ofgem,38,1,"1,160",Domestic rail travel,2022-23,ok,ok,ok,ok,ok
+ofgem,38,2,31,International rail travel,2023-24,no value,ok,col,col,ok
+ofgem,38,3,4,Scope 1: direct,2022-23,ok,ok,ok,ok,ok
+ofgem,38,5,5,Scope 1: direct,2021-22,ok,ok,ok,ok,ok
+ofgem,38,6,68,Continental air travel,2023-24,no value,ok,col,col,ok
+ofgem,38,7,223,Scope 2: energy indirect,2022-23,ok,ok,col,col,ok
+ofgem,38,8,466,Scope 3: other indirect,2017-18,col,ok,col,col,ok
+ofgem,38,9,4,Scope 1: direct,2023-24,ok,ok,ok,ok,ok
+ofgem,115,1,16,Not later than one year,Early retirement,col,col,ok,ok,ok
+ofgem,115,3,78,Balance at 31 March 2023,Early retirement,col,col,ok,ok,ok
+ofgem,115,4,30,Not later than one year,Other,col,ok,ok,ok,ok
+ofgem,115,6,45,Later than one year and not later than five years,Early retirement,col,col,ok,ok,ok
+ofgem,115,9,"2,825",Not later than one year,Legal,col,ok,ok,ok,ok
+uksa,155,3,"3,678",Trade receivables,2023/24,ok,ok,col,col,ok
+uksa,155,4,2,61-90 days,2023/24,ok,row,ok,ok,ok
+uksa,155,5,"22,121",,2023/24,no value,ok,no value,no value,ok
+uksa,155,6,"22,049",,2023/24,no value,ok,no value,no value,ok
+uksa,155,7,53,31-60 days,2023/24,ok,row,ok,ok,ok
+uksa,155,8,"1,091",Contract receivables,2023/24,ok,ok,col,no value,ok
+uksa,155,9,"14,611",1-30 days,2022/23,ok,row,ok,ok,ok
+uksa,152,1,677,Revaluations,Electronic Data Collection,col,row+col,col,col,ok
+uksa,152,2,182,Revaluations,Clerical Matching,col,row,col,col,ok
+uksa,152,3,"20,912",At 31 March 2023,CASPA,no value,row+col,col,col,ok
+uksa,152,4,"5,461",At April 2022,Life Events,col,row,col,col,ok
+uksa,152,6,"3,920",Revaluations,Total in-house software,col,row,col,col,ok
+uksa,152,7,"9,228",At April 2022,CORD,no value,row,col,col,ok
+uksa,152,8,"18,954",At April 2022,CASPA,no value,row+col,col,col,ok
+uksa,152,9,766,At April 2022,DCTP Business Registers,col,row+col,col,col,ok
+uksa,157,1,(397),Provisions not required written back,Other Provisions,ok,ok,ok,ok,ok
+uksa,157,2,158,Provided in year,Other Provisions,ok,ok,ok,ok,ok
+uksa,157,5,"2,203",Balance at 31 March 2023,Other Provisions,ok,ok,ok,ok,ok
+uksa,157,6,"1,597",Balance at 31 March 2024,Other Provisions,ok,ok,ok,ok,ok
+uksa,157,7,(473),Provisions utilised in the year,Other Provisions,ok,ok,ok,ok,ok
+uksa,157,8,"1,597",Balance at 31 March 2024,Total,ok,ok,ok,ok,ok
+uksa,157,9,(5),Unwinding of discount,Total,ok,ok,ok,ok,ok
+uksa,113,1,"386,282",Total,Outturn Voted,col,ok,no value,row+col,ok
+uksa,113,2,"35,678",Capital,Prior Year Outturn Total 2022-23,col,ok,row+col,no value,ok
+uksa,113,3,"384,276",Total Budget Expenditure,Outturn Total,no value,col,col,col,ok
+uksa,113,4,1.1,Resource,SoPS Note,col,ok,row+col,row+col,ok
+uksa,113,5,"3,606",Total,Outturn vs Estimate saving/(excess) Voted,col,col,col,row+col,ok
+uksa,113,6,"23,379",Capital,Outturn Total,col,col,no value,col,ok
+uksa,113,7,"395,798",Total,Estimate Total,col,col,no value,row+col,ok
+uksa,113,8,"23,827",Total Capital,Estimate Total,col,col,row+col,no value,ok
+uksa,113,9,3,Net Cash requirement,SoPS Note,ok,ok,no value,no value,ok
+bankers,6,8,78.8,Benchmark,5 years %,ok,row,col,col,ok
+bankers,23,1,"(3,837)",Macquarie Bank,Sales proceeds,col,row,col,no value,ok
+bankers,23,2,"8,892",Samsung Electronics,Purchases,col,row,row+col,no value,row+col
+bankers,23,3,0.64,Asahi,% of portfolio,col,row,col,no value,ok
+bankers,23,4,"1,791",Daiichi Sankyo,Purchases,col,row,row+col,no value,ok
+bankers,23,5,"7,322",Intuit,Valuation 2023,col,row,no value,no value,ok
+bankers,23,6,0.67,Mitsui Fudosan,% of portfolio,col,row,no value,no value,ok
+bankers,23,7,129,HDFC Bank,Ranking 2023,col,row,no value,no value,col
+bankers,23,8,"5,235",Mercari,Purchases,col,row,row+col,no value,ok
+bankers,23,9,0.47,Hyundai Motor,% of portfolio,col,row,row+col,no value,ok
+bankers,87,3,"174,164",,2023 Due after one year,col,col,col,no value,ok
+bankers,87,7,"174,164",Unsecured loan notes,2023 Due after one year,col,row+col,row+col,no value,ok
+bankers,87,8,"169,356",Unsecured loan notes,2024 Due after one year,col,row+col,row+col,no value,ok
+bankers,87,9,"2,404",Unsecured loan notes,2023 Due between three months and one year,col,row,row+col,row+col,ok
+bankers,74,1,"(31,996)",Equity dividends paid (net of refund of unclaimed distributions),31 October 2024,col,row,no value,no value,ok
+bankers,74,2,"233,203",Profit before taxation,31 October 2024,col,row,row+col,row+col,ok
+bankers,74,3,"(2,932)",Taxation on investment income,31 October 2024,col,row,no value,no value,ok
+bankers,74,4,"14,525",Cash and cash equivalents at the start of the year,31 October 2024,col,row,col,col,ok
+bankers,74,5,"(37,376)",Gains on investments held at fair value through profit or loss,31 October 2023,col,row,col,ok,ok
+bankers,74,7,"54,368",Net cash inflow from operating activities,31 October 2023,col,row,no value,no value,ok
+bankers,74,8,"37,472",Increase/(decrease) in cash,31 October 2024,col,row,row+col,row+col,ok
+bankers,74,9,"(830,071)",Purchases of investments,31 October 2023,col,row,col,row,ok
+dft,311,1,"56,638",High Speed Two,2024-25,col,ok,ok,ok,ok
+dft,311,2,"5,188,822",Purchase of goods and services (Note C),2020-21,no value,row,ok,ok,ok
+dft,311,3,"88,672",E: Other railways,2022-23,col,ok,ok,ok,ok
+dft,311,4,"2,533,396",C: National Highways (net),2019-20,col,ok,row,ok,ok
+dft,311,5,"519,395",B: Local Authority Transport,2020-21,col,ok,ok,ok,ok
+dft,311,6,"1,794",I: Crossrail,2019-20,col,ok,ok,ok,ok
+dft,311,7,"17,399,240",Total Resource DEL,2024-25,no value,ok,ok,no value,ok
+dft,311,8,"3,405,264",Staff costs (Note C),2024-25,no value,ok,ok,ok,ok
+dft,311,9,"9,656",U: Funding of Other ALBs (net),2022-23,col,ok,ok,ok,ok
+dft,153,1,"461,614",Central Administration,Estimate,row+col,ok,row,row,row
+dft,153,2,"2,443,198",Network Rail (net),Outturn,no value,ok,no value,no value,row
+dft,153,3,"639,564",Other Railways,Estimate,no value,ok,row,row,row
+dft,153,4,"184,823",GLA Transport Grants,Outturn,no value,row,row,row,row
+dft,153,5,"1,292,005",High Speed Two Limited (net),Estimate,no value,row,row,no value,row
+dft,153,6,"3,713,363",Network Rail (net),Estimate,no value,ok,no value,no value,row
+dft,153,7,"127,541",Other Railways,Variance (over)/ under,no value,ok,no value,no value,row
+dft,153,8,"2,502,923",Support For Passenger Rail Services,Outturn,no value,row,no value,no value,row
+dft,153,9,"65,527",Central Administration,Variance (over)/ under,no value,no value,no value,no value,row
+dft,45,2,9.30,,Year ending Dec 2022,ok,ok,ok,ok,col
+dft,45,4,78%,Walking,2021,ok,ok,ok,ok,ok
+dft,45,5,78%,Walking,2022,ok,ok,col,ok,ok
+dft,45,6,34%,Cycling,2022,ok,ok,col,ok,ok
+dft,45,7,43%,,2022-2023,ok,ok,no value,no value,ok
+dft,45,8,43.4,,Year Ending 2021,ok,ok,ok,ok,col
+dft,241,2,48,Other,31 March 2024,ok,ok,ok,ok,ok
+dft,241,3,273,National Highways (non-SRN),31 March 2024,ok,ok,ok,ok,ok
+dft,241,5,194,National Highways (non-SRN),31 March 2024,ok,ok,ok,ok,ok
+dft,241,6,63,Other,31 March 2023,ok,ok,ok,ok,ok
+dft,241,7,9,Sites in support of EU Transition,31 March 2023,ok,ok,ok,ok,ok
+dft,241,8,"7,500",Preparatory work for construction of HS2 (core Department and HS2 Ltd elements),31 March 2024,ok,ok,ok,ok,ok
+dft,241,9,249,National Highways (non-SRN),31 March 2023,ok,ok,ok,ok,ok
+tna,134,1,"1,035",Digitisation,2022-23,ok,ok,ok,ok,ok
+tna,134,2,105,Legislation services,2023-24,ok,ok,ok,ok,ok
+tna,134,3,"5,946",Gazette income,2023-24,ok,ok,ok,ok,ok
+tna,134,5,321,Shop income,2023-24,ok,ok,ok,ok,ok
+tna,134,6,"15,224",Total income,2023-24,ok,ok,ok,ok,ok
+tna,134,8,297,Lessor income,2022-23,ok,ok,ok,ok,ok
+tna,134,9,612,Record copying,2022-23,ok,ok,ok,ok,ok
+tna,94,1,527,John Sheridan Digital Director,Cash Equivalent Transfer Values (CETV) at 31/03/23,no value,row,col,col,ok
+tna,94,2,415,Dr Valerie Johnson Director of Research and Collections (until 27 July 2023 inclusive),Cash Equivalent Transfer Values (CETV) at 31/03/23,no value,row,col,col,ok
+tna,94,3,41,John Sheridan Digital Director,Real increase in Cash Equivalent Transfer Values (CETV),no value,row,col,col,ok
+tna,94,9,42,"Andrea Metcalf Director of People, Inclusion and Change",Cash Equivalent Transfer Values (CETV) at 31/03/23,no value,row,col,col,ok
+tna,60,1,2.96,Greenhouse gas emissions – within scope of GGCs+ international travel,2023-24 per FTE employee,no value,row,ok,ok,ok
+tna,60,2,"16,702",Domestic flights distance travelled (km),2022-23,row+col,row,ok,ok,ok
+tna,60,3,9,Domestic flights,2023-24,col,ok,ok,ok,ok
+tna,60,4,24.6,Water used,2022-23 per FTE employee,col,ok,ok,ok,ok
+tna,60,5,"178,634",Long-haul international flights distance travelled (km),2023-24,no value,row,ok,ok,ok
+tna,60,6,"19,101",Water used,2023-24,col,ok,ok,ok,ok
+tna,60,7,"1,810",Greenhouse gas emissions – within scope of GGCs+ international travel,2022-23,no value,row,ok,ok,ok
+tna,60,8,30.16,Domestic flights distance travelled (km),2022-23 per FTE employee,row+col,row,ok,ok,ok
+tna,60,9,"69,554",Short-haul international flights distance travelled (km),2023-24,no value,row,ok,ok,ok
+tna,103,1,£9,Total costs £000,2023-24 Compulsory redundancies,col,row,ok,ok,ok
+tna,103,2,£169,Total costs £000,2022-23 Total,col,row,ok,ok,ok
+tna,103,3,2,£25 - £50,2022-23 Other departures,col,row,ok,ok,ok
+tna,103,4,1,< £10,2023-24 Compulsory redundancies,col,row,ok,ok,ok
+tna,103,6,3,Total number of exit packages,2022-23 Other departures,col,row,ok,ok,ok
+tna,103,7,1,£50 - £100,2022-23 Total,col,row,ok,ok,ok
+tna,103,9,£9,< £10,2023-24 Total,col,row,ok,ok,ok
+giaa,83,1,"6,955",Internal Audit Resources,2023-24,col,ok,ok,ok,ok
+giaa,83,5,2,"Number of engagements paying more than £245 per day or lasting longer than six months, all of which include contractual clauses giving GIAA the right to request assurance in relation to income tax and NI obligations, all of which have been contacted, and all of which have provided confirmation.",2022-23,row,row,ok,ok,ok
+giaa,83,8,"7,076",Total Contractor resource,2023-24,col,ok,ok,ok,ok
+giaa,105,2,"37,121",Total staff costs,31 March 2024 Total,col,col,col,col,ok
+giaa,105,3,"6,156",Other pension costs,31 March 2023 Total,col,col,col,col,ok
+giaa,105,4,19,Social security costs,31 March 2023 Other Staff,col,ok,col,col,ok
+giaa,105,5,"32,505",Total staff costs,31 March 2023 Total,col,col,col,col,ok
+giaa,105,6,"23,591",Salaries including allowances,31 March 2023 Total,col,col,col,col,ok
+giaa,105,8,"36,807",Total staff costs,31 March 2024 Permanent Staff,col,col,col,col,ok
+giaa,100,1,"4,943",Balance at 31 March 2024,General Fund,col,ok,ok,ok,no value
+giaa,100,2,"6,070",Net parliamentary funding,Taxpayers' equity,col,ok,ok,ok,ok
+giaa,100,5,"(5,114)",Comprehensive net expenditure for the year,Taxpayers' equity,col,ok,ok,ok,ok
+giaa,100,7,"2,724",Balance at 1 April 2022,General Fund,col,ok,ok,ok,no value
+giaa,100,8,"(5,114)",Comprehensive net expenditure for the year,General Fund,col,ok,ok,ok,ok
+giaa,100,9,"3,677",Balance at 31 March 2023,General Fund,col,ok,ok,ok,ok
+giaa,109,1,(317),Depreciation expense,Total,col,ok,ok,ok,ok
+giaa,109,2,(317),Depreciation expense,Buildings,col,ok,ok,ok,ok
+giaa,109,5,164,Later than one year and not later than five years,31 March 2024,col,ok,ok,ok,ok
+giaa,109,7,(68),Change in Right of use asset value,Total,col,ok,ok,ok,ok
+giaa,109,8,866,At 1 April 2023,Total,col,ok,ok,ok,ok
+giaa,109,9,(343),Depreciation expense,Buildings,col,ok,ok,ok,ok
