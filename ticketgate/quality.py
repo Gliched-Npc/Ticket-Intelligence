@@ -1373,7 +1373,7 @@ def missing_issues(chunks: list[dict], chart_readings: list[tuple[dict, dict]] |
                         break
                 start = i + 1
         if "headers_complete" in m and m["headers_complete"] is False and rows and _panel_pairs(rows) is None:
-            out.append(issue("ambiguous", f"{where(_location(t))}: {title}: some column headers were not read",
+            out.append(issue("ambiguous", f"{where(_location(t))}: {title}: some column headers were not read or are unclear",
                              [{"raw": None, "value": None, "source": "table", "context": title,
                                "reading": _reading(t), "location": _location(t, table_key=m["table_key"])}]))
     for ch, rd in chart_readings or []:

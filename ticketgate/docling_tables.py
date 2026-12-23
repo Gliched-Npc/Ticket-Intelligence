@@ -290,6 +290,100 @@ def period_columns(table: dict, n_head: int, value_cols: list[int], words: list,
     return {k: texts[i] for i, g in enumerate(ways[0]) for k in value_cols if g[0] <= k <= g[-1]}, texts, []
 
 
+def heading_problems(table: dict, n_head: int, names: dict[int, str | None], words: list,
+                     fills: list[tuple], rules: list[tuple]) -> list[str]:
+    """Where the column names ({column: name}) do not agree with the page. Nothing is changed.
+
+    1. a data value inside a name; 2. one name for several columns; 3. a word of a name printed over another column;
+    4. a heading whose shading or line covers other columns than the ones named after it.
+    rules: (x0, x1, y) of the horizontal lines."""
+    cells = [c for c in table["cells"] if "box" in c and c["box"] and c["text"].strip()]
+    body = [c for c in cells if c["r0"] >= n_head and c["c1"] - c["c0"] == 1]
+    if not body or not n_head:
+        return []
+    out = []
+    for k, name in names.items():
+        if name and re.search(r"(?<![\d£$€,.])\(?\d{1,3}(?:,\d{3})+\)?(?![\d,])", name):
+            out.append(f"a value inside the column name '{name}'")
+    plain = [_plain(name).lower() for name in names.values() if name]
+    out += [f"several columns are named '{name}'" for name in dict.fromkeys(plain) if plain.count(name) > 1]
+    end = min(c["box"][1] for c in body)
+    span = {}
+    for k in range(table["n_cols"]):
+        own = [c["box"] for c in body if c["c0"] == k]
+        if own:
+            span[k] = (min(b[0] for b in own), max(b[2] for b in own))
+    cols = [k for k in names if k in span]
+    if len(cols) < 2:
+        return out
+    size = max(w.size for w in words) if words else 0
+    heads = sorted((w for w in words if (w.top + w.bottom) / 2 < end), key=lambda w: (round(w.top + w.bottom), w.x0))
+    pieces: list[list] = []
+    for w in heads:
+        last = pieces[-1][-1] if pieces else None
+        if last and abs(w.top + w.bottom - last.top - last.bottom) <= 0.8 * w.size and 0 <= w.x0 - last.x1 <= w.size:
+            pieces[-1].append(w)
+        else:
+            pieces.append([w])
+
+    if 2 * sum(len("".join(w.text for w in ws)) <= 2 for ws in pieces) > len(pieces):
+        return out                   # names printed sideways come letter by letter
+
+    def has(k: int, text: str) -> bool:
+        plain = [" ".join(re.sub(r"[-\u2010\u2011]", " ", _plain(x)).lower().split()) for x in (text, names[k] or "")]
+        return f" {plain[0]} " in f" {plain[1]} "
+
+    def under(x: float) -> int | None:
+        return next((k for k in cols if span[k][0] - 1 <= x <= span[k][1] + 1), None)
+
+    def colour(x: float, y: float) -> tuple | None:
+        top = next((f[4] for f in reversed(fills) if f[0] <= x <= f[2] and f[1] <= y <= f[3]), None)
+        return None if top and min(top) >= 250 else top
+
+    centre = {k: (span[k][0] + span[k][1]) / 2 for k in cols}
+    for ws in pieces:
+        text = _plain(" ".join(w.text for w in ws))
+        if not any(ch.isalnum() for ch in text) or D.find_unit([text])[0] or _is_number(text):
+            continue
+        x0, x1, y = ws[0].x0, ws[-1].x1, (ws[0].top + ws[0].bottom) / 2
+        lower = [w for w in heads if w.top >= ws[0].bottom - 1]
+        inside = [w for w in heads if w.x0 < x1 and w.x1 > x0 and w not in ws]
+        k = under((x0 + x1) / 2)
+        named = [c for c in cols if has(c, text)]
+        if k is not None and span[k][0] - 1 <= x0 and x1 <= span[k][1] + 1 and k not in named:
+            out.append(f"'{text}' is printed over the column '{names[k]}' but is not in its name")
+            continue
+        if any(w.bottom <= ws[0].top + 1 or w.top - ws[0].bottom <= 0.15 * size for w in inside):
+            continue                 # a line of a wrapped name
+        # a group heading: other names are printed below it
+        if not named or not any(under((w.x0 + w.x1) / 2) is not None and any(ch.isalpha() for ch in w.text) for w in lower):
+            continue
+        here = colour((x0 + x1) / 2, y)
+        level = {c: colour(centre[c], y) for c in cols}
+        covered = None
+        if here is not None and any(not _same_colour(v, here) for v in level.values()):
+            others = [v for v in pieces if v is not ws and abs(v[0].top - ws[0].top) <= 0.5 * size
+                      and _same_colour(colour((v[0].x0 + v[-1].x1) / 2, y), here)]
+            if not others:
+                covered = [c for c in cols if _same_colour(level[c], here)]
+        if covered is None:
+            line = [r for r in rules if 0 <= r[2] - ws[-1].bottom <= size and r[0] - 1 <= x0 and x1 <= r[1] + 1]
+            if line:
+                r0 = min(line, key=lambda r: r[1] - r[0])
+                on = [c for c in cols if r0[0] <= centre[c] <= r0[1]]
+                covered = on if 1 < len(on) < len(cols) else None
+        if not covered or len(covered) < 2:
+            continue
+        # columns that print the same words themselves are not this heading's
+        printed = {under((w.x0 + w.x1) / 2) for w in heads if w not in ws and _plain(w.text) == _plain(ws[0].text)}
+        missing = [c for c in covered if c not in named and not _REFERENCE.search(names[c] or "")]
+        extra = [c for c in named if c not in covered and c not in printed]
+        for what, which in (("does not name", missing), ("wrongly names", extra)):
+            if which:
+                out.append(f"'{text}' {what} " + ", ".join(f"'{names[c]}'" for c in which))
+    return list(dict.fromkeys(out))
+
+
 def _with_period(name: str | None, period: str, headings: list[str]) -> str:
     """The column's name with this heading in front and the other headings taken out."""
     if name and [h for h in set(headings) if f" {h} " in f" {name} "] == [period]:
@@ -301,7 +395,8 @@ def _with_period(name: str | None, period: str, headings: list[str]) -> str:
 
 
 def to_reading(table: dict, page_words: set[str], reader: str, lines: list[list[str]] | None = None,
-               words: list | None = None, fills: list[tuple] | None = None) -> D.Reading:
+               words: list | None = None, fills: list[tuple] | None = None,
+               rules: list[tuple] | None = None) -> D.Reading:
     """lines: the words of each printed line inside the table's box. Two values in one cell that are not next to
     each other on a line are two rows read as one; then every row of the table is held to its printed line.
     words, fills: see period_columns."""
@@ -347,6 +442,7 @@ def to_reading(table: dict, page_words: set[str], reader: str, lines: list[list[
             header[k] = _with_period(header[k], period, headings)
         # some columns carry a period and others do not, and the page does not settle it
         unclear = any(not any(h in (header[k] or "") for h in headings) for k in unsure)
+    doubts = heading_problems(table, n_head, {k: header[k] for k in under}, words, fills or [], rules or []) if words else []
     columns = [header[k] for k in value_cols]
     cores = {_core(w) for w in page_words}
     printed = [[_plain(t) for t in ln] for ln in lines or []]
@@ -379,8 +475,9 @@ def to_reading(table: dict, page_words: set[str], reader: str, lines: list[list[
         rows.append(D.Row(label=label, cells=cells, flags=flags))
     reading = D.Reading(name="text_layer", reader=reader, provenance=D.PROV_TEXT_LAYER, columns=columns,
                         label_header=header[first] if first is not None else None,
-                        headers_complete=all(columns) and not unclear, rows=rows, arithmetic="NOT_CHECKABLE",
-                        flags=["unclear_heading: the page does not show which columns a period covers"] if unclear else [])
+                        headers_complete=all(columns) and not unclear and not doubts, rows=rows, arithmetic="NOT_CHECKABLE",
+                        flags=["unclear_heading: the page does not show which columns a period covers"] * unclear
+                        + [f"heading_check: {x}" for x in doubts])
     reading.arithmetic = D.check_total_rows(reading)
     reading.passes = reading.arithmetic != "FAIL"
     return reading

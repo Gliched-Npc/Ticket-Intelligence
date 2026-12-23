@@ -23,7 +23,7 @@ from dataclasses import dataclass
 
 from ticketgate import docmodel as D
 
-NATIVE_VERSION = "native-text/5"   # 2: XY-cut reading order, embedded figures; 3: sideways pages read as displayed
+NATIVE_VERSION = "native-text/6"   # 2: XY-cut reading order, embedded figures; 3: sideways pages read as displayed
 MANY_SEGMENTS = 40                  # a low-text page drawing more line segments than this gets a note
 FROZEN_VERSION = "frozen-run/2"   # 2: figure OCR lines kept with boxes (B1); no header promotion (B3)
 
@@ -335,17 +335,23 @@ def _displayed(page):
             270: lambda l, b, r, t: (w - t, h - r, w - b, h - l)}[page.get_rotation()]
 
 
-def _fills(page, pdfium_c) -> list[tuple]:
-    """The filled shapes of the page in paint order: (x0, top, x1, bottom, colour) as displayed."""
+def _drawn(page, pdfium_c) -> tuple[list[tuple], list[tuple]]:
+    """As displayed: the filled shapes of the page in paint order (x0, top, x1, bottom, colour), and its
+    horizontal lines (x0, x1, y)."""
     import ctypes
-    shown, out = _displayed(page), []
+    shown, fills, rules = _displayed(page), [], []
     for obj in page.get_objects(filter=[pdfium_c.FPDF_PAGEOBJ_PATH], max_depth=4):
         mode, stroke = ctypes.c_int(), ctypes.c_int()
         rgba = [ctypes.c_uint() for _ in range(4)]
-        if pdfium_c.FPDFPath_GetDrawMode(obj.raw, mode, stroke) and mode.value and \
+        if not pdfium_c.FPDFPath_GetDrawMode(obj.raw, mode, stroke) or not (mode.value or stroke.value):
+            continue
+        box = shown(*obj.get_bounds())
+        if box[3] - box[1] <= 5 and box[2] - box[0] >= 15:      # the bounds of a line include its width
+            rules.append((box[0], box[2], (box[1] + box[3]) / 2))
+        if mode.value and \
                 pdfium_c.FPDFPageObj_GetFillColor(obj.raw, *rgba) and rgba[3].value:
-            out.append((*shown(*obj.get_bounds()), tuple(c.value for c in rgba[:3])))
-    return out
+            fills.append((*box, tuple(c.value for c in rgba[:3])))
+    return fills, rules
 
 
 def pdf_box(page, x0: float, top: float, x1: float, bottom: float) -> tuple[float, float, float, float]:
@@ -411,7 +417,7 @@ class NativeTextAdapter:
                     figs = self._figures(page, pdfium_c, w, h, pg)
                     page_tables = None if tables is None else tables[1][i + 1] if i + 1 in tables[1] else []
                     pg.blocks = self._page_blocks(i + 1, words, figs, w, page_tables, tables[0] if tables else None,
-                                                  _fills(page, pdfium_c) if page_tables else [])
+                                                  _drawn(page, pdfium_c) if page_tables else None)
                     _attach_captions(pg.blocks, [w, h])
                 else:
                     pg.blank = True
@@ -508,7 +514,7 @@ class NativeTextAdapter:
     # -- page: XY-cut leaves -> lines -> blocks ---------------------------------
     def _page_blocks(self, page_no: int, words: list[_Seg], figs: list[list[float]],
                      page_w: float, tables: list[dict] | None = None, reader: str | None = None,
-                     fills: list[tuple] | None = None) -> list[D.Block]:
+                     drawn: tuple[list, list] | None = None) -> list[D.Block]:
         if not words and not figs:
             return []
         page_words = {x.text for x in words}
@@ -555,7 +561,7 @@ class NativeTextAdapter:
                 if above:
                     blocks += self._blocks(page_no, above, body, counter, spacing_tables=tables is None)
             blocks += [self._figure_block(page_no, k, figs[k], fig_words[k]) for k in leaf_figs]
-            blocks += [self._docling_block(page_no, k, tables[k], table_words[k], page_words, reader, body, fills or [])
+            blocks += [self._docling_block(page_no, k, tables[k], table_words[k], page_words, reader, body, *(drawn or ([], [])))
                        for k in leaf_tables]
             blocks.sort(key=lambda b: b.bbox[1])
             out.extend(blocks)
@@ -575,7 +581,7 @@ class NativeTextAdapter:
         return r if len(r.columns) == n_cols and D.totals_add_up(r) else None
 
     def _docling_block(self, page_no: int, k: int, table: dict, words: list[_Seg], page_words: set[str],
-                       reader: str, body: float, fills: list[tuple]) -> D.Block:
+                       reader: str, body: float, fills: list[tuple], rules: list[tuple]) -> D.Block:
         """A table Docling found, with the words of the page inside its box. The title is set by _title_tables."""
         from ticketgate import docling_tables as DT
         by_line: dict[int, list[_Seg]] = {}
@@ -590,7 +596,7 @@ class NativeTextAdapter:
             else:
                 printed.append([wd])
         reading = DT.to_reading(table, page_words, reader,
-                                [[x.text for x in sorted(ws, key=lambda s: s.x0)] for ws in printed], words, fills)
+                                [[x.text for x in sorted(ws, key=lambda s: s.x0)] for ws in printed], words, fills, rules)
         rule = "single reading from the text layer (Docling); numbers checked against the page's words"
         if DT.has_merged_rows(reading):
             other = self._spacing_reading(page_no, lines, body, len(reading.columns))

@@ -418,3 +418,41 @@ def test_curly_quotes_and_control_characters_do_not_hold_back_a_row():
     assert DT.has_merged_rows(r)
     assert [c.value for c in r.rows[0].cells] == [12, 11]
     assert [c.value for c in r.rows[1].cells] == [None, None]
+
+
+# -- column names against the page: a warning, never a change ----------------------
+
+def _checked(names, heads, docling, **more):
+    r = _placed(names, heads, docling, **more)
+    return r.columns, [f for f in r.flags if f.startswith("heading_check")], r.headers_complete
+
+
+def test_a_name_from_the_next_column_is_reported():
+    cols, flags, complete = _checked(["Rail", "Bonus|Payments", "Pension"], [], ["Rail", "Bonus", "Payments Pension"])
+    assert cols == ["Rail", "Bonus", "Payments Pension"] and not complete
+    assert flags == ["heading_check: 'Payments' is printed over the column 'Bonus' but is not in its name"]
+
+
+def test_a_group_name_on_too_few_columns_is_reported():
+    band = [(100, 95, 260, 112, (150, 200, 180))]
+    args = (["Voted", "Other", "Total", "Prior"], [("Estimate", 1, 0)])
+    cols, flags, _ = _checked(*args, ["Voted", "Estimate Other", "Total", "Prior"], fills=band)
+    assert cols == ["Voted", "Estimate Other", "Total", "Prior"]
+    assert flags == ["heading_check: 'Estimate' does not name 'Voted', 'Total'"]
+    right = ["Estimate Voted", "Estimate Other", "Estimate Total", "Prior"]
+    assert _checked(*args, right, fills=band) == (right, [], True)
+    assert _checked(*args, ["Voted", "Estimate Other", "Total", "Prior"])[1] == []    # no shading or line: nothing to go by
+
+
+def test_a_value_or_one_name_twice_is_reported():
+    assert _checked(["£m", "£m|Net"], [], ["2031 £m 390,462", "2030 Net"])[1][0].startswith("heading_check: a value inside")
+    assert _checked(["Voted", "Voted"], [], ["Voted", "Voted"])[1] == ["heading_check: several columns are named 'voted'"]
+
+
+@pytest.mark.parametrize("names,docling", [
+    (["Rail Infra-|structure", "Roads"], ["Rail Infra- structure", "Roads"]),       # a word broken over two lines
+    (["<12 months", ">12 months"], ["<12 months", ">12 months"]),
+    (["Limit|£100,000", "Used"], ["Limit £100,000", "Used"]),                          # an amount with its currency sign
+])
+def test_names_as_printed_are_not_reported(names, docling):
+    assert _checked(names, [], docling) == (docling, [], True)
