@@ -954,7 +954,8 @@ def _reading_of(rows: list[dict]) -> D.Reading:
         if len(cells) > len(cols):
             cols = [c["column"] for c in cells]
         rs.append(D.Row(label=r["meta"]["row_label"] or "",
-                        cells=[D.Cell(raw=c["raw"], kinds=list(c["kinds"]), value=c["value"]) for c in cells]))
+                        cells=[D.Cell(raw=c["raw"], kinds=list(c["kinds"]), value=c["value"]) for c in cells],
+                        flags=[f for f in (r["quality_flags"] if "quality_flags" in r else None) or [] if f == D.GROUP_NAME]))
     return D.Reading(name="primary", reader="stored", provenance="", columns=cols, label_header=None,
                      headers_complete=True, rows=rs, arithmetic="")
 

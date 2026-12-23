@@ -390,6 +390,9 @@ def group_subtotal_rows(rows: list) -> set[int]:
 _RATE_LABEL = re.compile(r"%|\bper\s*cent\b|\bpercentage\b", re.I)
 
 
+GROUP_NAME = "group_name"      # row flag: the name printed once beside several rows, no row of values
+
+
 def total_row_checks(reading: Reading) -> list[dict]:
     """Every checkable total: a row labelled 'total...' against the sum of
     the value rows above it (since the previous total; with that previous
@@ -459,6 +462,9 @@ def total_row_checks(reading: Reading) -> list[dict]:
             if abs(total - cell.value) > 0.5 and sub is not None and c < len(sub.cells) \
                     and sub.cells[c].value is not None and abs(total + sub.cells[c].value - cell.value) <= 0.5:
                 total += sub.cells[c].value
+            # right under its group's name a total has no items above it: only a sum that agrees says anything
+            if abs(total - cell.value) > 0.5 and i and GROUP_NAME in reading.rows[i - 1].flags:
+                continue
             out.append({"row": i, "column": c, "stated": cell.value, "sum": total,
                         "ok": abs(total - cell.value) <= 0.5})
     return out

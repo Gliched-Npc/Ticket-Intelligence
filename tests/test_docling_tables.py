@@ -505,3 +505,42 @@ def test_headings_printed_again_lower_down_are_warned():
     assert r.headers_complete and r.flags == []
     units = [["", "2031 £m", "2030 £m"], ["Depots", "5", "4"], ["", "£m", "£m"], ["Roads", "7", "9"]]
     assert _read(units).headers_complete
+
+
+# --- row names in the second column, under a group name printed once ------------------
+
+def _grouped(grid, spans, header_rows=1):
+    """spans: (row, rows) of the group cells in the first column."""
+    t = _table(grid, header_rows)
+    for r, n in spans:
+        next(c for c in t["cells"] if c["r0"] == r and c["c0"] == 0)["r1"] = r + n
+    t["cells"] = [c for c in t["cells"] if c["c0"] or not any(r < c["r0"] < r + n for r, n in spans)]
+    return t
+
+
+def test_row_names_beside_a_group_name():
+    t = _grouped([["Depots", "Item", "2031", "2030"], ["Cost", "Opening", "5", "4"], ["", "Additions", "1", "2"],
+                  ["", "Total cost", "6", "6"], ["Value", "Closing", "7", "9"], ["", "Opening", "3", "8"],
+                  ["All depots", "", "2", "1"]], [(1, 3), (4, 2)])
+    r = DT.to_reading(t, set("5 4 1 2 6 7 9 3 8".split()), "docling x")
+    assert r.columns == ["2031", "2030"] and r.label_header == "Depots Item" and r.arithmetic == "PASS"
+    assert [x.label for x in r.rows] == ["Cost", "Opening", "Additions", "Total cost", "Value", "Closing", "Opening", "All depots"]
+    assert all(c.raw is None for i in (0, 4) for c in r.rows[i].cells) and [c.value for c in r.rows[6].cells] == [3, 8]
+
+
+def test_words_in_the_second_column_stay_values():
+    people = [["Name", "Company", "Position"], ["A Smith", "Depots Ltd", "Chair"], ["", "Roads Ltd", "Member"], ["", "Fuel Ltd", "Member"]]
+    r = DT.to_reading(_grouped(people, [(1, 3)]), set(), "docling x")         # no numbers: nothing to name
+    assert r.columns == ["Company", "Position"]
+    share = [["Holding", "Sector", "2031"], ["Depots plc", "Roads", "5"], ["Fuel plc", "Energy", "4"], ["Crew plc", "Staff", "7"]]
+    assert _read(share, words={"5", "4", "7"}).rows[0].cells[0].raw == "Roads"          # no group over several rows
+
+
+def test_a_total_right_under_its_group_name_is_not_a_sum_of_the_rows_above():
+    grid = [["Energy", "", "2031"], ["Use", "Total use", "9"], ["", "Gas", "4"], ["", "Power", "5"],
+            ["Cost", "Total cost", "30"], ["", "Gas", "10"], ["", "Power", "20"]]
+    words = set("9 4 5 30 10 20".split())
+    assert DT.to_reading(_grouped(grid, [(1, 3), (4, 3)]), words, "docling x").arithmetic == "NOT_CHECKABLE"
+    # an ordinary row whose numbers were not read is no group name: the total still fails
+    unread = [["Energy", "2031"], ["Gas", "10"], ["Oil", "20"], ["Power", "7"], ["Total", "37"]]
+    assert _read(unread, words=set("10 20 37".split())).arithmetic == "FAIL"

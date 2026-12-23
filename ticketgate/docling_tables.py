@@ -452,6 +452,15 @@ def to_reading(table: dict, page_words: set[str], reader: str, lines: list[list[
     label_cols = [] if first is None else [first]
     if first is not None and first + 1 < n_cols and header[first + 1] is None and mostly_text(first + 1):
         label_cols.append(first + 1)
+    # a name printed once beside several rows is their group; the rows' own names are the words in the next column
+    grouped = (first is not None and first + 2 < n_cols
+               and any(c["c0"] == first and c["c1"] == first + 1 and c["r1"] - c["r0"] > 1 and c["r0"] >= n_head
+                       and c["text"].strip() for c in table["cells"])
+               and 5 * sum(any(ch.isalpha() for ch in row[first + 1]) and not _is_number(row[first + 1])
+                           for row in body) >= 4 * len(body)
+               and any(_is_number(t) for row in body for t in row[first + 2:]))
+    if grouped:
+        label_cols = [first, first + 1]
     value_cols = [k for k in range(n_cols) if k not in label_cols]
     # without a label column the first column holds the row names
     under = value_cols if label_cols else value_cols[1:]
@@ -488,6 +497,9 @@ def to_reading(table: dict, page_words: set[str], reader: str, lines: list[list[
     for row in body:
         cells, flags = [], []
         label = " ".join(row[k] for k in label_cols if row[k])
+        if grouped and row[first] and row[first + 1]:
+            rows.append(D.Row(label=row[first], cells=[D.Cell(raw=None) for _ in value_cols], flags=[D.GROUP_NAME]))
+            label = row[first + 1]
         two_rows = sum(glued(row[k]) and not _CURRENCY_UNIT.match(row[k]) for k in value_cols) >= 2   # no sure label
         if merged and any(row[k] for k in value_cols) and (
                 any(glued(row[k]) for k in value_cols) or not _on_its_line(label, [row[k] for k in value_cols], printed)):
@@ -503,7 +515,7 @@ def to_reading(table: dict, page_words: set[str], reader: str, lines: list[list[
                 cells.append(D.Cell(raw=t or None, kinds=kinds, value=value))
         rows.append(D.Row(label=label, cells=cells, flags=flags))
     title = [D.clean_text(c["text"]) for c in sorted(bar, key=lambda c: (c["r0"], c["c0"]))]
-    label_header = " ".join(t for t in [*title, header[first] if first is not None else None] if t) or None
+    label_header = " ".join(t for t in [*title, *(header[k] for k in (label_cols if grouped else label_cols[:1]))] if t) or None
     reading = D.Reading(name="text_layer", reader=reader, provenance=D.PROV_TEXT_LAYER, columns=columns,
                         label_header=label_header,
                         headers_complete=all(columns) and not unclear and not doubts, rows=rows, arithmetic="NOT_CHECKABLE",
