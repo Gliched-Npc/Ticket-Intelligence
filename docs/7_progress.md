@@ -1382,3 +1382,8 @@ to 569 s and its second half fixed since; Montanaro 103 s to 7 s. New check of c
 21 of 33 known wrong tables. Docling's cell matching off: tested and rejected (64%). Details: `docs/11_table_issue_counts.md`.
 Next: test on unopened real reports with real questions (the user approves the list); user checks 20-30 key rows; then
 correct only the heading mistakes that show up there.
+
+### Unseen test (c8491c5, no code change)
+Four new reports, 202 random values: new reader 165 (82%) fully right, old 29 (14%). Biggest cause: a title row makes our code
+drop the headings under it (21 values). Units in dollars and group names are weak. Details: `docs/12_unseen_test.md`.
+Next: user decides on the title-row fix; questions-and-answers test; a scanned report; 2 reports kept unopened.
