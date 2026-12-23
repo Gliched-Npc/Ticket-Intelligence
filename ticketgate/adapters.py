@@ -23,7 +23,7 @@ from dataclasses import dataclass
 
 from ticketgate import docmodel as D
 
-NATIVE_VERSION = "native-text/2"   # 2: XY-cut reading order, embedded figures
+NATIVE_VERSION = "native-text/3"   # 2: XY-cut reading order, embedded figures; 3: sideways pages read as displayed
 MANY_SEGMENTS = 40                  # a low-text page drawing more line segments than this gets a note
 FROZEN_VERSION = "frozen-run/2"   # 2: figure OCR lines kept with boxes (B1); no header promotion (B3)
 
@@ -326,6 +326,15 @@ def _is_header_line(ln) -> bool:
     return _header_parts(ln) is not None
 
 
+def _displayed(page):
+    """PDF box (left, bottom, right, top) -> (x0, top, x1, bottom) on the page as shown, its /Rotate applied."""
+    w, h = page.get_size()
+    return {0: lambda l, b, r, t: (l, h - t, r, h - b),
+            90: lambda l, b, r, t: (b, l, t, r),
+            180: lambda l, b, r, t: (w - r, b, w - l, t),
+            270: lambda l, b, r, t: (w - t, h - r, w - b, h - l)}[page.get_rotation()]
+
+
 class NativeTextAdapter:
     """Pages with a text layer. A page whose layer has fewer than
     min_chars characters and that has an image is reported as needing OCR
@@ -353,7 +362,7 @@ class NativeTextAdapter:
                 page = pdf[i]
                 w, h = page.get_size()
                 tp = page.get_textpage()
-                words = self._words(tp, pdfium_c, h)
+                words = self._words(page, tp, pdfium_c)
                 n_chars = tp.count_chars()
                 # As the screen routes pages: little text needs OCR only with an image to OCR. Without
                 # one the page is read from its text layer (a divider title) or is blank; much drawing
@@ -397,26 +406,27 @@ class NativeTextAdapter:
                           binding={"kind": "native_text", "source_sha256": sha})
 
     # -- characters -> words ------------------------------------------------------
-    def _words(self, tp, pdfium_c, page_h: float) -> list[_Seg]:
+    def _words(self, page, tp, pdfium_c) -> list[_Seg]:
         """Characters grouped into baselines (not by the order or the line
         breaks pdfium generates), then into words at whitespace or a gap.
         Each word carries its baseline number (line)."""
         n = tp.count_chars()
+        shown = _displayed(page)
         chars = []
         for i in range(n):
             code = pdfium_c.FPDFText_GetUnicode(tp.raw, i)
             ch = chr(code) if code else ""
             if ch in ("", "\ufffe", "\uffff") or ch.isspace():
                 continue
-            l, b, r, t = tp.get_charbox(i, loose=True)
+            l, top, r, bottom = shown(*tp.get_charbox(i, loose=True))
             # the font size as drawn: many PDFs set "1 Tf" and scale the text
             # matrix to 10, so the bare font size is 1 and every space looks
             # like a column gap
             m = pdfium_c.FS_MATRIX()
             scale = abs(m.a * m.d - m.b * m.c) ** 0.5 \
                 if pdfium_c.FPDFText_GetMatrix(tp.raw, i, ctypes.byref(m)) else 1.0
-            size = float(pdfium_c.FPDFText_GetFontSize(tp.raw, i)) * scale or (t - b)
-            chars.append((ch, l, r, page_h - t, page_h - b, size, i))
+            size = float(pdfium_c.FPDFText_GetFontSize(tp.raw, i)) * scale or (bottom - top)
+            chars.append((ch, l, r, top, bottom, size, i))
         chars.sort(key=lambda c: (c[4], c[1]))
         groups: list[list] = []
         for c in chars:
@@ -513,9 +523,10 @@ class NativeTextAdapter:
         merged). An image over most of the page is a page background or a
         scan under its text layer, not a figure: noted, not a region."""
         boxes = []
+        shown = _displayed(page)
         for obj in page.get_objects(filter=[pdfium_c.FPDF_PAGEOBJ_IMAGE], max_depth=4):
-            l, b, r, t = obj.get_bounds()
-            box = [max(0.0, l), max(0.0, h - t), min(w, r), min(h, h - b)]
+            l, top, r, bottom = shown(*obj.get_bounds())
+            box = [max(0.0, l), max(0.0, top), min(w, r), min(h, bottom)]
             if box[2] > box[0] and box[3] > box[1]:
                 boxes.append(box)
         merged = True
