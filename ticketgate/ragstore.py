@@ -223,8 +223,11 @@ def readback_check(conn, user_id: str, ticket_id: str, build_id: str,
                    chunks: list[C.Chunk], vectors: np.ndarray) -> dict:
     """Read every chunk and vector back by id; compare hashes."""
     ids = [c.chunk_id for c in chunks]
-    stored = {d["chunk_id"]: d for d in read_chunks(conn, user_id, ticket_id, build_id=build_id, ids=ids)}
-    embs = read_embeddings(conn, user_id, ticket_id, build_id=build_id, ids=ids)
+    with conn.transaction():
+        # The rows are seconds old, so the planner still expects one and would compare every row with every other.
+        conn.execute("SET LOCAL enable_nestloop = off")
+        stored = {d["chunk_id"]: d for d in read_chunks(conn, user_id, ticket_id, build_id=build_id, ids=ids)}
+        embs = read_embeddings(conn, user_id, ticket_id, build_id=build_id, ids=ids)
     text_bad, vec_bad, missing = [], [], []
     for i, c in enumerate(chunks):
         if c.chunk_id not in stored or c.chunk_id not in embs:
