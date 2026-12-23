@@ -108,3 +108,28 @@ The two-year tables gave no wrong year in 10 questions: 6 right, 4 without an an
 - NHS: 121 contradictions reported; 120 compare the Group table with the Trust table of the same note (p161-170). False alarms.
   They make the check take 10.5 minutes, at loading and again when questions are asked.
 - No answer of the 31 was delivered from the database; all went through search (RAG). Not traced yet.
+
+## After the three fixes (24 December, same questions, reports loaded again)
+
+| Report | Right before | Right after |
+|---|---|---|
+| Montanaro | 4 of 5 | 0 of 5 |
+| Peace Corps | 5 of 8 | 6 of 8 |
+| Woodland | 4 of 6 | 5 of 6 |
+| NHS | 5 of 8 | 6 of 8 |
+| All | 18 of 27 | 17 of 27 |
+
+Not in the report: 4 of 4 right, as before. No year or row-name complaint is left for the questions the fixes were meant for.
+One question changed from no answer to another figure (NHS 4: current liabilities from p131, not the table on p193).
+
+**Why Montanaro lost all five:** the model's first answers were all right. It wrote "£3,922,000" where the cell says 3,922 under £'000;
+the checker (`verify.py`, "the claim states ..., which is not in its quote") compares digits and does not apply the unit, and the
+repair call then gave up. The rule is older than these fixes; in the first run the model happened to write "3,922". Only this
+complaint stops Montanaro 1, 2, 3, 5 and Peace Corps 7. Montanaro 4 and Peace Corps 8 also name a column wrongly.
+One run each: the model words its answers differently every time, so a difference of 1 says little.
+
+**NHS contradictions:** 121 before and after; the split added none. **Loading:** NHS 1,491 s.
+
+**Bay Lake (never used before):** the email run failed at loading: encrypted PDF, same cause as Anna Maria. The table reader alone
+read its 6 tables of numbers (p5, 6, 8, 9, 10, 14) without a mistake against the page. It has none of the layouts of fixes 2 and 3,
+so it does not prove them.

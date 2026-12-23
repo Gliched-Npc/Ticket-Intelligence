@@ -1397,3 +1397,9 @@ Not done: splitting those tables. Details: `docs/12_unseen_test.md`.
 18 of 27 right (67%), 8 without an answer, 1 other figure, 4 of 4 "not in the report" right. 6 good first answers were lost to our own check.
 Anna Maria did not load (encrypted PDF). NHS: 120 false contradictions (Group against Trust). No answer came from the database.
 Table score corrected: unseen 71% (not 82%), after the fix 81% (not 92%): row names in a second column are lost. `docs/12_unseen_test.md`.
+
+### Three fixes for the lost answers (defadab, efe2a26, b207e38; return point: tag `before-answer-fixes`)
+Year in the row name; row names beside a group name; headings printed again start a second table. native-text/9, all tests pass.
+Table key (used to find the bugs, so not an unseen score): 183/202 (was 164); older key unchanged 191/208; no table made worse.
+Same questions again: 17 of 27 right (was 18). The three causes are gone, but an older rule of the checker now costs 5 answers:
+"£3,922,000" is refused for a cell that says 3,922 under £'000. Details: `docs/12_unseen_test.md`. Next: user decides on that rule.
