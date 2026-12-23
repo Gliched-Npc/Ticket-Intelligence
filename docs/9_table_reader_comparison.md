@@ -105,8 +105,8 @@ Times vary between runs. For DfT, reading the text and tables took 214 s against
 The largest parts of the 33 minutes were the storage checks (936 s; 629 s before) and re-reading 69 cells for
 the document checks (593 s), not Docling.
 
-Pages that had a "table" before and none now: 15. Of the 11 looked at, the old tables were chart labels,
-a page of note numbers or empty rows; no real table was seen to be lost.
+Pages that had a "table" before and none now: 15. For 12 of them the old stored rows were looked at (not the page images): chart labels,
+a list of note numbers or no rows at all; no real table was seen among them.
 
 ### Document-check warnings
 | Report | Before | Now |
