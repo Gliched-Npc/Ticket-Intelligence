@@ -807,8 +807,9 @@ def _same_table(a: dict, b: dict) -> bool:
     la, lb = a["location"], b["location"]
     if la["chunk_id"] == lb["chunk_id"] and a["source"] not in _PROSE:
         return True
-    return "table_key" in la and "table_key" in lb and la["table_key"] is not None \
-        and la["table_key"] == lb["table_key"] and la["part_id"] == lb["part_id"]
+    # the parts of a split table (keys 'p0001-t001' and 'p0001-t001-2') are one printed table
+    return "table_key" in la and "table_key" in lb and la["table_key"] is not None and lb["table_key"] is not None \
+        and la["table_key"][:10] == lb["table_key"][:10] and la["part_id"] == lb["part_id"]
 
 
 def _same_spot(a: dict, b: dict) -> bool:

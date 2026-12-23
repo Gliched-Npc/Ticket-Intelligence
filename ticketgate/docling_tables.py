@@ -157,7 +157,12 @@ def _header_rows(grid: list[list[str]], marked: list[bool]) -> int:
     n = next((i for i, m in enumerate(marked) if not m), len(marked))
 
     def period_or_unit(t: str) -> bool:
-        return D.is_period_label(t) or D.find_unit([t])[0] is not None and not _is_number(t)
+        if D.is_period_label(t):
+            return True
+        unit, raw = D.find_unit([t])
+        rest = " ".join(t.replace(raw or "", " ").split())       # '£000 6,452': the unit and the first value read together
+        value = any(ch.isdigit() for ch in rest) and not any(ch.isalpha() for ch in rest) and not D.is_period_label(rest)
+        return unit is not None and not _is_number(t) and not value
 
     def is_header(row: list[str]) -> bool:
         filled = [t for t in row[1:] if t]
@@ -408,20 +413,9 @@ def _with_period(name: str | None, period: str, headings: list[str]) -> str:
     return D.clean_text(f"{period} {rest}")
 
 
-def to_reading(table: dict, page_words: set[str], reader: str, lines: list[list[str]] | None = None,
-               words: list | None = None, fills: list[tuple] | None = None,
-               rules: list[tuple] | None = None) -> D.Reading:
-    """lines: the words of each printed line inside the table's box. Two values in one cell that are not next to
-    each other on a line are two rows read as one; then every row of the table is held to its printed line.
-    words, fills: see period_columns."""
+def _grid_and_header(table: dict, n_title: int) -> tuple[list[list[str]], int, list[str | None]]:
+    """The cells as rows of text, the number of heading rows at the top, and the name of every column."""
     n_rows, n_cols = table["n_rows"], table["n_cols"]
-    n_title = _title_rows(table)
-    bar = [c for c in table["cells"] if c["r0"] < n_title]
-    if bar:
-        # the title bar goes to the label header; the heading rules below must not take its words for column names
-        table = {**table, "cells": [c for c in table["cells"] if c["r0"] >= n_title]}
-        edge = max((c["box"][3] for c in bar if "box" in c and c["box"]), default=0)
-        words = [w for w in words or [] if (w.top + w.bottom) / 2 > edge]
     grid = [[""] * n_cols for _ in range(n_rows)]
     names: list[list[tuple[int, str]]] = [[] for _ in range(n_cols)]
     marked = [r < n_title for r in range(n_rows)]
@@ -441,6 +435,67 @@ def to_reading(table: dict, page_words: set[str], reader: str, lines: list[list[
             if r < n_head and t and t not in parts:
                 parts.append(t)
         header.append(" ".join(parts) or None)
+    return grid, n_head, header
+
+
+def _heading_again(name: str | None, t: str) -> bool:
+    """The cell prints a heading of its own column (its name or a part of it, more than a unit)."""
+    without_unit = t.replace(D.find_unit([t])[1] or "", "")
+    return (any(ch.isalnum() for ch in without_unit) and not _is_number(t)
+            and f" {t.lower()} " in f" {(name or '').lower()} ")
+
+
+def split_repeated(table: dict) -> list[dict]:
+    """A table whose headings are printed again lower down is two tables read as one ('2024 | Stock | Loans' above
+    '2023 | Stock | Loans'): each with its own headings. Only where the lower one prints a name of its own, beside
+    its headings or on the row above them; else the table stays whole, and to_reading warns."""
+    n_title, n_cols = _title_rows(table), table["n_cols"]
+    grid, n_head, header = _grid_and_header({**table, "cells": [c for c in table["cells"] if c["r0"] >= n_title]}, n_title)
+
+    def repeats(row: list[str]) -> bool:
+        filled = [k for k in range(1, n_cols) if row[k]]
+        again = sum(_heading_again(header[k], row[k]) for k in filled)
+        return again >= 2 and 2 * again >= len(filled) and not any(_is_number(row[k]) for k in filled)
+
+    for r in range(n_head + 1, len(grid) - 1):
+        if not repeats(grid[r]):
+            continue
+        start = r if grid[r][0] else r - 1
+        if not grid[start][0] or start < r and any(grid[start][1:]):
+            continue
+        low = [c for c in table["cells"] if c["r0"] >= start]
+        up = [c for c in table["cells"] if c["r1"] <= start]
+        tops = [c["box"][1] for c in low if "box" in c and c["box"]]
+        ends = [c["box"][3] for c in up if "box" in c and c["box"]]
+        if len(up) + len(low) != len(table["cells"]) or not tops or not ends or start <= n_head:
+            continue
+        last = r
+        while last + 1 < len(grid) and repeats(grid[last + 1]):
+            last += 1                # headings over two rows
+        x0, y0, x1, y1 = table["bbox"]
+        cut = (max(ends) + min(tops)) / 2
+        lower = {**table, "caption": None, "bbox": [x0, cut, x1, y1], "n_rows": table["n_rows"] - start,
+                 "cells": [{**c, "r0": c["r0"] - start, "r1": c["r1"] - start, "header": c["header"] or r <= c["r0"] <= last}
+                           for c in low]}
+        return [{**table, "bbox": [x0, y0, x1, cut], "n_rows": start, "cells": up}, *split_repeated(lower)]
+    return [table]
+
+
+def to_reading(table: dict, page_words: set[str], reader: str, lines: list[list[str]] | None = None,
+               words: list | None = None, fills: list[tuple] | None = None,
+               rules: list[tuple] | None = None) -> D.Reading:
+    """lines: the words of each printed line inside the table's box. Two values in one cell that are not next to
+    each other on a line are two rows read as one; then every row of the table is held to its printed line.
+    words, fills: see period_columns."""
+    n_cols = table["n_cols"]
+    n_title = _title_rows(table)
+    bar = [c for c in table["cells"] if c["r0"] < n_title]
+    if bar:
+        # the title bar goes to the label header; the heading rules below must not take its words for column names
+        table = {**table, "cells": [c for c in table["cells"] if c["r0"] >= n_title]}
+        edge = max((c["box"][3] for c in bar if "box" in c and c["box"]), default=0)
+        words = [w for w in words or [] if (w.top + w.bottom) / 2 > edge]
+    grid, n_head, header = _grid_and_header(table, n_title)
     body = [row for row in grid[n_head:] if any(row)]
 
     def mostly_text(k: int) -> bool:
@@ -474,12 +529,7 @@ def to_reading(table: dict, page_words: set[str], reader: str, lines: list[list[
         unclear = any(not any(h in (header[k] or "") for h in headings) for k in unsure)
     doubts = heading_problems(table, n_head, {k: header[k] for k in under}, words, fills or [], rules or []) if words else []
 
-    def heading_again(k: int, t: str) -> bool:
-        without_unit = t.replace(D.find_unit([t])[1] or "", "")
-        return (any(ch.isalnum() for ch in without_unit) and not _is_number(t)
-                and f" {t.lower()} " in f" {(header[k] or '').lower()} ")
-
-    if any(sum(heading_again(k, row[k]) for k in under) >= 2 for row in body):
+    if any(sum(_heading_again(header[k], row[k]) for k in under) >= 2 for row in body):
         doubts.append("the headings are printed again lower down; the rows below may belong to another period")
     columns = [header[k] for k in value_cols]
     cores = {_core(w) for w in page_words}

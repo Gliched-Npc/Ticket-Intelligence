@@ -544,3 +544,48 @@ def test_a_total_right_under_its_group_name_is_not_a_sum_of_the_rows_above():
     # an ordinary row whose numbers were not read is no group name: the total still fails
     unread = [["Energy", "2031"], ["Gas", "10"], ["Oil", "20"], ["Power", "7"], ["Total", "37"]]
     assert _read(unread, words=set("10 20 37".split())).arithmetic == "FAIL"
+
+
+# --- the headings printed again lower down: two tables read as one -------------------
+
+def _with_boxes(grid, header_rows=1):
+    t = _table(grid, header_rows)
+    for c in t["cells"]:
+        c["box"] = [100.0 * c["c0"], 20.0 * c["r0"], 100.0 * c["c1"] - 10, 20.0 * c["r1"] - 5]
+    return {**t, "bbox": [0.0, 0.0, 100.0 * t["n_cols"], 20.0 * t["n_rows"]]}
+
+
+def _parts(grid, header_rows=1):
+    return [DT.to_reading(p, set(" ".join(x for row in grid for x in row).split()), "docling x")
+            for p in DT.split_repeated(_with_boxes(grid, header_rows))]
+
+
+def test_a_second_set_of_headings_starts_a_second_table():
+    grid = [["2031", "Stock", "Loans"], ["Opening", "5", "4"], ["Closing", "6", "7"],
+            ["2030", "Stock", "Loans"], ["", "£'000", "£'000"], ["Opening", "3", "2"], ["Closing", "8", "9"]]
+    up, low = _parts(grid)
+    assert (up.label_header, up.columns, [r.label for r in up.rows]) == ("2031", ["Stock", "Loans"], ["Opening", "Closing"])
+    assert (low.label_header, low.columns) == ("2030", ["Stock £'000", "Loans £'000"])
+    assert [[c.value for c in r.cells] for r in low.rows] == [[3, 2], [8, 9]] and not up.flags and not low.flags
+
+
+def test_the_name_of_the_second_table_may_be_on_the_row_above_its_headings():
+    grid = [["", "2031/32", "2030/31"], ["Rent", "5", "4"], ["Note 4 Other income", "", ""], ["", "2031/32", "2030/31"], ["Fees", "1", "2"]]
+    up, low = _parts(grid)
+    assert [r.label for r in up.rows] == ["Rent"] and low.label_header == "Note 4 Other income"
+    assert low.columns == ["2031/32", "2030/31"] and [r.label for r in low.rows] == ["Fees"]
+
+
+def test_no_split_without_a_printed_name_or_with_values_in_the_row():
+    nameless = [["", "Stock", "Loans"], ["Opening", "5", "4"], ["", "Stock", "Loans"], ["Opening", "3", "2"]]
+    got = _parts(nameless)
+    assert len(got) == 1 and any("printed again" in f for f in got[0].flags)              # it keeps its warning
+    values = [["Item", "Type A", "Type B", "2031"], ["Depot", "A", "B", "5"], ["Crew", "Type A", "Type B", "7"]]
+    assert len(_parts(values)) == 1
+
+
+def test_a_unit_read_together_with_the_first_value_is_no_heading_row():
+    grid = [["", "2031/32", "2030/31"], ["Rent", "5", "4"], ["Note 4 Other income", "", ""], ["", "2031/32", "2030/31"],
+            ["Fees", "£000 6,452", "£000 5,965"], ["Grants", "1", "2"]]
+    low = _parts(grid)[1]
+    assert low.columns == ["2031/32", "2030/31"] and [r.label for r in low.rows] == ["Fees", "Grants"]

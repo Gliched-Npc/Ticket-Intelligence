@@ -23,7 +23,7 @@ from dataclasses import dataclass
 
 from ticketgate import docmodel as D
 
-NATIVE_VERSION = "native-text/8"   # 2: XY-cut reading order, embedded figures; 3: sideways pages read as displayed
+NATIVE_VERSION = "native-text/9"   # 2: XY-cut reading order, embedded figures; 3: sideways pages read as displayed
 MANY_SEGMENTS = 40                  # a low-text page drawing more line segments than this gets a note
 FROZEN_VERSION = "frozen-run/2"   # 2: figure OCR lines kept with boxes (B1); no header promotion (B3)
 
@@ -518,6 +518,10 @@ class NativeTextAdapter:
         if not words and not figs:
             return []
         page_words = {x.text for x in words}
+        if tables:
+            from ticketgate import docling_tables as DT
+            tables = [{**part, "key": f"{n:03d}" + (f"-{m}" if m > 1 else "")} for n, tb in enumerate(tables, 1)
+                      for m, part in enumerate(DT.split_repeated(tb), 1)]
         table_words: list[list[_Seg]] = [[] for _ in tables or []]
         body = statistics.median(x.size for x in words) if words else 10.0
         # words inside an embedded figure belong to the figure, not the text flow
@@ -561,7 +565,7 @@ class NativeTextAdapter:
                 if above:
                     blocks += self._blocks(page_no, above, body, counter, spacing_tables=tables is None)
             blocks += [self._figure_block(page_no, k, figs[k], fig_words[k]) for k in leaf_figs]
-            blocks += [self._docling_block(page_no, k, tables[k], table_words[k], page_words, reader, body, *(drawn or ([], [])))
+            blocks += [self._docling_block(page_no, tables[k], table_words[k], page_words, reader, body, *(drawn or ([], [])))
                        for k in leaf_tables]
             blocks.sort(key=lambda b: b.bbox[1])
             out.extend(blocks)
@@ -580,7 +584,7 @@ class NativeTextAdapter:
         r = found[0].readings[found[0].primary]
         return r if len(r.columns) == n_cols and D.totals_add_up(r) else None
 
-    def _docling_block(self, page_no: int, k: int, table: dict, words: list[_Seg], page_words: set[str],
+    def _docling_block(self, page_no: int, table: dict, words: list[_Seg], page_words: set[str],
                        reader: str, body: float, fills: list[tuple], rules: list[tuple]) -> D.Block:
         """A table Docling found, with the words of the page inside its box. The title is set by _title_tables."""
         from ticketgate import docling_tables as DT
@@ -602,12 +606,12 @@ class NativeTextAdapter:
             other = self._spacing_reading(page_no, lines, body, len(reading.columns))
             if other:
                 reading, rule = other, "Docling read rows as one; the spacing rules' reading adds up and is used"
-        data = D.TableData(table_key=f"p{page_no:04d}-t{k + 1:03d}", title=table["caption"], unit=None, unit_raw=None,
+        data = D.TableData(table_key=f"p{page_no:04d}-t{table['key']}", title=table["caption"], unit=None, unit_raw=None,
                            unit_source=None, readings={"text_layer": reading}, selected="text_layer",
                            primary="text_layer", alternate=None,
                            quality_class=D.Q_STAGE1_ONLY if reading.passes else D.Q_FAILED,
                            selection_rule=rule + "; arithmetic check on 'total' rows")
-        return D.Block(block_id=f"p{page_no:04d}-t{k + 1:03d}", kind=D.KIND_TABLE, label="text_layer_table",
+        return D.Block(block_id=f"p{page_no:04d}-t{table['key']}", kind=D.KIND_TABLE, label="text_layer_table",
                        bbox=[float(v) for v in table["bbox"]], order=0, text=text, text_norm=D.clean_text(text),
                        provenance=D.PROV_TEXT_LAYER, words=text.split(), table=data)
 
@@ -884,7 +888,9 @@ class NativeTextAdapter:
 
 def _title_tables(blocks: list[D.Block], size: float) -> None:
     """Title and unit of Docling's tables: its caption, else a one-line block just above the table, else the
-    label header, where a title inside the table's box ends up."""
+    label header, where a title inside the table's box ends up. The lower part of a split table (key 'p0001-t001-2')
+    also takes the title above the upper one, unless that names a period: it may not be the lower part's."""
+    titles: dict[str, str | None] = {}
     for b in blocks:
         if b.table is None:
             continue
@@ -893,6 +899,11 @@ def _title_tables(blocks: list[D.Block], size: float) -> None:
                  and min(o.bbox[2], b.bbox[2]) > max(o.bbox[0], b.bbox[0])
                  and -0.5 * size <= b.bbox[1] - o.bbox[3] <= 2.0 * size]
         t.title = t.title or (max(above, key=lambda o: o.bbox[3]).text if above else None) or r.label_header
+        whole = t.table_key[:10]
+        if t.table_key == whole:
+            titles[whole] = t.title if t.title != r.label_header and not re.search(r"\b(?:19|20)\d\d\b", t.title or "") else None
+        elif titles[whole]:
+            t.title = " - ".join(x for x in [titles[whole], t.title] if x)
         t.unit, t.unit_raw = D.find_unit([D.clean_text(x or "") for x in [t.title, r.label_header, *r.columns]])
         t.unit_source = "title_or_header" if t.unit else None
 
