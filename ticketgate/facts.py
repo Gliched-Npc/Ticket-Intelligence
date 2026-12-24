@@ -151,7 +151,7 @@ def named_rows(queries: list[str], names: list[tuple[dict, set]], limit: int = N
     for c, words in names:
         best = max((weight(words & q) ** 2 for q in wanted if words & q), default=0.0) / weight(words)
         if best > 0:
-            scored.append((-best, c["page_physical"] or 0, c["meta"]["row_index"], c["chunk_id"]))
+            scored.append((-best, c["page_physical"] or 0, c["meta"]["row_index"] if "row_index" in c["meta"] else 0, c["chunk_id"]))
     return [cid for *_, cid in sorted(scored)[:limit]]
 
 

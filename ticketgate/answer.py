@@ -50,6 +50,7 @@ EXTRACT_SCHEMA = {
                 "message": {"type": "string"},
                 "position": {"type": "integer"},
                 "quote": {"type": "string"},
+                "names": {"type": "array", "items": {"type": "string"}},
                 "asks": {"type": "array", "items": {
                     "type": "object",
                     "properties": {
@@ -58,7 +59,7 @@ EXTRACT_SCHEMA = {
                         "ask": {"type": "string"},
                         "kind": {"type": "string", "enum": ["deliverable", "constraint"]}},
                     "required": ["ask_id", "quote", "ask", "kind"]}}},
-            "required": ["qid", "message", "position", "quote", "asks"]}},
+            "required": ["qid", "message", "position", "quote", "names", "asks"]}},
         "instructions": {"type": "array", "items": {
             "type": "object",
             "properties": {
@@ -171,7 +172,7 @@ SYSTEM_EXTRACT = (
     "actions. Output only one JSON object that matches the given schema, with no other text.")
 
 RULES_EXTRACT = """Rules:
-1. questions: every question or numbered request in the thread that asks for something to be answered. quote = the exact text copied character for character from that message's text (no edits, no added or dropped words). message = the message id (M1, M2, ...). position = 1, 2, ... in order of appearance within that message. qid = the label the text itself gives the question (for example a number or code written before it); if it has none, Q followed by its order in the whole thread. asks = the question split into its explicit asks, one per separate thing it asks for (for example: report a value, calculate a change, explain a note, state a date); a question that asks for one thing has one ask. A compound question whose clauses each ask for something (for example "What is X, and which Y?", "State X; explain Y", or two questions in one sentence) gives one deliverable ask per clause, never one ask for both; but words joined by "and" inside one name or measure (for example "assets and liabilities", "income and expenditure") are one ask. ask_id = A1, A2, ... in order; quote = the exact words of the question that make that ask, copied character for character; ask = a short restatement of that ask; kind = "deliverable" when the ask asks for something to be produced (report, give, identify, state, calculate, reconcile, compare, explain, distinguish, define, summarise), "constraint" when it only says how the answer must be given and asks for nothing new (for example: keep signs correct, preserve the unit, do not treat a value as exact, use a stated basis). Every question has at least one deliverable ask.
+1. questions: every question or numbered request in the thread that asks for something to be answered. quote = the exact text copied character for character from that message's text (no edits, no added or dropped words). message = the message id (M1, M2, ...). position = 1, 2, ... in order of appearance within that message. qid = the label the text itself gives the question (for example a number or code written before it); if it has none, Q followed by its order in the whole thread. asks = the question split into its explicit asks, one per separate thing it asks for (for example: report a value, calculate a change, explain a note, state a date); a question that asks for one thing has one ask. A compound question whose clauses each ask for something (for example "What is X, and which Y?", "State X; explain Y", or two questions in one sentence) gives one deliverable ask per clause, never one ask for both; but words joined by "and" inside one name or measure (for example "assets and liabilities", "income and expenditure") are one ask. ask_id = A1, A2, ... in order; quote = the exact words of the question that make that ask, copied character for character; ask = a short restatement of that ask; kind = "deliverable" when the ask asks for something to be produced (report, give, identify, state, calculate, reconcile, compare, explain, distinguish, define, summarise), "constraint" when it only says how the answer must be given and asks for nothing new (for example: keep signs correct, preserve the unit, do not treat a value as exact, use a stated basis). Every question has at least one deliverable ask. names = up to 4 other names under which a financial statement or table might print the item the question asks for, as a row name: wording common in accounts, including the wording of a cash flow statement, balance sheet or note where it differs from the question; names only, no years, no organisation names, no numbers; an empty list when the question is not about an item in a table.
 2. instructions: every instruction, condition, constraint or deadline that affects how any question must be answered (scope, period, basis, units, format, sourcing, what may or may not be claimed). kind = instruction | condition | deadline | constraint. quote = exact text from the message. applies_to = the qids it governs, or ["ALL"].
 3. amends: for an instruction that changes, replaces, withdraws or confirms an instruction in another message, list that earlier instruction (its message id and exact quote) and the relation. Only when the text itself says so; never decide by message date or order alone.
 4. Quoted earlier messages are separate messages with their own ids; attribute each quote to the message that contains it.
@@ -212,7 +213,7 @@ RULES_ANSWER = """Rules:
 10. asks: give one entry for every ask listed under the question (its ask_id) with status "supported" (cited evidence states it fully), "partly" or "not_supported", and the claims that support it. An ask of kind "constraint" says how the answer must be given: follow it in the answer and give status "supported" if the answer follows it; it needs no claims. An ask of kind "deliverable" needs claims. A question is "answered" only if every ask is supported.
 11. claims: each claim is one statement used in the answer. citation = the one id it relies on; quote = text copied character for character from that cited item that states the claim, holding the claimed value or label (no edits). To skip text between two copied fragments write "…" between them, fragments in their order in the item; never join fragments with any other punctuation or words (no ";", ",", "and" added between them) and never drop words inside a fragment: each fragment is copied exactly. value = the value the claim takes from the quote, exactly as written there ("" if none); a value spanning fragments joins them with "…" exactly as the quote does; value_type = "number", "date", "text", "page" or "none" (no value); a claim about where evidence sits (which page) has value_type "page" and value = that item's page_physical or page_printed from DATA (write "printed" or "physical" before it to say which), checked against the page fields, not the text; its quote may be "". For a value from a table: row_label = the row's label exactly as shown, column_header = the column header exactly as shown, period = the period that column covers; otherwise "". For a claim from an email message: sender and date_as_written = that message's own from and date_as_written exactly as in DATA.thread (a quoted earlier message has its own sender and date: never give the sender or date of the message that quotes it); otherwise "".
 12. A table cell printed as a dash or left empty means no amount was printed: write "shown as – (no amount printed)" for it, never 0, zero or nil, and give its value as "–".
-13. conflicts: when cited evidence gives two different values for the same measure (for example a figure and the text beside it), report both values with their sources in the answer and list the pair in "conflicts" (measure, each value with its citation and an exact quote). Otherwise an empty list.
+13. conflicts: when cited evidence gives two different values for the same measure (for example a figure and the text beside it), report both values with their sources in the answer and list the pair in "conflicts" (measure, each value with its citation and an exact quote). Otherwise an empty list. One amount written rounded or at another size (1,250 thousand and 1.3 million) is one value, not a conflict. Tables with "scope": "group" cover the organisation with its subsidiaries; its figure and the organisation's own figure (a table "not marked as group") are both right and never a conflict: lead with the one the question names (the organisation's own when it names the organisation and does not say group or consolidated), then give the other in one short sentence, saying which is which.
 14. Writing style in "answer": write "answer" in clear, natural, grammatically correct English for a human reader. Keep raw internal chunk or message tags (such as C1, M1), verbose schema labels (such as row_label/column_header parentheticals), and clipped leading punctuation from OCR titles out of "answer" prose — put verbatim quotes, chunk IDs, and exact row/column headers in citations[] and claims[] instead, and refer to sources naturally by document/section name and page number. Avoid double negatives or grammar errors on changes (for example write "a decrease of £100m (5.0%)", never "an decrease of -5.0%"), and use clean short bullet points when listing several figures from a table. When noting approximate chart readings or low-confidence tables in prose, phrase it briefly and naturally."""
 if DASH_PHRASE not in RULES_ANSWER:
     raise RuntimeError("RULES_ANSWER must quote DASH_PHRASE")
@@ -310,6 +311,9 @@ def select_questions(questions: list[dict], thread: list[dict]) -> tuple[list[di
     return own, [dict(q, not_answered_because=EARLIER_REASON) for q in questions if q["message"] != latest["id"]]
 
 
+MAX_NAMES = 4            # other row names per question
+
+
 def validate_extraction(obj, thread: list[dict]) -> Extraction:
     """Schema, verbatim quotes, message ids. Invalid items are dropped and
     listed; the caller decides whether to retry."""
@@ -320,8 +324,8 @@ def validate_extraction(obj, thread: list[dict]) -> Extraction:
     qs, ins, dropped = [], [], []
     seen_q = set()
     q_schema = EXTRACT_SCHEMA["properties"]["questions"]["items"]
-    q_core = {"type": "object", "required": [k for k in q_schema["required"] if k != "asks"],
-              "properties": {k: v for k, v in q_schema["properties"].items() if k != "asks"}}
+    q_core = {"type": "object", "required": [k for k in q_schema["required"] if k not in ("asks", "names")],
+              "properties": {k: v for k, v in q_schema["properties"].items() if k not in ("asks", "names")}}
     for q in obj["questions"] if isinstance(obj["questions"], list) else []:
         errs = _schema_errors(q, q_core)          # asks are checked on their own below
         if not errs:
@@ -343,7 +347,9 @@ def validate_extraction(obj, thread: list[dict]) -> Extraction:
             "python fallback: the model's asks were invalid, the whole question is one ask"
         if split is not asks:
             source += "; python split a compound ask into one ask per clause"
-        qs.append(dict(q, quote=q["quote"].strip(), asks=split, asks_source=source))
+        names = q["names"] if "names" in q and isinstance(q["names"], list) else []      # only help the search
+        names = [norm_ws(x) for x in names if isinstance(x, str) and x.strip() and len(x) <= 120][:MAX_NAMES]
+        qs.append(dict(q, quote=q["quote"].strip(), names=names, asks=split, asks_source=source))
     for k in obj["instructions"] if isinstance(obj["instructions"], list) else []:
         errs = _schema_errors(k, EXTRACT_SCHEMA["properties"]["instructions"]["items"])
         if not errs:

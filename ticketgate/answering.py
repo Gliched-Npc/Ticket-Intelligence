@@ -405,7 +405,10 @@ def run(*, conn, user_id: str, ticket_id: str, retriever, client: L.LLMClient,
         notes = footnotes_for(ids, chunks) if retrieval_mode == "question+asks" else []
         figs = named_figures(q["quote"], chunks, ids + notes) if retrieval_mode == "question+asks" else []
         ids = figs + ids + notes          # a figure the question names comes first
-        rows = [c for c in F.named_rows([q["quote"]], names) if c not in ids] if retrieval_mode == "question+asks" else []
+        # rows by their own name: the question's words, then the other names the first call gave for the item
+        rows = [*F.named_rows([q["quote"]], names), *F.named_rows(q["names"] if "names" in q else [], names)] \
+            if retrieval_mode == "question+asks" else []
+        rows = [c for c in dict.fromkeys(rows) if c not in ids]
         ids = ids + rows
         ranked[q["qid"]] = ids
         retrieval[q["qid"]] = {"mode": retrieval_mode, "evidence": ids, "asks": ask_recs, "footnotes_added": notes, "named_figures_added": figs,
@@ -778,7 +781,8 @@ def _parse_extract(text: str, thread):
         obj = A.parse_json(text)
     except (json.JSONDecodeError, ValueError) as exc:
         return A.Extraction([], [], []), f"output is not JSON ({exc})"
-    errs = A.schema_errors(obj, A.EXTRACT_SCHEMA)
+    # the other row names only help the search: missing or malformed ones are no reason to ask again
+    errs = [e for e in A.schema_errors(obj, A.EXTRACT_SCHEMA) if ".names" not in e]
     ext = A.validate_extraction(obj, thread)
     if errs:
         ext.problems = errs[:20] + ext.problems

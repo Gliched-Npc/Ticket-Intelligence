@@ -2035,6 +2035,18 @@ def test_a_year_before_a_full_stop_or_comma_is_a_year(text, left):
     assert [n["raw"] for n in V._quantities(text)] == left
 
 
+def test_other_row_names_are_kept_short_and_never_lose_a_question():
+    pack, _ = _pack([])
+    m = pack.thread[0]
+    base = {"qid": "Q1", "message": m["id"], "position": 1, "quote": m["text"].strip()[:12].strip(),
+            "asks": [{"ask_id": "A1", "quote": m["text"].strip()[:12].strip(), "ask": "x", "kind": "deliverable"}]}
+    for given, kept in (([" Plant  bought ", "", 7, "a", "b", "c", "d"], ["Plant bought", "a", "b", "c"]), ("oops", []), (None, [])):
+        ext = A.validate_extraction({"questions": [dict(base, names=given)], "instructions": []}, pack.thread)
+        assert [q["names"] for q in ext.questions] == [kept] and not ext.problems
+    ext = A.validate_extraction({"questions": [base], "instructions": []}, pack.thread)
+    assert ext.questions[0]["names"] == []
+
+
 def _two_rows(own_title, other_title, own, other, label="Net sales", cols=("2031",), unit="thousands"):
     def row(cid, title, vals):
         return _chunk(cid, f"Table row: {label}\nTable: {title}\n" + "\n".join(f"{c}: {v}" for c, v in zip(cols, vals)),
