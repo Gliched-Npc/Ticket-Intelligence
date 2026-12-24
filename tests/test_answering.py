@@ -557,7 +557,7 @@ def test_value_question_is_answered_from_the_database_before_rag(worker_conn, ap
     checked against that cell, with no retrieval and no answering call."""
     res, client = _run(worker_conn, app_conn, tickets, "injection", L.FakeProvider())
     a = next(a for a in res["answers"] if a["question"]["quote"] == "What was the total operating cost in 2031?")
-    assert a["delivery"] == "database" and a["status"] == "answered" and a["answer"].startswith("Total, 2031: 900")
+    assert a["delivery"] == "database" and a["status"] == "answered" and "900" in a["answer"] and '"Total" (2031)' in a["answer"]
     claim = a["asks"][0]["claims"][0]
     assert claim["problems"] == [] and claim["cell"]["row_label"] == "Total", claim
     assert res["retrieval"][a["qid"]]["mode"] == "database"

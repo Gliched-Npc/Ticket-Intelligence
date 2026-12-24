@@ -101,7 +101,7 @@ def test_a_picked_cell_gives_the_stored_number_and_its_unit():
 def test_a_number_typed_by_the_model_is_never_used():
     for s in ("The company paid £999 thousand.", "It paid {value}, up from 700.", "{value} and {value}", ""):
         hit, _ = _pick("How much was paid in 2030?", YEARS, "r2", "c2", s)
-        assert F.answer_obj(_q("x?"), hit, "C1")["answer"] == "Dividends paid, 2030: £(810) thousand", s
+        assert F.answer_obj(_q("x?"), hit, "C1")["answer"] == 'The report gives £(810) thousand for "Dividends paid" (2030).', s
 
 
 def test_the_unit_is_not_written_twice():
@@ -127,6 +127,7 @@ def test_a_currency_sign_printed_above_and_below_in_the_column_is_shown():
     assert shown(column, 2) == "It was $20." and shown(column, 3) == "It was $(30)."
     assert shown(["$ 10", "20", "30", "60"], 2) == "It was 20."                           # not printed below
     assert shown(["10", "20", "30", "$ 60"], 2) == "It was 20."                           # not printed above
+    assert shown(["£", "20", "30", "60"], 2) == "It was £20."                             # a row of signs
     assert shown(["$ 10", "20", "30", "£ 60"], 2) == "It was 20."                         # two currencies
     assert shown(column, 2, ("Taxes", "Number of staff", "Interest", "Total")) == "It was 20."
     assert shown(["$ 10", "20%", "30", "$ 60"], 2) == "It was 20%."

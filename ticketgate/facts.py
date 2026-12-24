@@ -283,7 +283,11 @@ _SIZES = {10 ** 3: "thousand", 10 ** 6: "million", 10 ** 9: "billion"}
 
 def _column_sign(column: list[str], r: int) -> str:
     """The currency sign of a column that prints it only on its first and last
-    amounts: the nearest signs above and below row r, when they are the same."""
+    amounts (the nearest signs above and below row r, when they are the same)
+    or alone in a row under the column names."""
+    alone = [x.strip() for x in column[:r] if re.fullmatch(r"\s*[£$€¥₹]\s*", x)]
+    if alone:                                # a row of bare signs under the column names
+        return alone[-1]
     above, below = ("".join(re.findall(r"[£$€¥₹]", " ".join(x))) for x in (column[:r], column[r + 1:]))
     return above[-1] if above and below and above[-1] == below[0] else ""
 
@@ -334,17 +338,19 @@ def _picked_text(hit: dict) -> str:
     rest = s.replace(VALUE_MARK, " ")
     if s.count(VALUE_MARK) == 1 and not V._quantities(rest) and "{" not in rest and rest.strip(" ."):
         return s.replace(VALUE_MARK, value)
-    return f"{A.clean(hit['row']['meta']['row_label'])}, {A.clean(hit['cell']['column'])}: {value}"
+    return _plain_sentence(hit["row"], hit["cell"], hit["sign"])
+
+
+def _plain_sentence(row: dict, cell: dict, sign: str) -> str:
+    return f'The report gives {shown_value(row, cell, sign)} for "{A.clean(row["meta"]["row_label"])}" ({A.clean(cell["column"])}).'
 
 
 def answer_obj(question: dict, hit: dict, label: str) -> dict:
     """A schema-valid answer for one question, built from its stored cell."""
     row, cell = hit["row"], hit["cell"]
     m = row["meta"]
-    unit = m["unit_raw"] or m["unit"] if "unit" in m else None
-    text = f"{A.clean(m['row_label'])}, {A.clean(cell['column'])}: {cell['raw']}" + (f" ({unit})" if unit else "")
-    if "sentence" in hit:                    # the model named the cell and worded the sentence around its value
-        text = _picked_text(hit)
+    # the model named the cell and worded the sentence around its value; a direct lookup has a fixed sentence
+    text = _picked_text(hit) if "sentence" in hit else _plain_sentence(row, cell, "")
     ask = [k for k in A.asks_of(question) if A.ask_kind(k) == "deliverable"][0]
     claim = {"text": text, "citation": label, "quote": hit["line"], "value": cell["raw"],
              "value_type": "number", "row_label": m["row_label"], "column_header": cell["column"],
