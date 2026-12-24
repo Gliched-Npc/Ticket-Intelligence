@@ -133,3 +133,43 @@ One run each: the model words its answers differently every time, so a differenc
 **Bay Lake (never used before):** the email run failed at loading: encrypted PDF, same cause as Anna Maria. The table reader alone
 read its 6 tables of numbers (p5, 6, 8, 9, 10, 14) without a mistake against the page. It has none of the layouts of fixes 2 and 3,
 so it does not prove them.
+
+## After the unit rule and the encrypted-PDF fix (24 December, `edff655`, `40cb001`)
+
+### Two reports asked for the first time
+Questions and answers were written down before any run.
+
+| Report | Pages | Loading | Number questions right | "Not in the report" right |
+|---|---|---|---|---|
+| Anna Maria | 49 | 255 s | 6 of 6 | 1 of 1 |
+| Bay Lake | 20 | 93 s | 7 of 7 | 1 of 1 |
+
+Both are short US city reports in whole dollars. They say nothing about tables in thousands, and are easier than the four below.
+
+### The four earlier reports, same questions (not unseen any more)
+
+| Report | First run | After the three fixes | Now |
+|---|---|---|---|
+| Montanaro | 4 of 5 | 0 of 5 | 4 of 5 |
+| Peace Corps | 5 of 8 | 6 of 8 | 7 of 8 (6 if the unit counts, see below) |
+| Woodland | 4 of 6 | 5 of 6 | 5 of 6 |
+| NHS | 5 of 8 | 6 of 8 | 6 of 8 |
+| All | 18 of 27 | 17 of 27 | 22 of 27 (21) |
+
+Not in the report: 4 of 4, as before. The model's first answers were the stored ones, so the difference comes from the checker,
+not from new wording. The unit rule was used in exactly the five answers it was made for: Montanaro 1, 2, 3, 5 and Peace Corps 7.
+
+Still wrong or unanswered: Montanaro 4 and Peace Corps 8 (column named wrongly), NHS 4 (p131 instead of p193), NHS 6 (row name
+missing), Woodland 3 (69.5m, not 81.4m; the question can be read either way).
+
+### Found in these runs, not fixed
+- **Peace Corps 4:** the first answer said "$461,551 thousand (or $461,551,000)" and was right. The full amount was flagged, and the
+  repair call rewrote it as "461,551 $", without "thousand". First real case of the repair step making an answer worse.
+- **The checker accepts a wrong size when the digits match:** "£3,922 million" for a cell 3,922 under £'000 passes. Older than the
+  unit rule (made-up case, not seen in a real answer).
+- **Anna Maria p14:** the stored table has no values for the rows General Government and Interest. The sum check flagged it.
+- **Anna Maria p9:** false warning; the sum check adds the row above the group (deferred outflows) to Total liabilities.
+- **Montanaro 2** is marked "partly" for conflicts that are not real (net revenue compared with other rows).
+- All 46 answers came from search (RAG), none from the database.
+- NHS questions still take about 14 minutes, most of it the contradiction check.
+- Docling gave no result within 126 s in one test while other work was running; the reader then falls back to the spacing rules.

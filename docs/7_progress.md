@@ -1403,3 +1403,12 @@ Year in the row name; row names beside a group name; headings printed again star
 Table key (used to find the bugs, so not an unseen score): 183/202 (was 164); older key unchanged 191/208; no table made worse.
 Same questions again: 17 of 27 right (was 18). The three causes are gone, but an older rule of the checker now costs 5 answers:
 "£3,922,000" is refused for a cell that says 3,922 under £'000. Details: `docs/12_unseen_test.md`. Next: user decides on that rule.
+
+### Unit rule in the checker, encrypted PDFs (24 December)
+- `edff655` `verify.py`: a claim may state the checked cell times its printed unit (3,922 under £'000 = £3,922,000). Column's unit
+  first, else the table's when no column prints one; not for "per", "number", "%" rows; no unit printed = not scaled. 18 test cases.
+- `40cb001` `cryptography` added to `work/.venv` (`requirements-extract.txt`), so `controller.py` can count the pages of an encrypted PDF
+  that opens without a password. The check that both readers agree on the page count stays.
+- Full tests: 1,231 passed, 1 skipped; 2 failed when the machine was overloaded (Docling timed out in one); both files pass on their own.
+- Results: 13 of 13 on two reports asked for the first time, 22 of 27 on the four earlier ones (was 17). See `docs/12_unseen_test.md`.
+- Next: why no answer comes from the database.
