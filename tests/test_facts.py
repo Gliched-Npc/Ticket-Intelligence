@@ -225,14 +225,6 @@ def test_a_row_is_found_by_its_name_not_by_words_in_column_names():
     assert F.named_rows(["What was the net tax due in 2031?"], names, limit=1) == [got_id(chunks, "Net tax due")]
 
 
-def test_a_loosely_named_row_is_still_kept_for_the_other_names():
-    near = [(f"Plant and vehicles {w}", ["1", "2"]) for w in ("net", "gross", "leased", "owned")]
-    chunks = _tb([*near, ("Payments for purchase of plant and vehicles", ["5", "6"])], ["2031", "2030"], key="t1")
-    names, asked = F.row_names(chunks), ["additions to plant and vehicles"]
-    want = got_id(chunks, "Payments for purchase of plant and vehicles")
-    assert want not in F.named_rows(asked, names) and want in F.named_rows(asked, names, F.OTHER_NAME_ROWS)
-
-
 def got_id(chunks, label):
     return next(c for c, r in chunks.items() if r["kind"] == "table_row" and r["meta"]["row_label"] == label)
 

@@ -406,7 +406,7 @@ def run(*, conn, user_id: str, ticket_id: str, retriever, client: L.LLMClient,
         figs = named_figures(q["quote"], chunks, ids + notes) if retrieval_mode == "question+asks" else []
         ids = figs + ids + notes          # a figure the question names comes first
         # rows by their own name: the question's words, then the other names the first call gave for the item
-        rows = [*F.named_rows([q["quote"]], names), *F.named_rows(q["names"] if "names" in q else [], names, F.OTHER_NAME_ROWS)] \
+        rows = [*F.named_rows([q["quote"]], names), *F.named_rows(q["names"] if "names" in q else [], names)] \
             if retrieval_mode == "question+asks" else []
         rows = [c for c in dict.fromkeys(rows) if c not in ids]
         ids = ids + rows
