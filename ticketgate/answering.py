@@ -627,6 +627,40 @@ def run(*, conn, user_id: str, ticket_id: str, retriever, client: L.LLMClient,
         except L.AllModelsFailed as exc:
             log(f"verify_repair: skipped ({client.scrub(str(exc))[:200]})")
 
+    # --- no answer: look once more with more rows found by the other names, which
+    # change from run to run. Only an answer that passes every check replaces "no answer".
+    again = {}
+    for q in rag_qs if retrieval_mode == "question+asks" else []:
+        a = verified_by_qid[q["qid"]]
+        if a["status"] != "abstain" or any(f.startswith(V.FLAG_LEAK) for f in a["flags"]):
+            continue
+        more = [c for c in F.named_rows(q["names"] if "names" in q else [], names, F.SECOND_LOOK_ROWS) if c not in ranked[q["qid"]]]
+        if more:
+            again[q["qid"]] = more
+    if again:
+        t1 = time.perf_counter()
+        first = {qid: (verified_by_qid[qid], pack.kept[qid], ranked[qid]) for qid in again}
+        for qid, more in again.items():
+            ranked[qid] = ranked[qid] + more
+            for cid in more:
+                global_lab.setdefault(cid, f"C{len(global_lab) + 1}")
+        try:
+            for batch in _batch_questions([q for q in rag_qs if q["qid"] in again], ranked, chunks, thread, client):
+                _run_batch(batch)
+        except L.AllModelsFailed as exc:
+            log(f"second look: stopped ({client.scrub(str(exc))[:200]})")
+        for qid, old in first.items():
+            a = verified_by_qid[qid]
+            used = a is not old[0] and a["status"] == "answered" and not _actionable_verify_problems(a)
+            if used:
+                retrieval[qid]["evidence"] = list(ranked[qid])
+            else:
+                verified_by_qid[qid], pack.kept[qid], ranked[qid] = old
+            retrieval[qid]["second_look"] = {"rows": again[qid], "used": used}
+        log(f"second look: {sum(retrieval[qid]['second_look']['used'] for qid in again)} of {len(again)} "
+            "question(s) without an answer got one")
+        tick("second_look", t1)
+
     for qid, (a, h) in picked.items():
         if not F.same_number(verified_by_qid[qid], h):
             retrieval[qid]["not_from_database"] = "the stored cell and the RAG answer do not give the same number"

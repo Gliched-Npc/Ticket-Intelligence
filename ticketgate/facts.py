@@ -121,6 +121,7 @@ def lookup(question: dict, chunks: dict) -> dict | None:
 # --- rows found by their own name -------------------------------------------------------------
 
 NAMED_ROWS = 3           # rows per question added to what retrieval found
+SECOND_LOOK_ROWS = 8     # the same when the first look gave no answer; always giving 8 made two right answers wrong
 
 
 def _name_words(text: str) -> set:

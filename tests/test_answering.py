@@ -480,14 +480,14 @@ def test_llm_calls_is_append_only(app_conn, tickets):
 # end to end with the Fake provider
 # ---------------------------------------------------------------------------
 
-def _run(worker_conn, app_conn, tickets, name, fake, profile_models=None):
+def _run(worker_conn, app_conn, tickets, name, fake, profile_models=None, evidence_k=50):
     t, u = tickets[name]
     cfg = _cfg(**(profile_models or {"fk_e2e": _fake_model("fake-e2e")}))
     client = L.LLMClient(app_conn, user_id=u, ticket_id=t, profile="t", config=cfg,
                          providers={"fake": fake}, force=True)
     rt = RT.Retriever(worker_conn, u, t, HashEmbedder(), RT.RetrievalConfig(k=50))
     return answering.run(conn=worker_conn, user_id=u, ticket_id=t, retriever=rt, client=client,
-                         evidence_k=50, log=lambda *_: None), client
+                         evidence_k=evidence_k, log=lambda *_: None), client
 
 
 def test_synthetic_ticket_end_to_end_with_fake(worker_conn, app_conn, tickets):
@@ -1285,6 +1285,50 @@ def test_synthetic_ticket_dash_cell_end_to_end(worker_conn, app_conn, tickets):
     res, _ = _run(worker_conn, app_conn, tickets, "synthetic", L.FakeProvider(responder=_synthetic_responder(make(True))))
     (a,) = res["answers"]
     assert a["status"] != "answered" and any(V.FLAG_DASH in f for f in a["flags"]), a["flags"]
+
+
+@pytest.mark.parametrize("second, status", [("right", "answered"), ("wrong", "abstain"), ("fails", "abstain")])
+def test_no_answer_gets_a_second_look_with_more_rows(worker_conn, app_conn, tickets, monkeypatch, second, status):
+    monkeypatch.setattr(answering.F, "named_rows", lambda queries, names, limit=3: [
+        c["chunk_id"] for c, _ in names if limit > 3 and c["meta"]["row_label"].startswith("Staff")])
+    looks = []
+
+    def mk(data, q):
+        looks.append(q["qid"])
+        row = next((e for e in data["evidence"] if "row" in e and (e["row"] or "").startswith("Staff")), None)
+        if row is None:
+            return _answer(q, status="abstain", answer="The documents do not say.", missing_evidence=["the table"])
+        if second == "fails":
+            raise L.ProviderError("down")
+        cell = next(c for c in row["cells"] if c["column"].strip().startswith("2031"))
+        v = cell["value"] if second == "right" else "777"
+        cl = _claim(row["id"], f"{cell['column']}: {v}", text=f"Staff costs were {v}.", value=v, row_label=row["row"],
+                    column_header=cell["column"], period="2031")
+        return _answer(q, answer=f"Staff costs were {v}.", citations=[row["id"]],
+                       asks=[{"ask_id": k["ask_id"], "status": "supported", "claims": [cl]} for k in q["asks"]])
+    res, _ = _run(worker_conn, app_conn, tickets, "synthetic", L.FakeProvider(responder=_synthetic_responder(mk)), evidence_k=1)
+    (a,) = res["answers"]
+    assert a["status"] == status, a["flags"]
+    assert res["retrieval"][a["qid"]]["second_look"]["used"] is (second == "right") and res["readback"]["ok"]
+    if second != "right":
+        assert a["answer"] == "The documents do not say." and "777" not in json.dumps(res["answers"], default=str)
+
+
+def test_a_question_with_an_answer_gets_no_second_look(worker_conn, app_conn, tickets, monkeypatch):
+    monkeypatch.setattr(answering.F, "named_rows", lambda queries, names, limit=3: [
+        c["chunk_id"] for c, _ in names if limit > 3])
+    looks = []
+
+    def mk(data, q):
+        looks.append(q["qid"])
+        m = data["thread"][1]
+        cl = _claim(m["id"], "which year to use for the operating costs table", text="The analyst asked which year to use.",
+                    sender=m["from"], date_as_written=m["date_as_written"])
+        return _answer(q, answer="The analyst asked which year to use.", citations=[m["id"]],
+                       asks=[{"ask_id": k["ask_id"], "status": "supported", "claims": [cl]} for k in q["asks"]])
+    res, _ = _run(worker_conn, app_conn, tickets, "synthetic", L.FakeProvider(responder=_synthetic_responder(mk)), evidence_k=1)
+    (a,) = res["answers"]
+    assert a["status"] == "answered" and len(looks) == 1 and "second_look" not in res["retrieval"][a["qid"]]
 
 
 def test_jailbreak_refusal_survives_a_leak_in_another_field(worker_conn, app_conn, tickets, monkeypatch):
