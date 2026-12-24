@@ -226,3 +226,14 @@ def test_a_row_is_found_by_its_name_not_by_words_in_column_names():
 
 def got_id(chunks, label):
     return next(c for c, r in chunks.items() if r["kind"] == "table_row" and r["meta"]["row_label"] == label)
+
+
+def test_group_tables_are_marked_only_beside_others():
+    own = _tb([("Net debt", ["90", "80"])], ["2031", "2030"], key="t1", title="Balance sheet")
+    group = _tb([("Net debt", ["99", "88"])], ["2031", "2030"], key="t2", title="Group balance sheet")
+    q = _q("What was the net debt in 2031?")
+    tables = F.candidate_tables(["t1", "t2"], {**own, **group})
+    p = F.pick_prompt([q], {"Q1": ["T1", "T2"]}, tables)
+    assert [t["scope"] for t in F.A.parse_data_block(p)["tables"]] == ["not marked as group", "group"]
+    alone = F.pick_prompt([q], {"Q1": ["T1"]}, tables[1:])
+    assert "scope" not in F.A.parse_data_block(alone)["tables"][0]

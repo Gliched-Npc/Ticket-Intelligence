@@ -32,6 +32,7 @@ import math
 import re
 
 from ticketgate import answer as A
+from ticketgate import docmodel as D
 from ticketgate import verify as V
 from ticketgate.retrieve import _FILLER
 
@@ -185,18 +186,21 @@ def candidate_tables(ids: list[str], chunks: dict) -> list[dict]:
         if c["kind"] == "table_row" and c["quality_class"] in _CLEAN_QUALITY and "table_chunk_id" in c["meta"] \
                 and c["meta"]["table_chunk_id"] in rows and "cells" in c["meta"] and c["meta"]["cells"]:
             rows[c["meta"]["table_chunk_id"]].append(c)
-    out = [{"key": k, "rows": sorted(rows[k], key=lambda r: r["meta"]["row_index"])[:MAX_ROWS]} for k in keys if rows[k]]
+    out = [{"key": k, "rows": sorted(rows[k], key=lambda r: r["meta"]["row_index"])[:MAX_ROWS],
+            "group": D.covers_group(rows[k][0], chunks)} for k in keys if rows[k]]
     return out[:MAX_TABLES]
 
 
 def pick_prompt(questions: list[dict], tables_of: dict, tables: list[dict]) -> str:
     """tables_of: qid -> table ids ("T1" is tables[0])."""
     shown = []
+    both = len({t["group"] for t in tables}) == 2
     for n, t in enumerate(tables, 1):
         m = t["rows"][0]["meta"]
         shown.append({
             "table": f"T{n}", "title": A.clean(m["title"] or ""), "section": [A.clean(h) for h in m["heading_chain"]],
             "page": t["rows"][0]["page_physical"], "unit": m["unit_raw"] or m["unit"] or "not stated",
+            **({"scope": "group" if t["group"] else "not marked as group"} if both else {}),
             "columns": {f"c{i}": A.clean(c["column"]) for i, c in enumerate(m["cells"], 1)},
             "rows": [{"row": f"r{i}", "label": A.clean(r["meta"]["row_label"] or ""),
                       "values": {f"c{j}": c["raw"] for j, c in enumerate(r["meta"]["cells"], 1) if c["raw"]}}
