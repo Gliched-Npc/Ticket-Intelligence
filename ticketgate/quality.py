@@ -707,6 +707,7 @@ def facts(chunks: list[dict], chart_readings: list[tuple[dict, dict]] | None = N
     Blocks read as infographic tiles are not also read as prose."""
     out = value_block_facts(chunks)
     tile_ids = {f["location"]["chunk_id"] for f in out}
+    by_id = {c["chunk_id"]: c for c in chunks}
     pf, panel_rows = panel_facts(chunks)
     out += pf
     for c in chunks:
@@ -715,7 +716,7 @@ def facts(chunks: list[dict], chart_readings: list[tuple[dict, dict]] | None = N
         if c["kind"] in TEXT_KINDS:
             out += text_facts(c, source="email" if c["kind"] == "email_message" else "text")
         elif c["kind"] == "table_row":
-            out += table_facts(c)
+            out += [dict(f, group=D.covers_group(c, by_id)) for f in table_facts(c)]
         elif c["kind"] == "figure_text":
             out += figure_text_facts(c)
     for ch, rd in chart_readings or []:
@@ -830,7 +831,8 @@ def _same_context(a: dict, b: dict) -> bool:
         return la["chunk_id"] == lb["chunk_id"] or \
             (la["block_id"] is not None and la["block_id"] == lb["block_id"] and la["part_id"] == lb["part_id"])
     if a["source"] == "table" and b["source"] == "table":
-        return la["table_title"] is not None and la["table_title"] == lb["table_title"]
+        # the group's statement and the organisation's own one give two right values, not a conflict
+        return la["table_title"] is not None and la["table_title"] == lb["table_title"] and a["group"] == b["group"]
     return True
 
 

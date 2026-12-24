@@ -1089,6 +1089,17 @@ def _cell_unit(cell: dict, row: dict) -> tuple[str, Decimal, str] | None:
     return unit_scale(_unit_of(row))
 
 
+def _printed_unit(raw: str, column: str, row_label: str, row: dict) -> tuple[str, Decimal, str] | None:
+    """The unit of a number printed in a table row. A bare currency sign beside it does not drop the size its
+    table states: '$ 1,250' under 'Thousands' is 1,250 thousand dollars."""
+    ns = numbers_in(norm_quote(raw))
+    own = _token_unit_scale(norm_quote(raw), ns[0]) if len(ns) == 1 else None
+    unit = _cell_unit({"column": column, "stored": raw, "row_label": row_label}, row)
+    if unit is None:
+        return own or unit_scale(_unit_of(row))
+    return (own[0], unit[1], unit[2]) if own and own[1] == 1 and unit[0] == "count" else unit
+
+
 def _is_cell_in_full(n: dict, text: str, stored: list, unit: tuple[str, Decimal, str]) -> bool:
     """The stated amount is the stored number times its printed unit (3,922 in £'000 = £3,922,000)."""
     said = _token_unit_scale(text, n)
@@ -1447,7 +1458,29 @@ def check_conflicts(a: dict, ctx: _Ctx) -> tuple[list[dict], list[str], list[str
     verbatim quote holding it; both values must be in the answer text."""
     out, flags, cites = [], [], []
     ans_keys = {("num", n["value"]) for n in _quantities(a["answer"])}
-    for i, cf in enumerate(a["conflicts"] if "conflicts" in a and isinstance(a["conflicts"], list) else []):
+
+    def no_conflict(cf: dict) -> bool:
+        """One amount written at two sizes, or the group's figure beside the organisation's own."""
+        chs = [ctx.chunk_of(cf[f"citation_{s}"].strip()) for s in ("a", "b")]
+        if all(ch is not None and ch["kind"] in ("table", "table_row") for ch in chs) \
+                and len({D.covers_group(ch, ctx.pack.chunks) for ch in chs}) == 2:
+            return True
+        ns, units = [], []
+        for s, ch in zip(("a", "b"), chs):
+            v = norm_quote(cf[f"value_{s}"])
+            n = _quantities(v)
+            if len(n) != 1:
+                return False
+            unit = _token_unit_scale(v, n[0])
+            if ch is not None and ch["kind"] == "table_row" and (unit is None or unit[1] == 1):
+                unit = _printed_unit(v, "", "", ch)
+            ns.append(n[0])
+            units.append(unit)
+        return None not in units and ns[0]["value"] != ns[1]["value"] and _same_scaled_value(
+            ns[0]["value"], units[0], "", ns[1]["value"], units[1], "", ns[1], ns[0]) == (True, True)
+
+    reported = a["conflicts"] if "conflicts" in a and isinstance(a["conflicts"], list) else []
+    for i, cf in enumerate(cf for cf in reported if not no_conflict(cf)):
         probs = []
         vals = {}
         for side in ("a", "b"):
@@ -1569,6 +1602,7 @@ _COMPARISON_RX = re.compile(
     r"\b(?:vs\.?|versus|compared\s+(?:with|to)|relative\s+to|against|"
     r"(?:up|down|rose|fell|rising|falling|increased|decreased|grew|dropped|moved|changed?)\s+from|"
     r"from\s+[^.;\n]{0,40}?\bto\b|"
+    r"(?:higher|lower|more|less|greater|fewer)\s+than|"
     r"prior[\s-]+year|previous[\s-]+(?:year|period|quarter)|last[\s-]+year|year[\s-]+earlier|a\s+year\s+ago|"
     r"same\s+period\s+last)\b", re.I)
 # ... or a different basis or standard for the same measure.
@@ -1780,6 +1814,8 @@ def unreported_conflicts(a: dict, ctx: _Ctx) -> list[str]:
                 if len(c_ns) == 1 and c_ns[0]["value"] is not None:
                     c_tok = c_ns[0]
                     c_unit = _token_unit_scale(norm_quote(cl["value"]), c_ns[0])
+            if src_ch is not None and src_ch["kind"] == "table_row" and c_tok is not None:
+                c_unit = _printed_unit(cl["value"], cl["column_header"], cl["row_label"], src_ch)
             if c_unit is None:
                 c_unit = src_unit
                 if c_unit is None and c_val is not None:
@@ -1803,8 +1839,7 @@ def unreported_conflicts(a: dict, ctx: _Ctx) -> list[str]:
             c_periods = _period_tokens(" ".join([
                 cl["period"] if "period" in cl else "",
                 cl["column_header"] if "column_header" in cl else "",
-                q_raw,
-            ]))
+            ])) or _period_tokens(q_raw)
             src_page = (src_ch["part_id"] if src_ch and "part_id" in src_ch else None,
                         src_ch["page_physical"] if src_ch else None)
             q_hit = [qn for qn in numbers_in(q_masked) if qn["value"] is not None and qn["value"] == abs(c_val).normalize()]
@@ -1815,11 +1850,25 @@ def unreported_conflicts(a: dict, ctx: _Ctx) -> list[str]:
                 _window(q_raw, q_hit[0]["start"], q_hit[0]["end"]) if q_hit else q_raw,
             ])
 
+            def says_the_same(row: dict, label: str) -> bool:
+                """The row prints the claimed value under this name for the claimed period."""
+                return norm_label(row["meta"]["row_label"] or "") == norm_label(label) and any(
+                    x["raw"] and not is_dash(x["raw"]) and parse_operand(x["raw"]) is not None
+                    and (not c_periods or c_periods & (_period_tokens(x["column"]) or c_periods))
+                    and _same_scaled_value(abs(c_val).normalize(), c_unit, "", abs(parse_operand(x["raw"])).normalize(),
+                                           _printed_unit(x["raw"], x["column"], row["meta"]["row_label"] or "", row), "",
+                                           (numbers_in(norm_quote(x["raw"])) or [None])[0], c_tok) == (True, True)
+                    for x in _cells(row))
+            rows_shown = [ch for _, ch, _, _ in candidates if ch is not None and ch["kind"] == "table_row"]
+
             for other_lab, other_ch, other_txt, other_in_prompt in candidates:
                 if other_lab == src_label or other_ch is None:
                     continue
                 if _same_table(src_ch, other_ch):
                     continue
+                if (src_ch is not None and src_ch["kind"] in ("table", "table_row") and other_ch["kind"] in ("table", "table_row")
+                        and D.covers_group(src_ch, ctx.pack.chunks) != D.covers_group(other_ch, ctx.pack.chunks)):
+                    continue             # the group's figure beside the organisation's own: both are right
                 src_chart_root = _chart_root_id(src_ch)
                 if src_chart_root is not None and src_chart_root == _chart_root_id(other_ch):
                     continue
@@ -1840,6 +1889,10 @@ def unreported_conflicts(a: dict, ctx: _Ctx) -> list[str]:
                         continue
                     if len(row_words) >= 2 and len(row_words & cand_words) < 2:
                         continue
+                    # another table prints the claimed value under this very name: this table is about a part (a segment)
+                    title = other_ch["meta"]["title"] if "title" in other_ch["meta"] else None
+                    if any(r["meta"]["title"] != title and says_the_same(r, r_lbl) for r in rows_shown if "title" in r["meta"]):
+                        continue
                     cand_acros = _acronyms(r_lbl + " " + " ".join(str(x) for x in heads))
                     if subj_acros and cand_acros and not (subj_acros & cand_acros):
                         continue
@@ -1849,19 +1902,15 @@ def unreported_conflicts(a: dict, ctx: _Ctx) -> list[str]:
                         ov = parse_operand(cell["raw"])
                         if ov is None or abs(ov).normalize() in reported:
                             continue
-                        cell_periods = _period_tokens(" ".join([
-                            cell["column"],
-                            other_ch["meta"]["title"] if "title" in other_ch["meta"] and other_ch["meta"]["title"] else "",
-                        ] + [str(x) for x in heads]))
+                        # the column's own year; the title or section only when the column prints none
+                        cell_periods = _period_tokens(cell["column"]) or _period_tokens(" ".join([title or ""] + [str(x) for x in heads]))
                         if c_periods and cell_periods and not (c_periods & cell_periods):
                             continue
                         if not same_page and not (c_periods & cell_periods):
                             continue
                         o_ns = numbers_in(norm_quote(cell["raw"]))
                         o_tok = o_ns[0] if o_ns else None
-                        o_unit = _token_unit_scale(norm_quote(cell["raw"]), o_tok) if o_tok else None
-                        if o_unit is None:
-                            o_unit = other_unit_def
+                        o_unit = _printed_unit(cell["raw"], cell["column"], r_lbl or "", other_ch)
                         if c_unit is None or o_unit is None:
                             continue
                         compat, eq = _same_scaled_value(
@@ -1879,6 +1928,8 @@ def unreported_conflicts(a: dict, ctx: _Ctx) -> list[str]:
                         seen.add(key)
                         confirmed = _confirmed(c_unit, o_unit, c_periods, cell_periods) \
                             and _named_alike(src_ctx, other_ctx)
+                        if src_ch is not None and src_ch["kind"] == "table_row":       # two rows: the same printed name
+                            confirmed = confirmed and _subject_words(src_ch["meta"]["row_label"] or "") == r_words
                         flags.append(f"{FLAG_UNREPORTED_CONFLICT}: {src_label} gives {cl['value'] or c_val}, "
                                      f"{other_lab} ({A.clean(r_lbl)} / {cell['column']}) gives {cell['raw']}"
                                      + (f" {CONFIRMED_CONFLICT}" if confirmed else ""))

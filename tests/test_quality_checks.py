@@ -359,3 +359,10 @@ def test_a_total_over_unread_values_gets_one_warning_without_a_sum():
     t[2]["meta"]["cells"][0].update(value=None, kinds=["unverified"])
     out = Q.arithmetic_issues(t)
     assert len(out) == 1 and "cannot be checked" in out[0]["summary"]
+
+
+def test_group_and_other_tables_are_not_compared():
+    def two(title):
+        return table([("Gizmo rent", ["500", "400"])], title="Gizmo costs") + table([("Gizmo rent", ["700", "600"])], title=title)
+    assert "conflict" in types(two("Gizmo costs"), lambda c: Q.conflicts(Q.facts(c)))
+    assert "conflict" not in types(two("Group gizmo costs"), lambda c: Q.conflicts(Q.facts(c)))

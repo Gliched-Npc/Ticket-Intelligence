@@ -2033,3 +2033,56 @@ def test_the_answer_text_may_not_change_the_size_of_a_checked_cell():
     ("It was 2030.5 tonnes", ["2030.5"]), ("It was 2,030.", ["2,030"]), ("It was £2030.", ["£2030"]), ("Up 2030%.", ["2030%"])])
 def test_a_year_before_a_full_stop_or_comma_is_a_year(text, left):
     assert [n["raw"] for n in V._quantities(text)] == left
+
+
+def _two_rows(own_title, other_title, own, other, label="Net sales", cols=("2031",), unit="thousands"):
+    def row(cid, title, vals):
+        return _chunk(cid, f"Table row: {label}\nTable: {title}\n" + "\n".join(f"{c}: {v}" for c, v in zip(cols, vals)),
+                      kind="table_row", meta={"table_key": cid, "title": title, "unit": unit, "unit_raw": unit,
+                                              "heading_chain": [], "row_label": label, "row_index": 0,
+                                              "cells": [{"column": c, "raw": v, "value": None, "kinds": []}
+                                                        for c, v in zip(cols, vals)]})
+    return [row("a1", own_title, own), row("a2", other_title, other)]
+
+
+def _conflict_flags(chunks, *claims, answer="It was 1,250."):
+    pack, _ = _pack(chunks)
+    ctx = V._Ctx(pack, A.label_map(pack), set(A.label_map(pack)))
+    a = {"answer": answer, "citations": ["C1"], "conflicts": [], "asks": [{"claims": [
+        {"verified": True, "claim": c} for c in claims]}]}
+    return V.unreported_conflicts(a, ctx), ctx
+
+
+def test_another_year_or_the_group_figure_is_no_conflict():
+    claim = _claim("C1", "2031: 1,250", value="1,250", row_label="Net sales", column_header="2031", period="2031")
+    years = _two_rows("Results 2031 2030", "Results 2031 2030", ["1,250", "1,100"], ["1,250", "1,100"], cols=("2031", "2030"))
+    assert _conflict_flags(years, claim)[0] == []
+    group = _two_rows("Income statement 2031", "Group income statement 2031", ["1,250"], ["1,390"])
+    flags, ctx = _conflict_flags(group, claim)
+    assert flags == []
+    cf = {"measure": "net sales", "value_a": "1,250", "citation_a": "C1", "quote_a": "2031: 1,250",
+          "value_b": "1,390", "citation_b": "C2", "quote_b": "2031: 1,390"}
+    assert V.check_conflicts({"answer": "1,250 and 1,390", "conflicts": [cf]}, ctx)[0] == []
+    real = _two_rows("Income statement 2031", "Income statement 2031", ["1,250"], ["1,390"])
+    flags, ctx = _conflict_flags(real, claim)
+    assert flags                                             # same scope, two values: still reported
+    assert V.check_conflicts({"answer": "1,250 and 1,390", "conflicts": [cf]}, ctx)[0]
+
+
+def test_rows_with_different_names_are_never_a_confirmed_conflict():
+    claim = _claim("C1", "2031: 1,250", value="1,250", row_label="Payments for new plant equipment", column_header="2031", period="2031")
+    rows = _two_rows("Accounts 2031", "Accounts 2031", ["1,250"], ["1,390"], label="Payments for new plant equipment")
+    assert any(f.endswith(V.CONFIRMED_CONFLICT) for f in _conflict_flags(rows, claim)[0])
+    rows[1]["meta"]["row_label"] = "Plant equipment"
+    assert not any(f.endswith(V.CONFIRMED_CONFLICT) for f in _conflict_flags(rows, claim)[0])
+
+
+def test_one_amount_at_two_sizes_is_no_conflict():
+    row = _two_rows("Results 2031", "Results 2031", ["$ 1,250"], ["$ 1,250"])[:1]
+    text = _chunk("a3", "Net sales in 2031 were $1.3 million, as planned.")
+    claim = _claim("C1", "2031: $ 1,250", value="$ 1,250", row_label="Net sales", column_header="2031", period="2031")
+    flags, ctx = _conflict_flags(row + [text], claim)
+    assert flags == []
+    cf = {"measure": "net sales", "value_a": "$ 1,250", "citation_a": "C1", "quote_a": "2031: $ 1,250",
+          "value_b": "$1.3 million", "citation_b": "C2", "quote_b": "Net sales in 2031 were $1.3 million"}
+    assert V.check_conflicts({"answer": "$1,250 thousand, about $1.3 million", "conflicts": [cf]}, ctx)[0] == []
