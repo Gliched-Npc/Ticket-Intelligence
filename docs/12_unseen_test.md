@@ -238,11 +238,16 @@ reports already used to find the faults, so it is not an unseen score.
 - Read charts, tried on two questions whose answer is only in a chart (Materion p5): off, no answer; on, 97% and 152%, both right.
 
 ### Open
-- **Materion capital expenditure comes and goes** (right in 2 of 4 runs since fix 1, no answer in 2). The cash flow row is found through the other
+- **Materion capital expenditure came and went; a second look now catches it** (was right in 2 of 4 runs since fix 1, no answer in 2). The cash flow row is found through the other
   names the first call gives. With "purchase of property, plant and equipment" it ranks 1st; in the last run that name was missing, it ranked
   7th, and only 3 rows are kept (`facts.NAMED_ROWS`). Keeping 8 (`ba38ec5`) was tried and **undone**: this question was right 6 of 6 times, NHS 6
   and Anna Maria 6 got better, but NHS 4 (111,542 instead of 88,385) and Woodland 3 (only 69.5 million, not 81.4) became wrong, with the same
-  names and only the extra rows as the difference. Idea, not built: look again with 8 rows only when there is no answer.
+  names and only the extra rows as the difference. Built instead (`a855b7c`): only when there is no answer, one more look with 8 rows, used only
+  if it passes every check. Capital expenditure 5 of 5 (3 of them through the second look); the 46 older answers are word for word the same.
+  17 questions on things not in the reports (library fines, lithium sales, overtime ...) were asked: 14 were answered "not in the report", 12 of
+  them after a full second look, none invented; 3 could not be asked because the free Gemini calls of the day were used up
+  (council overtime, Bay Lake fuel and pension contributions). NHS 6 is not helped. Cost: usually 2 to 6 seconds and one call, only without an answer.
+- The daily limit of 400 Gemini calls is counted per database, Google counts them together (500): with two databases the app goes over it.
 - NHS 6 (pay ratio): no answer. Anna Maria 6: the right number is there, but another total leads (was clearer before).
 - Fixed since: two questions started in the same second no longer crash (`69e0af7`; two runs started together both finished); a crashed Docling
   is tried once more (`743c43b`; tested with a simulated crash only). After a second crash or a timeout the older, weaker reader is still used,
