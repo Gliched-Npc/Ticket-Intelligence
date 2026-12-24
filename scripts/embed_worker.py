@@ -83,10 +83,14 @@ def check_pins(model_dir: str, expect: dict, cache_path: str | None) -> tuple[li
             how[rel] = "full sha256"
             cache[rel] = stamp
     if cache_path and not bad:
-        tmp = cache_path + ".tmp"
-        with open(tmp, "w", encoding="utf-8") as fh:
-            json.dump(cache, fh, sort_keys=True)
-        os.replace(tmp, cache_path)
+        tmp = f"{cache_path}.{os.getpid()}.tmp"
+        try:
+            with open(tmp, "w", encoding="utf-8") as fh:
+                json.dump(cache, fh, sort_keys=True)
+            os.replace(tmp, cache_path)
+        except OSError:                  # another worker has the cache open: it only saves time, the pins are checked
+            if os.path.exists(tmp):
+                os.remove(tmp)
     return bad, how
 
 

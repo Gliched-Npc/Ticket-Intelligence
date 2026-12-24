@@ -395,6 +395,10 @@ def test_embed_worker_pin_cache_skips_unchanged_and_catches_changes(tmp_path):
     assert bad == [] and set(how.values()) == {"full sha256"}
     bad, how = W.check_pins(str(model), expect, cache)
     assert bad == [] and all(v.startswith("size+mtime") for v in how.values())
+    os.utime(model / "a.bin", (1, 1))
+    with open(cache, encoding="utf-8"):                    # another worker reads the cache at the same moment: no crash
+        assert W.check_pins(str(model), expect, cache)[0] == []
+    assert not list(tmp_path.glob("*.tmp"))
     (model / "a.bin").write_bytes(b"weights two")          # changed file: hashed again, refused
     bad, how = W.check_pins(str(model), expect, cache)
     assert bad == ["a.bin: hash differs"]
