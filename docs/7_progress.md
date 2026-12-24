@@ -1412,3 +1412,8 @@ Same questions again: 17 of 27 right (was 18). The three causes are gone, but an
 - Full tests: 1,231 passed, 1 skipped; 2 failed when the machine was overloaded (Docling timed out in one); both files pass on their own.
 - Results: 13 of 13 on two reports asked for the first time, 22 of 27 on the four earlier ones (was 17). See `docs/12_unseen_test.md`.
 - Next: why no answer comes from the database.
+
+### Units, second half (24 December): `ac113fe` reading, `fdbe1a0` checker, native-text/10
+A unit on its own line above a table is read; the cell's digits in another size or currency are refused; a missing unit is added.
+Full tests pass (5 errors in `test_receipts` came from my runner giving two groups the same test database; 10 of 10 alone).
+22 of 27 and 13 of 13, no unit missing. Database-first: cause traced, see `docs/12_unseen_test.md`; user decides on the design.

@@ -173,3 +173,21 @@ missing), Woodland 3 (69.5m, not 81.4m; the question can be read either way).
 - All 46 answers came from search (RAG), none from the database.
 - NHS questions still take about 14 minutes, most of it the contradiction check.
 - Docling gave no result within 126 s in one test while other work was running; the reader then falls back to the spacing rules.
+
+## After the two unit fixes (24 December, `ac113fe`, `fdbe1a0`)
+- **Cause of Peace Corps 4:** p34 prints "(In Thousands)" as the last line of a four-line title; the reader looked at one-line titles
+  only. The table had no unit, the checker could not confirm "$461,551,000", and the repair call dropped "thousand".
+- **Reading:** a line above the table that states only a unit is now its unit. 4 of 953 tables in 12 reports change (Peace Corps p33-36).
+- **Checker:** the cell's digits in another size or currency are refused; an answer without a size gets a line "Unit in the table: ...".
+  A table without a printed unit is not checked.
+- **Same questions, all six reports:** 22 of 27 and 13 of 13, the unit now right in all of them. Peace Corps 4 says "$461,551 thousand
+  ($461,551,000)". No right answer was lost. The added line was not needed in this run; it is only proven by made-up tests.
+- Peace Corps was loaded again, so its answers are new model wording; the other five are the stored answers, checked again.
+
+### Why no answer comes from the database (traced, nothing changed)
+`facts.py lookup` needs a question that is worded like the table. Of 46 questions: 18 are ruled out by the word "how" (also in "how
+much"), 4 by "between", "or", "ratio", "reconciliation"; the other 24 have words the table does not print, a year that is not in the
+column heading, or more than one column that fits.
+Tried without changing the code: allowing "how much" gives 0 more answers; also ignoring words such as "year", "receive", "total" gives
+2, one right (Woodland 4) and one **wrong** (Montanaro 3: 4,986 instead of 7,917). Loosening the word rules is therefore not the way.
+35 of the 37 number answers delivered from search were checked against the stored database cell.
