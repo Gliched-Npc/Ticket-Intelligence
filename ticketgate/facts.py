@@ -28,10 +28,12 @@ approximate, so they stay RAG evidence with their approximate label.
 
 from __future__ import annotations
 
+import math
 import re
 
 from ticketgate import answer as A
 from ticketgate import verify as V
+from ticketgate.retrieve import _FILLER
 
 DELIVERY_DATABASE = "database"
 DELIVERY_RAG = "rag"
@@ -115,9 +117,47 @@ def lookup(question: dict, chunks: dict) -> dict | None:
     return found[0]
 
 
+# --- rows found by their own name -------------------------------------------------------------
+
+NAMED_ROWS = 3           # rows per question added to what retrieval found
+
+
+def _name_words(text: str) -> set:
+    """Unlike _stems, short words count: "net", "tax" and "due" tell rows apart."""
+    words = {w for w in re.findall(r"[a-z]{2,}", text.lower()) if w not in _FILLER and w not in _ASKING}
+    return {w[:-1] if w.endswith("s") and len(w) > 3 else w for w in words}
+
+
+def row_names(chunks: dict) -> list[tuple[dict, set]]:
+    """(row chunk, words of its name) for every table row that holds a value."""
+    out = [(c, _name_words(c["meta"]["row_label"] or "")) for c in chunks.values()
+           if c["kind"] == "table_row" and "cells" in c["meta"] and any(x["raw"] for x in c["meta"]["cells"])]
+    return [(c, w) for c, w in out if w]
+
+
+def named_rows(queries: list[str], names: list[tuple[dict, set]], limit: int = NAMED_ROWS) -> list[str]:
+    """Ids of the rows whose name is best covered by one of the queries, rare words counting more.
+    Retrieval ranks a row by its whole text, where the column names are repeated in every row of a wide
+    table, so a row can lose to tables that only mention its name in their headings."""
+    df: dict[str, int] = {}
+    for _, words in names:
+        for w in words:
+            df[w] = df[w] + 1 if w in df else 1
+
+    def weight(words: set) -> float:
+        return sum(math.log(1 + len(names) / df[w]) for w in words)
+    wanted = [_name_words(q) for q in queries]
+    scored = []
+    for c, words in names:
+        best = max((weight(words & q) ** 2 for q in wanted if words & q), default=0.0) / weight(words)
+        if best > 0:
+            scored.append((-best, c["page_physical"] or 0, c["meta"]["row_index"], c["chunk_id"]))
+    return [cid for *_, cid in sorted(scored)[:limit]]
+
+
 # --- the model names the cell -------------------------------------------------------------
 
-MAX_TABLES = 5           # tables shown per question, in the order retrieval ranked them
+MAX_TABLES = 8           # tables shown per question, in the order retrieval ranked them
 MAX_ROWS = 80            # shortcut: rows after this are not offered; raise it if long tables are missed
 VALUE_MARK = "{value}"
 

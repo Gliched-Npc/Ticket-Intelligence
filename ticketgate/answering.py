@@ -386,6 +386,7 @@ def run(*, conn, user_id: str, ticket_id: str, retriever, client: L.LLMClient,
                           "named_figures_added": [], "top_weak": False, "weak_reason": None, "rounds": 0,
                           "rerank": None, "timings_ms": {}, "round_log": [], "hits": [],
                           "database_cell": _database_cell(h)}
+    names = F.row_names(chunks)
     for q in rag_qs:
         r = _retrieve(retriever, q["quote"])
         ids = [h["chunk_id"] for h in r["hits"] if h["kind"] != "email_message"][:evidence_k]
@@ -404,9 +405,11 @@ def run(*, conn, user_id: str, ticket_id: str, retriever, client: L.LLMClient,
         notes = footnotes_for(ids, chunks) if retrieval_mode == "question+asks" else []
         figs = named_figures(q["quote"], chunks, ids + notes) if retrieval_mode == "question+asks" else []
         ids = figs + ids + notes          # a figure the question names comes first
+        rows = [c for c in F.named_rows([q["quote"]], names) if c not in ids] if retrieval_mode == "question+asks" else []
+        ids = ids + rows
         ranked[q["qid"]] = ids
         retrieval[q["qid"]] = {"mode": retrieval_mode, "evidence": ids, "asks": ask_recs, "footnotes_added": notes, "named_figures_added": figs,
-                               "top_weak": r["top_weak"], "weak_reason": r["weak_reason"] if "weak_reason" in r else None,
+                               "named_rows_added": rows, "top_weak": r["top_weak"], "weak_reason": r["weak_reason"] if "weak_reason" in r else None,
                                "rounds": len(r["rounds"]),
                                "rerank": r["rerank"], "timings_ms": r["timings_ms"],
                                "round_log": [{k: v for k, v in rd.items() if k != "query"} for rd in r["rounds"]],

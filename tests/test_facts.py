@@ -207,3 +207,22 @@ def test_shown_value_keeps_the_printed_digits():
     assert shown("985.5", None) == "985.5"
     assert shown("5.2%", "£'000") == "5.2%"
     assert shown("12", "£'000", label="Number of depots") == "12"
+
+
+# --- rows found by their own name ---------------------------------------------------------
+
+def test_a_row_is_found_by_its_name_not_by_words_in_column_names():
+    wide = _tb([("Opening balance", ["10", "20"]), ("Movement in the year", ["1", "2"])],
+               ["Net tax due 2031", "Net tax due 2030"], key="w1")
+    plain = _tb([("Tax due", ["5", "6"]), ("Net tax due", ["7", "8"]), ("Net tax due later", ["", ""])],
+                ["2031", "2030"], key="t1")
+    chunks = {**wide, **plain}
+    names = F.row_names(chunks)
+    got = [chunks[c]["meta"]["row_label"] for c in F.named_rows(["What was the net tax due in 2031?"], names)]
+    assert got == ["Net tax due", "Tax due"]            # best name first; rows without a value are never offered
+    assert F.named_rows(["Who signed the letter?"], names) == []
+    assert F.named_rows(["What was the net tax due in 2031?"], names, limit=1) == [got_id(chunks, "Net tax due")]
+
+
+def got_id(chunks, label):
+    return next(c for c, r in chunks.items() if r["kind"] == "table_row" and r["meta"]["row_label"] == label)
