@@ -446,6 +446,49 @@ def _grid_and_header(table: dict, n_title: int) -> tuple[list[list[str]], int, l
     return grid, n_head, header
 
 
+_AMOUNT_IN_NAME = re.compile(r"(?<![\d,.])\(?\d{1,3}(?:,\d{3})+\)?(?![\d,])")
+
+
+def split_names_after_values(table: dict, n_title: int, words: list | None) -> tuple[dict, int | None]:
+    """A table printed with its row names between the columns of two periods is sometimes read with the last column
+    before the names joined to them ('924 Total costs'). (The table with that column on its own, its index).
+    Only when the names are not the first column, their column has a printed heading, and most of the names in rows
+    with values start with a value; '2031 bonds' and names in the first column are never split."""
+    grid, n_head, header = _grid_and_header(table, n_title)
+    body = [row for row in grid[n_head:] if any(row)]
+    n_cols = table["n_cols"]
+
+    def words_in(t: str) -> bool:
+        return any(ch.isalpha() for ch in t)
+    k = next((k for k in range(n_cols) if 2 * sum(words_in(row[k]) for row in body) > sum(bool(row[k]) for row in body)), None)
+
+    def parts(t: str) -> tuple[str, str]:
+        first, _, rest = t.partition(" ")
+        kinds = D.parse_number(first)[0]
+        return (first, rest) if words_in(rest) and (_is_number(first) or kinds == ["dash_empty"]) else ("", t)
+    if not k or not header[k]:
+        return table, None
+    named = [row for row in body if words_in(row[k]) and all(row[:k])]
+    if len(named) < 2 or 3 * sum(bool(parts(row[k])[0]) for row in named) < 2 * len(named):
+        return table, None
+    cells = []
+    for c in table["cells"]:
+        if c["c0"] > k:
+            cells.append({**c, "c0": c["c0"] + 1, "c1": c["c1"] + 1})
+        elif c["c0"] < k or c["r0"] < n_head:
+            cells.append({**c, "c1": c["c1"] + 1} if c["c1"] > k + 1 else c)
+        else:
+            value, name = parts(D.clean_text(c["text"]))
+            box = c["box"] if "box" in c else None
+            at = next((w for w in words or [] if box and D.clean_text(w.text) == value and box[1] <= (w.top + w.bottom) / 2 <= box[3]
+                       and box[0] - 1 <= w.x0 <= box[2]), None)
+            if value:
+                cells.append({**c, "text": value, "box": [at.x0, box[1], at.x1, box[3]] if at else None})
+            cells.append({**c, "c0": k + 1, "c1": c["c1"] + 1, "text": name,
+                          "box": [at.x1, *box[1:]] if at else box if not value else None})
+    return {**table, "n_cols": n_cols + 1, "cells": cells}, k
+
+
 def _heading_again(name: str | None, t: str) -> bool:
     """The cell prints a heading of its own column (its name or a part of it, more than a unit)."""
     without_unit = t.replace(D.find_unit([t])[1] or "", "")
@@ -503,6 +546,8 @@ def to_reading(table: dict, page_words: set[str], reader: str, lines: list[list[
         table = {**table, "cells": [c for c in table["cells"] if c["r0"] >= n_title]}
         edge = max((c["box"][3] for c in bar if "box" in c and c["box"]), default=0)
         words = [w for w in words or [] if (w.top + w.bottom) / 2 > edge]
+    table, joined = split_names_after_values(table, n_title, words)
+    n_cols = table["n_cols"]
     grid, n_head, header = _grid_and_header(table, n_title)
     body = [row for row in grid[n_head:] if any(row)]
 
@@ -571,6 +616,9 @@ def to_reading(table: dict, page_words: set[str], reader: str, lines: list[list[
             else:
                 kinds, value = D.parse_number(t)
                 cells.append(D.Cell(raw=t or None, kinds=kinds, value=value))
+            if k == joined and not t and _AMOUNT_IN_NAME.search(label):       # which row the value belongs to is not clear
+                cells[-1] = D.Cell(raw=None, kinds=["unverified"])
+                flags.append(f"unverified_cell: {header[k] or 'header unknown'}: {label}")
         rows.append(D.Row(label=label, cells=cells, flags=flags))
     title = [D.clean_text(c["text"]) for c in sorted(bar, key=lambda c: (c["r0"], c["c0"]))]
     label_header = " ".join(t for t in [*title, *(header[k] for k in (label_cols if grouped else label_cols[:1]))] if t) or None

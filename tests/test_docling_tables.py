@@ -235,6 +235,29 @@ def test_a_date_at_the_end_of_another_wrapped_name_is_not_a_value():
     assert [[c.value for c in x.cells] for x in r.rows] == [[None, None], [56, 52]]
 
 
+def test_names_between_the_columns_of_two_periods():
+    grid = [["2030", "", "", "", ""], ["Gross", "Net", "Note", "Gross", "Net"],
+            ["700", "507 Roads", "", "750", "540"], ["20", "- Trading", "4", "30", "10"],
+            ["(9)", "1,191 (Surplus) on Services", "", "8", "7"], ["", "3,500 Total", "", "", "4,100"],
+            ["", "Land (1,907) and Buildings", "", "", "5"]]
+    t = _table(grid, header_rows=2, spans=[(0, 0, 2)])
+    t["cells"] = [{**c, "header": c["r0"] < 2} for c in t["cells"]]
+    r = DT.to_reading(t, set(" ".join(x for row in grid for x in row).split()), "docling x")
+    assert r.columns == ["2030 Gross", "2030 Net", "Note", "Gross", "Net"]
+    got = {x.label: [c.raw for c in x.cells] for x in r.rows}
+    assert got["Roads"] == ["700", "507", None, "750", "540"] and got["Trading"][1] == "-"
+    assert got["(Surplus) on Services"][1] == "1,191" and got["Total"][1] == "3,500"
+    assert got["Land (1,907) and Buildings"][1] is None              # not clear whose value it is: flagged, not guessed
+    assert any(f.startswith("unverified_cell") for f in r.rows[-1].flags)
+
+
+def test_names_that_start_with_a_number_are_not_split():
+    first = _read([["Bond", "2031"], ["1,200 shares", "5"], ["2,400 shares", "6"]])
+    assert [x.label for x in first.rows] == ["1,200 shares", "2,400 shares"]
+    years = _read([["Ref", "Holding", "Value"], ["1", "2031 bonds", "5"], ["2", "2032 bonds", "6"], ["3", "Cash", "7"]])
+    assert [x.label for x in years.rows] == ["2031 bonds", "2032 bonds", "Cash"]
+
+
 def test_two_rows_joined_into_a_spaced_number_are_no_value():
     r = _read_lines([["", "2031"], ["Roads Crew", "55 966"]], ["2031", "Roads 55", "Crew 966"])
     assert r.rows[0].cells[0].raw is None
