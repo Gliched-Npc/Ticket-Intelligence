@@ -38,6 +38,17 @@ def test_worker_crash_is_an_error(tmp_path):
         DT.read_tables(b"%PDF", 1, python=sys.executable, script=script)
 
 
+def test_worker_that_crashes_once_is_tried_again(tmp_path):
+    mark = tmp_path / "crashed"
+    script = _stub(tmp_path, f"""import os, sys
+if not os.path.exists({str(mark)!r}):
+    open({str(mark)!r}, 'w').close()
+    sys.exit(3)
+open(sys.argv[sys.argv.index('--out') + 1], 'w').write('{{"version": "1", "tables": {{}}}}')
+""")
+    assert DT.read_tables(b"%PDF", 1, python=sys.executable, script=script) == ("docling 1", {})
+
+
 docling = pytest.mark.skipif(not os.path.isfile(DT.DEFAULT_PYTHON), reason="work/.venv-docling not present")
 
 

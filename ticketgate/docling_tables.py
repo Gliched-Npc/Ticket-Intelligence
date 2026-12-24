@@ -45,13 +45,16 @@ def read_tables(pdf: bytes, n_pages: int, *, python: str = DEFAULT_PYTHON, scrip
         src, out = os.path.join(d, "in.pdf"), os.path.join(d, "tables.json")
         with open(src, "wb") as fh:
             fh.write(pdf)
-        try:
-            proc = subprocess.run([python, "-I", script, "--pdf", src, "--out", out, "--model-dir", model_dir,
-                                   "--expect", json.dumps(MODEL_FILES, sort_keys=True)], env=env, timeout=limit,
-                                  stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE,
-                                  text=True, encoding="utf-8", errors="replace")
-        except subprocess.TimeoutExpired:
-            raise DoclingError(f"no result within {limit:g}s") from None
+        for _ in range(2):               # a crash (a full GPU) gets one more try; a timeout does not, it would double the wait
+            try:
+                proc = subprocess.run([python, "-I", script, "--pdf", src, "--out", out, "--model-dir", model_dir,
+                                       "--expect", json.dumps(MODEL_FILES, sort_keys=True)], env=env, timeout=limit,
+                                      stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE,
+                                      text=True, encoding="utf-8", errors="replace")
+            except subprocess.TimeoutExpired:
+                raise DoclingError(f"no result within {limit:g}s") from None
+            if proc.returncode == 0:
+                break
         if proc.returncode != 0 or not os.path.isfile(out):
             last = (proc.stderr or "").strip().splitlines()[-1:] or ["no message"]
             raise DoclingError(f"worker exit code {proc.returncode}: {last[0][:300]}")
