@@ -180,7 +180,7 @@ missing), Woodland 3 (69.5m, not 81.4m; the question can be read either way).
 - **Reading:** a line above the table that states only a unit is now its unit. 4 of 953 tables in 12 reports change (Peace Corps p33-36).
 - **Checker:** the cell's digits in another size or currency are refused; an answer without a size gets a line "Unit in the table: ...".
   A table without a printed unit is not checked.
-- **Same questions, all six reports:** 22 of 27 and 13 of 13, the unit now right in all of them. Peace Corps 4 says "$461,551 thousand
+- **Same questions, all six reports:** 22 of 27 and 13 of 13, the size now right in all of them (Bay Lake 3 has no "$" sign). Peace Corps 4 says "$461,551 thousand
   ($461,551,000)". No right answer was lost. The added line was not needed in this run; it is only proven by made-up tests.
 - Peace Corps was loaded again, so its answers are new model wording; the other five are the stored answers, checked again.
 
