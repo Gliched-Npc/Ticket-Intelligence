@@ -191,3 +191,31 @@ column heading, or more than one column that fits.
 Tried without changing the code: allowing "how much" gives 0 more answers; also ignoring words such as "year", "receive", "total" gives
 2, one right (Woodland 4) and one **wrong** (Montanaro 3: 4,986 instead of 7,917). Loosening the word rules is therefore not the way.
 35 of the 37 number answers delivered from search were checked against the stored database cell.
+
+## Answers from the database (24 December): the model names the cell, RAG confirms it
+How it works: search finds the likely tables, the model names one cell (table, row, column), Python copies its number and unit, checks
+that its year is the year asked for, and runs the usual checks. RAG still answers every question; the cell is delivered only when RAG's
+answer states the same number and no other. Otherwise the RAG answer is delivered as before.
+
+Same 46 questions, before and after:
+
+| | before | after |
+|---|---|---|
+| answered from the database | 0 | 23, all 23 numbers right |
+| right, four earlier reports | 22 of 27 | 22 of 27 |
+| right, Anna Maria and Bay Lake | 13 of 13 | 13 of 13 |
+| "not in the report" | 6 of 6 | 6 of 6 |
+
+- The 23 other answers are word for word those of the last run without this step. All calls of the "after" run are replayed, so model
+  chance plays no part in the comparison.
+- **It does not raise the score.** A question that RAG gets wrong or cannot answer stays that way.
+- **Without the RAG check it made things worse** (first version, live run): 25 or more from the database, but Montanaro 4 (1,504, not
+  11,137), Bay Lake 7 (17,256,155, not 10,722,957) and Woodland 6 (2,184 on p92; the key takes 2,182 from p93) were wrong, and Bay Lake 4
+  got no answer. The model names a similar cell when the right one is elsewhere.
+- Montanaro 2: the number is right, the cell is "Net return before taxation, Revenue", not the row "Net revenue for the year".
+- Cost: 4 to 6 seconds and 1 to 2 more model calls per email (about 12,000 to 32,000 tokens in).
+- These six reports were used to build the step, so this is not an unseen score. Materion and North Lanarkshire are still unopened.
+
+### Found, not fixed
+Docling's table positions differ by up to 0.007 points between two reads of the same PDF (Bay Lake, 5 reads; no text or number differed).
+A PDF loaded twice is then not always recognised as identical, and `test_rebuild_reuses_identical_document_and_seals_new_build` fails now and then.

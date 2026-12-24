@@ -1417,3 +1417,9 @@ Same questions again: 17 of 27 right (was 18). The three causes are gone, but an
 A unit on its own line above a table is read; the cell's digits in another size or currency are refused; a missing unit is added.
 Full tests pass (5 errors in `test_receipts` came from my runner giving two groups the same test database; 10 of 10 alone).
 22 of 27 and 13 of 13, no unit missing. Database-first: cause traced, see `docs/12_unseen_test.md`; user decides on the design.
+
+### Database step (24 December)
+The model names the stored cell, Python copies the number, RAG must give the same number (`facts.py`, `answering.py`). 23 of 46 answers from the
+database (was 0), all right; no answer became worse; the score is the same (22 of 27, 13 of 13). `--database-step exact` gives the old
+behaviour. Also: a year before a full stop is no longer read as an amount. Full tests: 1,282 passed, 1 skipped, 1 failed
+(`test_rebuild_reuses_...`: comes and goes, see `docs/12_unseen_test.md`, older cause). Next: the two unopened reports, user decides.
