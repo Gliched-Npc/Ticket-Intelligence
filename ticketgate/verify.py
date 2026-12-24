@@ -58,6 +58,7 @@ FLAG_LEAK = "output withheld: it contained internal system details"
 FLAG_ASKS = "not every ask is supported: status downgraded from answered to partly"
 NOTE_REPEATED_COLUMN = "the extracted table repeats the column name"
 PROBLEM_NO_EVIDENCE = "the answer gives no cited evidence for this part of the question"
+FLAG_WRONG_SIZE = "the answer gives a table's number in another unit: status downgraded from answered to partly"
 FLAG_NO_CLAIM = "no claim could be verified against its quote: downgraded to abstain"
 FLAG_DASH = "a cell printed as a dash or left empty is stated as a number or zero"
 FLAG_CONFLICT = "source conflict reported"
@@ -1097,6 +1098,25 @@ def _is_cell_in_full(n: dict, text: str, stored: list, unit: tuple[str, Decimal,
     return any(v * unit[1] / said[1] == n["value"] or _rounds_to(n, v * unit[1] / said[1]) for v in stored)
 
 
+def _with_unit(text: str, n: dict) -> str:
+    """The number as written with the unit word after it ("£3,922 million")."""
+    m = _UNIT_AFTER.match(text[n["end"]:n["end"] + 28])
+    return n["raw"] + (m.group(0).rstrip() if m else "")
+
+
+def _said_in(n: dict, text: str, unit: tuple[str, Decimal, str]) -> str:
+    """How a text gives the digits of a cell printed in unit: "same", "none" (no size
+    stated: "£3,922" for £'000) or "other" ("£3,922 million", "$3,922k")."""
+    said = _token_unit_scale(text, n)
+    if said is not None and not (_same_dimension(unit[0], said[0]) or (said[0] == "count" and unit[0] in _CURRENCIES)):
+        return "other" if said[0] in _CURRENCIES or said[0] == "percent" else "same"      # "3,922 tonnes": its own unit
+    if said is not None and said[1] != 1:
+        return "same" if said[1] == unit[1] else "other"
+    elsewhere = D.find_unit([text])[1]       # "£3,922 (in thousands)"
+    return "same" if unit[1] == 1 or (elsewhere and unit_scale(elsewhere) is not None
+                                      and unit_scale(elsewhere)[1] == unit[1]) else "none"
+
+
 def check_claim(cl: dict, ctx: _Ctx, computed: list) -> dict:
     """One claim: its citation, its verbatim quote (holding the claimed value
     or label), its numbers, its table cell and, for an email message, the
@@ -1198,6 +1218,8 @@ def check_claim(cl: dict, ctx: _Ctx, computed: list) -> dict:
         rec["notes"] += qp + ["accepted on the stored cell (row, column, period and value checked)"]
     else:
         p += qp
+    if cell_ok and unit is not None:
+        rec["cell"]["unit"] = unit[2]
     # numbers the claim states must be in its own quote (or the checked cell,
     # or a Python result); every number of the quote counts
     stated = norm_quote(join_spaced(cl["text"]))
@@ -1205,6 +1227,9 @@ def check_claim(cl: dict, ctx: _Ctx, computed: list) -> dict:
         if unit is not None and _is_cell_in_full(n, stated, stored, unit):
             if n["value"] not in stored:
                 rec["notes"].append(f"{n['raw']} is the stored cell {rec['cell']['stored']} in {unit[2]}")
+            continue
+        if unit is not None and n["value"] in stored and _said_in(n, stated, unit) == "other":
+            p.append(f"the claim states {_with_unit(stated, n)}, but the cell {rec['cell']['stored']} is in {unit[2]}")
             continue
         if not _number_supported(n, qkeys, qvals, computed):
             p.append(f"the claim states {n['raw']}, which is not in its quote")
@@ -2089,9 +2114,23 @@ def verify_answers(obj: dict, pack: A.Pack, prompt: str, *, reduced: set, fallba
         ]
         q_keys = number_keys(q["quote"])
         unsupported, rounded = [], []
+        # the units of the checked cells whose digits the answer repeats
+        cell_units: dict[Decimal, list] = {}
+        for r in (r for k in a["asks"] for r in k["claims"] if r["verified"] and "cell" in r and "unit" in r["cell"]):
+            for x in numbers_in(norm_quote(r["cell"]["stored"])):
+                cell_units.setdefault(x["value"], []).append(unit_scale(r["cell"]["unit"]))
+        no_unit, wrong_size = {}, False
         for n in numbers_in(masked):
             if n["value"] is None:
                 continue
+            if n["value"] in cell_units:
+                said = {_said_in(n, a["answer"], u): u for u in cell_units[n["value"]]}
+                if set(said) == {"other"}:
+                    unsupported.append(_with_unit(a["answer"], n))
+                    wrong_size = True
+                    continue
+                if "none" in said and "same" not in said:
+                    no_unit[n["num_raw"]] = said["none"][2]
             key = ("num", n["value"])
             if key in cited_keys or key in q_keys or key in computed_keys:
                 continue
@@ -2125,6 +2164,9 @@ def verify_answers(obj: dict, pack: A.Pack, prompt: str, *, reduced: set, fallba
             unsupported.append(n["raw"])
         for u in unsupported:
             flags.append(f"number not in any cited chunk: {u}")
+        if wrong_size and a["status"] == "answered":
+            flags.append(FLAG_WRONG_SIZE)
+            a["status"] = "partly"
         a["numbers_unsupported"] = unsupported
         a["numbers_rounded"] = rounded
         a["numbers_not_checked"] = ignored
@@ -2195,6 +2237,8 @@ def verify_answers(obj: dict, pack: A.Pack, prompt: str, *, reduced: set, fallba
         # the final text lists the asks the evidence does not support (A2)
         a["unsupported_asks"] = [{"ask_id": k["ask_id"], "ask": k["ask"], "status": k["status"]}
                                  for k in a["asks"] if k["status"] != "supported"]
+        if a["answer"] and no_unit and a["status"] != "abstain":
+            a["answer"] += "\n\nUnit in the table: " + "; ".join(f"{x} is in {u}" for x, u in no_unit.items()) + "."
         if a["answer"] and a["unsupported_asks"] and a["status"] != "abstain":
             a["answer"] += "\n\nNot supported by the cited evidence: " + "; ".join(
                 f"{k['ask_id']} {k['ask']}" + (" (only partly)" if k["status"] == "partly" else "")

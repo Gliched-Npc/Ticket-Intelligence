@@ -1934,3 +1934,38 @@ def test_amount_in_full_against_the_printed_unit(text, kw, ok):
     assert (a["status"] == "answered") is ok
     if ok:
         assert a["numbers_unsupported"] == []
+
+
+@pytest.mark.parametrize("text, kw, ok", [
+    ("Net revenue was £3,922k.", {}, True),
+    ("Net revenue was £3,922 thousand.", {}, True),
+    ("Net revenue was £3,922 million.", {}, False),
+    ("Net revenue was $3,922 thousand.", {}, False),                               # another currency
+    ("Net revenue was 3,922%.", {}, False),
+    ("Net revenue was £3,922 million.", {"column": "Total £m"}, True),
+    ("Net revenue was £3,922 million.", {"column": "Total", "unit": None}, True)])  # no unit printed: nothing to compare
+def test_the_cells_digits_in_another_unit_are_refused(text, kw, ok):
+    a = _unit_case(text, **kw)
+    assert a["asks"][0]["claims"][0]["verified"] is ok, a["asks"][0]["claims"][0]["problems"]
+    assert (a["status"] == "answered") is ok
+
+
+@pytest.mark.parametrize("text, added", [
+    ("Net revenue was £3,922.", True), ("Net revenue was 3,922.", True), ("Net revenue was 3,922 $.", True),
+    ("Net revenue was £3,922 (in thousands).", False), ("Net revenue was £3,922k.", False),
+    ("Net revenue was £3,922,000.", False)])
+def test_a_unit_the_answer_leaves_out_is_added(text, added):
+    kw = {"unit": "Thousands", "column": "Total"}
+    a = _unit_case(text, **kw)
+    assert a["status"] == "answered" and a["answer"].startswith(text)          # the model's text is not rewritten
+    assert ("Unit in the table: 3,922 is in Thousands." in a["answer"]) is added
+
+
+def test_the_answer_text_may_not_change_the_size_of_a_checked_cell():
+    # the claim is right, the sentence the reader sees is not
+    row = {"table_key": "p0001-t001", "table_chunk_id": "t1", "row_index": 0, "row_label": "Net revenue",
+           "cells": [{"column": "Total £'000", "raw": "3,922"}], "unit_raw": "£'000", "title": "Depots"}
+    pack, prompt = _pack([_chunk("r1c", "Net revenue | 3,922", kind="table_row", meta=row)])
+    claim = _claim("C1", "Net revenue | 3,922", "Net revenue was £3,922k.", "3,922", "Net revenue", "Total £'000")
+    (a,) = _verify(pack, prompt, _ans(answer="Net revenue was £3,922 million.", citations=["C1"], asks=_asks(claim)))
+    assert a["status"] == "partly" and a["numbers_unsupported"] == ["£3,922 million"]
