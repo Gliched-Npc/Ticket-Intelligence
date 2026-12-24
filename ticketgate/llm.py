@@ -650,7 +650,10 @@ class LLMClient:
                                  error=err_txt)
                     self.disclosure.calls_failed += 1
                     self._account_sent(spec, system, prompt, meta, images=images)
-                    daily_exhausted = isinstance(exc, RateLimited) and "exceeded your current quota" in str(exc).lower()
+                    # the provider opens with the same sentence for its limit per minute, which passes by itself
+                    said = str(exc).lower()
+                    daily_exhausted = (isinstance(exc, RateLimited) and "exceeded your current quota" in said
+                                       and "per minute" not in said)
                     if daily_exhausted:
                         self._exhausted_models.add(spec.key)
                         reasons.append(f"{spec.key}: rate_limited (daily quota exhausted: {err_txt})")

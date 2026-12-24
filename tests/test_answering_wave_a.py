@@ -811,3 +811,17 @@ def test_daily_quota_429_fast_skips_exhausted_model_on_subsequent_calls():
     r2 = c.call("probe", "sys", {"type": "object"}, _simple())
     # Skipped fk-day-a immediately without re-calling or sleeping
     assert r2.model == "fk-day-b" and len(fake.sent) == 3
+
+
+def test_a_limit_per_minute_is_waited_out_and_the_model_is_kept():
+    # the provider's text for a limit per minute starts like the one for a used-up day
+    cfg = _cfg(fk_a={"provider": "fake", "model_id": "fk-min-a", "daily_cap": 10, "prompt_token_budget": 1000},
+               fk_b={"provider": "fake", "model_id": "fk-min-b", "daily_cap": 10, "prompt_token_budget": 1000})
+    fake = L.FakeProvider(script=[
+        L.RateLimited("HTTP 429: You exceeded your current quota ... requests per minute limit exceeded", 27.0),
+        '{"ok": "a"}'])
+    waits = []
+    c = L.LLMClient(FakeConn(), user_id="u", ticket_id=str(uuid.uuid4()), profile="t", config=cfg,
+                    providers={"fake": fake}, sleep=waits.append, force=True)
+    assert c.call("probe", "sys", {"type": "object"}, _simple()).model == "fk-min-a"
+    assert waits and max(waits) >= 27
