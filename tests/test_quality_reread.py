@@ -98,3 +98,15 @@ def test_missing_and_ambiguous_are_not_re_read():
     iss = Q.missing_issues(table(BAD, cols=("2031-32", "2031-32")))
     rec = Q.run_reread(iss, [("a", reader())])
     assert iss[0]["class"] == "unchecked" and rec["n_jobs"] == 0
+
+
+def test_a_spot_confirmed_by_the_digital_text_is_not_read_again():
+    iss = conflict_issue()
+    text = lambda jobs: {j["key"]: {"text": j["raw"], "exact": True} for j in jobs}      # noqa: E731
+    later = reader()
+    Q.run_reread(iss, [("text", text), ("model", later)])
+    assert later.calls == [] and iss[0]["class"] == "source_inconsistency"
+    iss = conflict_issue()
+    ocr = lambda jobs: {j["key"]: {"text": j["raw"]} for j in jobs}      # noqa: E731
+    Q.run_reread(iss, [("ocr", ocr), ("model", later)])
+    assert len(later.calls) == 2                                         # not the document's own text: still read

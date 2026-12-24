@@ -1580,8 +1580,11 @@ def run_reread(issues: list[dict], readers: list) -> dict:
     jobs = reread_jobs(issues)
     results: dict = {j["key"]: [] for j in jobs}
     seconds = {}
+    all_jobs, sure = jobs, set()
     for name, fn in readers:
         t0 = time.perf_counter()
+        # the document's own digital text holds the value: reading a picture of it adds nothing
+        jobs = [j for j in all_jobs if j["key"] not in sure]
         try:
             got = fn(jobs) if jobs else {}
         except Exception as exc:                  # recorded per spot; the run goes on
@@ -1590,8 +1593,10 @@ def run_reread(issues: list[dict], readers: list) -> dict:
         for j in jobs:
             r = got[j["key"]] if j["key"] in got else {"error": "no result"}
             results[j["key"]].append(dict({"reader": name}, **{k: v for k, v in r.items() if k in ("text", "error")}))
+            if "exact" in r and r["exact"] and _has_value(r["text"], j["raw"]):
+                sure.add(j["key"])
     rec = classify(issues, results)
-    rec["n_jobs"] = len(jobs)
+    rec["n_jobs"] = len(all_jobs)
     rec["readers"] = [n for n, _ in readers]
     rec["seconds"] = seconds
     return rec

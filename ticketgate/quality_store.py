@@ -146,7 +146,9 @@ def text_layer_reader(pdf_bytes_fn, dpi: dict, rotation_fn=None):
                 left, bottom, right, top = pdf_box(page, x0, y0, x1, y1)
                 text = tp.get_text_bounded(left=left - 2, bottom=bottom - 2, right=right + 2, top=top + 2)
                 tp.close()
-                out[j["key"]] = {"text": text} if text and text.strip() else {"error": "no text layer here"}
+                # 72: a document read from its own text layer, not from OCR of a scan
+                out[j["key"]] = {"text": text, "exact": dpi[j["document_id"]] == 72} if text and text.strip() \
+                    else {"error": "no text layer here"}
         finally:
             for d in docs.values():
                 if d is not None:
