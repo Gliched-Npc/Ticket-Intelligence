@@ -379,6 +379,8 @@ def run_build(ticket: str, user: str, database: str, frozen: list[str], embedder
     for reader in rep["table_reader"].values() if "table_reader" in rep else []:
         if reader.startswith("spacing rules"):
             log(f"WARNING tables: Docling was not used, the older, less accurate reader was ({reader[15:]})")
+    for why in rep["text_layer_pages"].values() if "text_layer_pages" in rep else []:
+        log(f"WARNING tables: the PDF's own text and tables were not read, only the scanned-page reading is stored ({why})")
     return out["build_id"], rep
 
 

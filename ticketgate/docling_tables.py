@@ -466,7 +466,7 @@ def split_names_after_values(table: dict, n_title: int, words: list | None) -> t
         first, _, rest = t.partition(" ")
         kinds = D.parse_number(first)[0]
         return (first, rest) if words_in(rest) and (_is_number(first) or kinds == ["dash_empty"]) else ("", t)
-    if not k or not re.search(r"\b(?:19|20)\d\d\b|[£$€¥₹%]", header[k]):
+    if not k or not re.search(r"\b(?:19|20)\d\d\b|[£$€¥₹%]", header[k] or ""):
         return table, None
     named = [row for row in body if words_in(row[k]) and all(row[:k])]
     if len(named) < 2 or 3 * sum(bool(parts(row[k])[0]) for row in named) < 2 * len(named):

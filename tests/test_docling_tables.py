@@ -263,6 +263,8 @@ def test_names_that_start_with_a_number_are_not_split():
     assert [x.label for x in years.rows] == ["2031 bonds", "2032 bonds", "Cash"]
     sizes = _read([["2030", "Property types", "2031"], ["97", "4 bedrooms", "98"], ["65", "2 bedrooms", "66"], ["36", "Total", "35"]])
     assert [x.label for x in sizes.rows] == ["4 bedrooms", "2 bedrooms", "Total"]
+    blank = _read([["2030", "", "2031"], ["97", "4 bedrooms", "98"], ["65", "2 bedrooms", "66"]])
+    assert [x.label for x in blank.rows] == ["4 bedrooms", "2 bedrooms"]
 
 
 def test_two_rows_joined_into_a_spaced_number_are_no_value():
