@@ -228,6 +228,13 @@ def test_merged_row_holds_back_the_whole_row_and_rows_off_their_line():
     assert got == {"Tools": [4, 3], "Fuel": [9, 7], "Roads Crew": [None, None], "Rent": [None, None]}
 
 
+def test_a_date_at_the_end_of_another_wrapped_name_is_not_a_value():
+    grid = [["", "2031", "2030"], ["Tools Fuel", "4 9", "3 7"], ["Balance at 31 March 2031 Carried Forward", "56", "52"]]
+    r = _read_lines(grid, ["2031 2030", "Tools 4 3", "Fuel 9 7", "Balance at 31 March 2031 56 52", "Carried Forward",
+                           "March 2030"])
+    assert [[c.value for c in x.cells] for x in r.rows] == [[None, None], [56, 52]]
+
+
 def test_two_rows_joined_into_a_spaced_number_are_no_value():
     r = _read_lines([["", "2031"], ["Roads Crew", "55 966"]], ["2031", "Roads 55", "Crew 966"])
     assert r.rows[0].cells[0].raw is None

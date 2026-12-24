@@ -115,6 +115,14 @@ def _line_label(line: list[str]) -> tuple[str, list[str]]:
     return " ".join(line[:i]), line[i:]
 
 
+def _without_dates(line: list[str]) -> list[str]:
+    """The line without the day and year beside a month: 'March 2031' at the end of a wrapped name has no value."""
+    def month(i: int) -> bool:
+        return 0 <= i < len(line) and re.match(rf"(?:{_MONTHS})[a-z]*$", line[i], re.I) is not None
+    return [t for i, t in enumerate(line) if not (D.is_period_label(t) and month(i - 1)
+                                                  or re.match(r"\d{1,2}(?:st|nd|rd|th)?$", t) and month(i + 1))]
+
+
 def _on_its_line(label: str, texts: list[str], lines: list[list[str]]) -> bool:
     """The values of a row are printed on one line, that line's label is part of the row's label, and the rest
     of the row's label is not the label of another line with values."""
@@ -127,7 +135,7 @@ def _on_its_line(label: str, texts: list[str], lines: list[list[str]]) -> bool:
         if values - Counter(line) or f" {own} " not in f" {label} " and own:
             continue
         rest = f" {label} ".replace(f" {own} ", "  ", 1) if own else f" {label} "
-        others = (_line_label(o) for o in lines if o is not line)
+        others = (_line_label(_without_dates(o)) for o in lines if o is not line)
         if not any(vals and any(ch.isalpha() for ch in lab) and f" {lab} " in rest for lab, vals in others):
             return True
     return False
