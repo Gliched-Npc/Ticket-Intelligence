@@ -121,6 +121,7 @@ def lookup(question: dict, chunks: dict) -> dict | None:
 # --- rows found by their own name -------------------------------------------------------------
 
 NAMED_ROWS = 3           # rows per question added to what retrieval found
+OTHER_NAME_ROWS = 8      # the same for the model's other names: they change from run to run, so the right row may not lead
 
 
 def _name_words(text: str) -> set:
