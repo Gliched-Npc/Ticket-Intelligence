@@ -238,3 +238,15 @@ def test_group_tables_are_marked_only_beside_others():
     assert [t["scope"] for t in F.A.parse_data_block(p)["tables"]] == ["not marked as group", "group"]
     alone = F.pick_prompt([q], {"Q1": ["T1"]}, tables[1:])
     assert "scope" not in F.A.parse_data_block(alone)["tables"][0]
+
+
+def test_group_marking_needs_both_versions_and_a_name_not_a_sentence():
+    def marked(*titles):
+        ch = {}
+        for i, t in enumerate(titles):
+            ch.update(_tb([("Net debt", ["90"])], ["2031"], key=f"t{i}", title=t))
+        return len(F.D.group_tables(ch))
+    assert marked("Balance sheet", "Group balance sheet") == 1
+    assert marked("Consolidated balance sheet", "Consolidated cash flow", "Segments") == 0       # only one version printed
+    note = "The notes are an integral part of the consolidated financial statements."
+    assert marked("Balance sheet", "Group balance sheet", note, "Staff by ethnic group", "Group and Company costs") == 1

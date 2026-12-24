@@ -634,7 +634,8 @@ class Pack:
             and "source_chunk_id" in self.chunks[cid]["meta"]
         }
         # said only where the evidence holds tables of both kinds
-        group = {cid: D.covers_group(self.chunks[cid], self.chunks) for cid in order
+        marked = D.group_tables(self.chunks)
+        group = {cid: D.covers_group(self.chunks[cid], marked) for cid in order
                  if self.chunks[cid]["kind"] in ("table", "table_row")}
         scope = {cid: {"scope": "group" if g else "not marked as group"} for cid, g in group.items()} \
             if len(set(group.values())) == 2 else {}

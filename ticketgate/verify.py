@@ -768,6 +768,7 @@ class _Ctx:
         for m in pack.thread:
             pr = m["parent_message_ref"] if "parent_message_ref" in m else None
             self.parent[m["id"]] = ref_to_id[pr] if pr in ref_to_id else None
+        self.group_tables = D.group_tables(pack.chunks)
         self.rows_by_table: dict[str, list[dict]] = {}
         for ch in pack.chunks.values():
             if ch["kind"] == "table_row" and "table_chunk_id" in ch["meta"]:
@@ -1463,7 +1464,7 @@ def check_conflicts(a: dict, ctx: _Ctx) -> tuple[list[dict], list[str], list[str
         """One amount written at two sizes, or the group's figure beside the organisation's own."""
         chs = [ctx.chunk_of(cf[f"citation_{s}"].strip()) for s in ("a", "b")]
         if all(ch is not None and ch["kind"] in ("table", "table_row") for ch in chs) \
-                and len({D.covers_group(ch, ctx.pack.chunks) for ch in chs}) == 2:
+                and len({D.covers_group(ch, ctx.group_tables) for ch in chs}) == 2:
             return True
         ns, units = [], []
         for s, ch in zip(("a", "b"), chs):
@@ -1867,7 +1868,7 @@ def unreported_conflicts(a: dict, ctx: _Ctx) -> list[str]:
                 if _same_table(src_ch, other_ch):
                     continue
                 if (src_ch is not None and src_ch["kind"] in ("table", "table_row") and other_ch["kind"] in ("table", "table_row")
-                        and D.covers_group(src_ch, ctx.pack.chunks) != D.covers_group(other_ch, ctx.pack.chunks)):
+                        and D.covers_group(src_ch, ctx.group_tables) != D.covers_group(other_ch, ctx.group_tables)):
                     continue             # the group's figure beside the organisation's own: both are right
                 src_chart_root = _chart_root_id(src_ch)
                 if src_chart_root is not None and src_chart_root == _chart_root_id(other_ch):

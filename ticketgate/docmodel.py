@@ -407,17 +407,41 @@ GROUP_NAME = "group_name"      # row flag: the name printed once beside several 
 
 
 _GROUP = re.compile(r"\b(?:group|consolidated)\b", re.I)
+# a sentence, a table for both, or another sense of the word names no group statement
+_NOT_GROUP = re.compile(r"\b(?:is|are|was|were|has|have|which|provides?|provided)\b|\b(?:group|consolidated)\s*(?:and|&|/)\s*\w"
+                        r"|\b(?:ethnic|age|peer|staff|working|focus|user)\s+group\b", re.I)
 
 
-def covers_group(chunk: dict, chunks: dict) -> bool:
-    """A table or row whose printed heading, title or first column heading says it covers the group (the
-    organisation with its subsidiaries). False says only that nothing is printed."""
-    m = chunk["meta"]
-    parent = chunks[m["table_chunk_id"]] if "table_chunk_id" in m and m["table_chunk_id"] in chunks else chunk
-    first = re.search(r"^Columns: ([^|\n]*)", parent["text"] or "", re.M)
-    names = [*((m["heading_chain"] if "heading_chain" in m else None) or []), m["title"] if "title" in m else None,
-             first.group(1) if first else None]
-    return any(_GROUP.search(str(x)) for x in names if x)
+def group_tables(chunks: dict) -> set[str]:
+    """Ids of the tables about the group (the organisation with its subsidiaries), by their printed heading, title or first
+    column heading. Empty unless the report prints both versions: a column headed 'Group', or the same name with and
+    without the word. A report with only consolidated statements has nothing to tell apart."""
+    def says(t) -> bool:
+        return bool(t) and bool(_GROUP.search(str(t))) and not _NOT_GROUP.search(str(t))
+
+    def plain(t) -> str:
+        return " ".join(re.findall(r"[a-z]+", _GROUP.sub(" ", str(t)).lower()))
+    marked, own_column, with_word, without = set(), False, set(), set()
+    for cid, c in chunks.items():
+        if c["kind"] not in ("table", "table_row"):
+            continue
+        m = c["meta"]
+        names = [x for x in [*((m["heading_chain"] if "heading_chain" in m else None) or []),
+                             m["title"] if "title" in m else None] if x]
+        first = re.search(r"^Columns: ([^|\n]*)", c["text"] or "", re.M)
+        column = first.group(1).strip() if first else ""
+        by_column = says(column) and bool(re.match(r"(?:the )?(?:group|consolidated)\b", column, re.I))
+        own_column = own_column or by_column
+        with_word |= {plain(x) for x in names if says(x)}
+        without |= {plain(x) for x in names if not _GROUP.search(str(x))}
+        if by_column or any(says(x) for x in names):
+            marked.add(m["table_chunk_id"] if "table_chunk_id" in m else cid)
+    return marked if own_column or (with_word & without) - {""} else set()
+
+
+def covers_group(chunk: dict, marked: set[str]) -> bool:
+    """marked: group_tables(chunks). False says only that nothing is printed."""
+    return (chunk["meta"]["table_chunk_id"] if "table_chunk_id" in chunk["meta"] else chunk["chunk_id"]) in marked
 
 
 def near(total: float, stated: float) -> bool:

@@ -707,7 +707,7 @@ def facts(chunks: list[dict], chart_readings: list[tuple[dict, dict]] | None = N
     Blocks read as infographic tiles are not also read as prose."""
     out = value_block_facts(chunks)
     tile_ids = {f["location"]["chunk_id"] for f in out}
-    by_id = {c["chunk_id"]: c for c in chunks}
+    marked = D.group_tables({c["chunk_id"]: c for c in chunks})
     pf, panel_rows = panel_facts(chunks)
     out += pf
     for c in chunks:
@@ -716,7 +716,7 @@ def facts(chunks: list[dict], chart_readings: list[tuple[dict, dict]] | None = N
         if c["kind"] in TEXT_KINDS:
             out += text_facts(c, source="email" if c["kind"] == "email_message" else "text")
         elif c["kind"] == "table_row":
-            out += [dict(f, group=D.covers_group(c, by_id)) for f in table_facts(c)]
+            out += [dict(f, group=D.covers_group(c, marked)) for f in table_facts(c)]
         elif c["kind"] == "figure_text":
             out += figure_text_facts(c)
     for ch, rd in chart_readings or []:
