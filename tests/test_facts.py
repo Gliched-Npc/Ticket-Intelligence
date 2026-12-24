@@ -61,3 +61,149 @@ def test_disputed_or_conflicting_cells_go_to_rag():
 def test_label_with_and_is_one_name():
     rows = dict([_row("t3r0", "Property, plant and equipment", [("2031", "4,500")], title="Balance sheet")])
     assert F.lookup(_q("What was property, plant and equipment in 2031?"), rows)["cell"]["raw"] == "4,500"
+
+
+# --- the model names a cell, Python copies it ---------------------------------------------
+
+def _tb(rows, columns, *, key="t1", title="Table 1: Operating costs", unit="£'000", quality="stage1_only", heads=()):
+    """{chunk_id: chunk} of one stored table: rows = [(label, [raw, ...])]."""
+    out = {}
+    for i, (label, raws) in enumerate(rows):
+        cid = f"{key}r{i}"
+        out[cid] = {"chunk_id": cid, "kind": "table_row", "quality_class": quality, "page_physical": 2,
+                    "text": f"Table row: {label}\n" + "\n".join(f"{c}: {r}" for c, r in zip(columns, raws)),
+                    "meta": {"table_key": key, "table_chunk_id": key, "row_index": i, "title": title, "unit": None,
+                             "unit_raw": unit, "heading_chain": list(heads), "row_label": label, "alternate_row": None,
+                             "cells": [{"column": c, "raw": r, "value": None, "kinds": []} for c, r in zip(columns, raws)]}}
+    out[key] = {"chunk_id": key, "kind": "table", "quality_class": quality, "page_physical": 2, "text": title,
+                "meta": {"table_key": key, "title": title}}
+    return out
+
+
+YEARS = _tb([("Staff costs", ["1,200", "1,150"]), ("Dividends paid", ["(790)", "(810)"])], ["2031", "2030"])
+
+
+def _pick(q, chunks, row, column, sentence="It was {value}.", table="T1", ids=("t1",)):
+    tables = F.candidate_tables(list(ids), chunks)
+    return F.hit_from_pick(_q(q), {"qid": "Q1", "table": table, "row": row, "column": column, "sentence": sentence},
+                           tables)
+
+
+def test_a_picked_cell_gives_the_stored_number_and_its_unit():
+    hit, why = _pick("How much was paid to shareholders in 2030?", YEARS, "r2", "c2", "The company paid {value} in 2030.")
+    assert why is None and hit["chunk_id"] == "t1r1" and hit["cell"]["raw"] == "(810)"
+    obj = F.answer_obj(_q("x?"), hit, "C1")
+    assert obj["answer"] == "The company paid £(810) thousand in 2030."
+    claim = obj["asks"][0]["claims"][0]
+    assert (claim["row_label"], claim["column_header"], claim["value"]) == ("Dividends paid", "2030", "(810)")
+
+
+def test_a_number_typed_by_the_model_is_never_used():
+    for s in ("The company paid £999 thousand.", "It paid {value}, up from 700.", "{value} and {value}", ""):
+        hit, _ = _pick("How much was paid in 2030?", YEARS, "r2", "c2", s)
+        assert F.answer_obj(_q("x?"), hit, "C1")["answer"] == "Dividends paid, 2030: £(810) thousand", s
+
+
+def test_the_unit_is_not_written_twice():
+    for s in ("It paid £{value} thousand in 2030.", "It paid £(810) thousand in 2030.", "It paid {value}k in 2030.",
+              "It paid £{value} £'000 in 2030."):
+        hit, _ = _pick("How much was paid in 2030?", YEARS, "r2", "c2", s)
+        assert F.answer_obj(_q("x?"), hit, "C1")["answer"] == "It paid £(810) thousand in 2030.", s
+
+
+def test_the_sentence_keeps_its_spaces_and_drops_a_second_currency_word():
+    t = _tb([("Net cost", ["$ 461,551"])], ["2031"], unit="Thousands")
+    for said in ("$461,551 thousand dollars", "461,551 thousand dollars", "$ 461,551 thousand"):
+        hit, _ = _pick("What was the net cost in 2031?", t, "r1", "c1", f"The net cost in 2031 was {said}.")
+        assert F.answer_obj(_q("x?"), hit, "C1")["answer"] == "The net cost in 2031 was $461,551 thousand.", said
+
+
+def test_a_currency_sign_printed_above_and_below_in_the_column_is_shown():
+    def shown(raws, r, labels=("Taxes", "Fees", "Interest", "Total")):
+        t = _tb([(label, [raw]) for label, raw in zip(labels, raws)], ["2031"], unit=None)
+        hit, _ = _pick("What was it in 2031?", t, f"r{r}", "c1", "It was {value}.")
+        return F.answer_obj(_q("x?"), hit, "C1")["answer"]
+    column = ["$ 10", "20", "(30)", "$ 60"]
+    assert shown(column, 2) == "It was $20." and shown(column, 3) == "It was $(30)."
+    assert shown(["$ 10", "20", "30", "60"], 2) == "It was 20."                           # not printed below
+    assert shown(["10", "20", "30", "$ 60"], 2) == "It was 20."                           # not printed above
+    assert shown(["$ 10", "20", "30", "£ 60"], 2) == "It was 20."                         # two currencies
+    assert shown(column, 2, ("Taxes", "Number of staff", "Interest", "Total")) == "It was 20."
+    assert shown(["$ 10", "20%", "30", "$ 60"], 2) == "It was 20%."
+
+
+def test_the_cell_is_used_only_when_rag_gives_the_same_number():
+    hit, _ = _pick("How much was paid in 2030?", YEARS, "r2", "c2")
+    def same(text, status="answered"):
+        return F.same_number({"status": status, "answer": text}, hit)
+    assert same("In 2030 it paid £810k.") and same("It paid £810,000.") and same("It paid £(810)", "partly")
+    assert same("It paid £0.81 million at 31 March 2030.")
+    assert not same("It paid £812k.") and not same("It paid £810k and £790k.") and not same("It paid £810 million.")
+    assert not same("No figure is given.") and not same("", "abstain")
+
+
+def test_a_pick_of_another_year_is_refused():
+    assert _pick("What were staff costs in 2030?", YEARS, "r1", "c1")[0] is None
+    assert _pick("What were staff costs in 2029?", YEARS, "r1", "c2")[0] is None
+    assert _pick("What were staff costs?", YEARS, "r1", "c1")[0] is None                 # two years, none named
+    assert _pick("How did staff costs change from 2030 to 2031?", YEARS, "r1", "c1")[0] is None
+
+
+def test_the_year_may_be_in_the_row_or_the_title_when_the_column_has_none():
+    t = _tb([("At 1 April 2030", ["50"]), ("At 31 March 2031", ["60"])], ["Loans"])
+    assert _pick("What were loans at 1 April 2030?", t, "r1", "c1")[0]["cell"]["raw"] == "50"
+    assert _pick("What were loans at 1 April 2030?", t, "r2", "c1")[0] is None
+    one = _tb([("Total", ["60"])], ["Loans"], title="Year to 31 March 2031")
+    assert _pick("What were total loans in 2031?", one, "r1", "c1")[0]
+    assert _pick("What were total loans in 2030?", one, "r1", "c1")[0] is None
+    both = _tb([("Total", ["60"])], ["Loans"], title="Years ended 31 March 2031 and 2030")
+    assert _pick("What were total loans in 2030?", both, "r1", "c1")[0] is None          # which of the two is not printed
+    none = _tb([("Total", ["60"])], ["Loans"])
+    assert _pick("What were total loans in 2030?", none, "r1", "c1")[0] is None
+
+
+def test_financial_years():
+    t = _tb([("Staff costs", ["1,200", "1,150"])], ["2030/31", "2029/30"])
+    assert _pick("What were staff costs in 2029/30?", t, "r1", "c2")[0]
+    assert _pick("What were staff costs in 2029/30?", t, "r1", "c1")[0] is None          # shares a year, is another period
+    ends = _tb([("Staff costs", ["1,200", "1,150"])], ["31 March 2031", "31 March 2030"])
+    assert _pick("What were staff costs in 2029-30?", ends, "r1", "c2")[0]
+    assert _pick("What were staff costs in 2029-30?", ends, "r1", "c1")[0] is None
+    q = _tb([("Staff costs", ["1,200", "1,150"])], ["Q1 2031", "Q2 2031"])
+    assert _pick("What were staff costs in Q2 2031?", q, "r1", "c2")[0]
+    assert _pick("What were staff costs in Q2 2031?", q, "r1", "c1")[0] is None
+
+
+def test_no_pick_or_an_unusable_cell_goes_to_rag():
+    for row, col, table in (("", "", ""), ("r9", "c1", "T1"), ("r1", "c9", "T1"), ("r1", "c1", "T7"), ("x", "y", "T1")):
+        assert _pick("What were staff costs in 2031?", YEARS, row, col, table=table)[0] is None
+    t = _tb([("Staff costs", ["-", None, "n/a"])], ["2031", "2031 b", "2031 c"])
+    assert all(_pick("What were staff costs in 2031?", t, "r1", c)[0] is None for c in ("c1", "c2", "c3"))
+    bad = _tb([("Staff costs", ["5"])], ["2031"], quality="failed")
+    assert F.candidate_tables(["t1"], bad) == []
+
+
+def test_candidate_tables_come_from_rows_and_tables_in_rank_order():
+    two = dict(YEARS, **_tb([("Income", ["9"])], ["2031"], key="t2"))
+    tables = F.candidate_tables(["t2r0", "nope", "t1", "t1r1"], two)
+    assert [t["key"] for t in tables] == ["t2", "t1"] and [len(t["rows"]) for t in tables] == [1, 2]
+
+
+def test_the_prompt_shows_the_tables_as_data():
+    p = F.pick_prompt([dict(_q("How much was paid in 2030?"), message="M1")], {"Q1": ["T1"]}, F.candidate_tables(["t1"], YEARS))
+    assert p.startswith("TASK: pick_cell\n")
+    d = F.A.parse_data_block(p)
+    assert d["questions"][0]["tables"] == ["T1"] and d["tables"][0]["columns"] == {"c1": "2031", "c2": "2030"}
+    assert d["tables"][0]["rows"][1] == {"row": "r2", "label": "Dividends paid", "values": {"c1": "(790)", "c2": "(810)"}}
+
+
+def test_shown_value_keeps_the_printed_digits():
+    def shown(raw, unit, column="2031", label="Staff costs"):
+        t = _tb([(label, [raw])], [column], unit=unit)
+        return F.shown_value(t["t1r0"], t["t1r0"]["meta"]["cells"][0])
+    assert shown("461,551 $", "Thousands") == "$461,551 thousand"
+    assert shown("$ 16,216,364", None) == "$16,216,364"
+    assert shown("3.4", "£m") == "£3.4 million"
+    assert shown("985.5", None) == "985.5"
+    assert shown("5.2%", "£'000") == "5.2%"
+    assert shown("12", "£'000", label="Number of depots") == "12"

@@ -279,7 +279,7 @@ def _read_chart(chart_reader, chunk: dict, page_context: list[str], questions: l
 def run(*, conn, user_id: str, ticket_id: str, retriever, client: L.LLMClient,
         evidence_k: int = 8, log=print, after_retrieval=None, chart_reader=None,
         earlier_questions: str = "skip", retrieval_mode: str = "question+asks",
-        quality_issues: list[dict] | None = None) -> dict:
+        quality_issues: list[dict] | None = None, database_step: str = "pick") -> dict:
     """after_retrieval(): called once retrieval is done and before call 2,
     e.g. to release GPU workers so a local model has the memory.
     chart_reader: a ticketgate.charts.ChartReader to read the chart that is a
@@ -293,7 +293,14 @@ def run(*, conn, user_id: str, ticket_id: str, retriever, client: L.LLMClient,
     (as before task 7, for replaying older runs).
     quality_issues: the ticket's document issues (Task 8, ticketgate.quality):
     listed on their evidence chunks in the prompt as known source issues, and
-    a flag on every answer that cites such a chunk."""
+    a flag on every answer that cites such a chunk.
+    database_step: "pick" (default): after retrieval the model names the stored
+    table cell that answers a question and Python copies its number
+    (facts.hit_from_pick); it is delivered when RAG gives the same number
+    (facts.same_number), otherwise the RAG answer stays; "exact": only questions worded like the table are
+    answered from the database (for replaying older runs)."""
+    if database_step not in ("pick", "exact"):
+        raise ValueError("database_step must be 'pick' or 'exact'")
     if earlier_questions not in ("skip", "answer"):
         raise ValueError("earlier_questions must be 'skip' or 'answer'")
     if retrieval_mode not in ("question", "question+asks"):
@@ -378,10 +385,7 @@ def run(*, conn, user_id: str, ticket_id: str, retriever, client: L.LLMClient,
         retrieval[qid] = {"mode": "database", "evidence": [h["chunk_id"]], "asks": {}, "footnotes_added": [],
                           "named_figures_added": [], "top_weak": False, "weak_reason": None, "rounds": 0,
                           "rerank": None, "timings_ms": {}, "round_log": [], "hits": [],
-                          "database_cell": {"table_key": h["row"]["meta"]["table_key"],
-                                            "row_label": h["row"]["meta"]["row_label"],
-                                            "column": h["cell"]["column"], "value": h["cell"]["raw"],
-                                            "page_physical": h["row"]["page_physical"]}}
+                          "database_cell": _database_cell(h)}
     for q in rag_qs:
         r = _retrieve(retriever, q["quote"])
         ids = [h["chunk_id"] for h in r["hits"] if h["kind"] != "email_message"][:evidence_k]
@@ -468,6 +472,16 @@ def run(*, conn, user_id: str, ticket_id: str, retriever, client: L.LLMClient,
         for cid in ranked[q["qid"]]:
             if cid not in global_order:
                 global_order.append(cid)
+    # --- the database cell for each question; RAG below still answers it, and the
+    # cell is delivered only if both give the same number (its label comes last, so
+    # the RAG prompts are the same with and without this step)
+    picked: dict[str, tuple[dict, dict]] = {}
+    if database_step == "pick" and rag_qs:
+        picked, why = _picked_answers(client, rag_qs, ranked, chunks, thread, ext.instructions, global_order, calls, log)
+        for qid, reason in why.items():
+            retrieval[qid]["not_from_database"] = reason
+        tick("database_pick", t0)
+        t0 = time.perf_counter()
     global_labels = {f"C{i + 1}": cid for i, cid in enumerate(global_order)}
     global_lab = {cid: k for k, cid in global_labels.items()}
 
@@ -607,6 +621,17 @@ def run(*, conn, user_id: str, ticket_id: str, retriever, client: L.LLMClient,
         except L.AllModelsFailed as exc:
             log(f"verify_repair: skipped ({client.scrub(str(exc))[:200]})")
 
+    for qid, (a, h) in picked.items():
+        if not F.same_number(verified_by_qid[qid], h):
+            retrieval[qid]["not_from_database"] = "the stored cell and the RAG answer do not give the same number"
+            continue
+        db_answers[qid] = verified_by_qid[qid] = a
+        pack.kept[qid] = ranked[qid] = [h["chunk_id"]]
+        retrieval[qid].update(mode="database", evidence=[h["chunk_id"]], database_cell=_database_cell(h))
+    if picked:
+        log(f"database: {sum(1 for q in picked if q in db_answers)} of {len(picked)} named cell(s) agree with RAG "
+            "and are delivered from the database")
+
     used_cids: list[str] = []
     for q in ext.questions:
         for cid in pack.kept[q["qid"]]:
@@ -665,6 +690,84 @@ def _database_answers(ext, thread: list[dict], chunks: dict) -> tuple[list[str],
             order.append(cid)
         answers[q["qid"]], hits[q["qid"]] = a, h
     return order, answers, hits
+
+
+def _database_cell(h: dict) -> dict:
+    m = h["row"]["meta"]
+    return {"table_key": m["table_key"], "row_label": m["row_label"], "column": h["cell"]["column"],
+            "value": h["cell"]["raw"], "page_physical": h["row"]["page_physical"]}
+
+
+PICK_BATCH = 5           # questions per pick call
+
+
+def _picked_answers(client, questions: list[dict], ranked: dict, chunks: dict, thread: list[dict],
+                    instructions: list[dict], order: list[str], calls: list[dict], log) -> tuple[dict, dict]:
+    """({qid: (answer, hit)}, {qid: why it goes to RAG}). The model names one cell of the retrieved tables;
+    facts.hit_from_pick checks it and its year, and verify checks the answer beside all of the question's
+    evidence, so a contradicting source sends it to RAG. Accepted cells are appended to order (labels C1, ...)."""
+    answers, why, todo = {}, {}, []
+    for q in questions:
+        if len([k for k in A.asks_of(q) if A.ask_kind(k) == "deliverable"]) != 1:
+            why[q["qid"]] = "more than one thing is asked"
+        elif not F.candidate_tables(ranked[q["qid"]], chunks):
+            why[q["qid"]] = "no table in the evidence"
+        else:
+            todo.append(q)
+    for i in range(0, len(todo), PICK_BATCH):
+        batch = todo[i:i + PICK_BATCH]
+        tables, tables_of = [], {}
+        for q in batch:
+            tables_of[q["qid"]] = []
+            for t in F.candidate_tables(ranked[q["qid"]], chunks):
+                if t["key"] not in [x["key"] for x in tables]:
+                    tables.append(t)
+                tables_of[q["qid"]].append(f"T{[x['key'] for x in tables].index(t['key']) + 1}")
+
+        def make(budget, count, spec, qs=batch, ts=tables, of=tables_of):
+            p = F.pick_prompt(qs, of, ts)
+            n = count(p)
+            if n > budget:
+                return None, {"reason": f"table prompt {n} tokens > budget {budget}", "tokens_counted": n}
+            return p, {"tokens_counted": n, "chunk_ids": [r["chunk_id"] for t in ts for r in t["rows"]]}
+        try:
+            res = client.call("pick_cell", A.SYSTEM_PICK, F.PICK_SCHEMA, make)
+            calls.append(_call_info(res, "pick_cell"))
+            obj = A.parse_json(res.text)
+            errs = A.schema_errors(obj, F.PICK_SCHEMA)
+        except (L.AllModelsFailed, json.JSONDecodeError, ValueError) as exc:
+            obj, errs = None, [client.scrub(str(exc))[:200]]
+        if errs:
+            log(f"database: no usable cell choice, RAG answers ({errs[0]})")
+            why.update({q["qid"]: "the model's cell choice could not be used" for q in batch})
+            continue
+        by_qid = {p["qid"]: p for p in obj["picks"]}
+        for q in batch:
+            qid = q["qid"]
+            h, reason = F.hit_from_pick(q, by_qid[qid], tables) if qid in by_qid else (None, "no cell named")
+            if h is not None and by_qid[qid]["table"].strip() not in tables_of[qid]:
+                h, reason = None, "the named table was not offered for this question"
+            if h is None:
+                why[qid] = reason
+                continue
+            cid = h["chunk_id"]
+            n = (order.index(cid) if cid in order else len(order)) + 1
+            others = [c for c in ranked[qid] if c != cid]
+            lab = dict({c: f"C{len(order) + 2 + j}" for j, c in enumerate(x for x in others if x not in order)},
+                       **{c: f"C{j + 1}" for j, c in enumerate(order)}, **({} if cid in order else {cid: f"C{n}"}))
+            pk = A.Pack(thread=thread, questions=[q], instructions=_instructions_for(instructions, [q]),
+                        ranked={qid: [cid] + others}, chunks=chunks, fixed_lab=lab)
+            pk.kept = {qid: [cid] + others}
+            a = V.verify_answers({"answers": [F.answer_obj(q, h, f"C{n}")]}, pk, pk.build_prompt(),
+                                 reduced=set(), fallback=False)[0]
+            bad = _actionable_verify_problems(a)
+            if a["status"] != "answered" or bad:
+                why[qid] = "the checks did not pass: " + (bad[0] if bad else "; ".join(a["flags"][:1]))[:200]
+                continue
+            if cid not in order:
+                order.append(cid)
+            answers[qid] = (a, h)
+    return answers, why
 
 
 def _parse_extract(text: str, thread):

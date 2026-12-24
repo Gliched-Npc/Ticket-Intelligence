@@ -483,6 +483,10 @@ def main() -> int:
                     help="question+asks (default): also search with each ask of a multi-part question, and add "
                          "the footnotes of retrieved tables; question: the whole question only (packs made "
                          "before 13 Dec 2026, to replay them)")
+    ap.add_argument("--database-step", choices=["pick", "exact"], default="pick",
+                    help="pick (default): the model names the stored table cell that answers a question and the "
+                         "number is copied from the database; exact: only questions worded like the table (packs "
+                         "made before 24 Dec 2026, to replay them)")
     ap.add_argument("--replay-only", action="store_true",
                     help="no network and no API key: token counts and answers only from recorded calls; "
                          "a call with no record stops the run (needs --reuse)")
@@ -612,7 +616,8 @@ def main() -> int:
                                        client=client, evidence_k=args.evidence_k, log=log,
                                        after_retrieval=release_workers, chart_reader=reader,
                                        earlier_questions=args.earlier_questions,
-                                       retrieval_mode=args.retrieval, quality_issues=quality["issues"])
+                                       retrieval_mode=args.retrieval, quality_issues=quality["issues"],
+                                       database_step=args.database_step)
             except (answering.AnsweringError, L.AllModelsFailed) as exc:
                 _, _, stop = RC.stop_run(args.out_root, ticket, "answering", client.scrub(str(exc)), run=run,
                                          extra={"ticket": ticket, "build_id": build_id,
@@ -738,6 +743,7 @@ def main() -> int:
                     + f" --questions auto --user {args.user}"
                     + (" --no-fallback" if args.no_fallback else "")
                     + f" --earlier-questions {args.earlier_questions} --retrieval {args.retrieval}"
+                    + f" --database-step {args.database_step}"
                     + (" --read-charts" if args.read_charts else ""))
         meta = {
             "run_id": run_id,

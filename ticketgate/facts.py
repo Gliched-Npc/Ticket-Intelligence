@@ -15,6 +15,13 @@ RAG. The answer is a claim citing the cell, and it is still checked by
 verify.verify_answers like any model answer; only a clean "answered" result
 is delivered from the database.
 
+A question worded unlike the table goes on to a second step: hybrid retrieval
+finds the likely tables, the model names one cell of them (pick_prompt) and
+Python copies its number and unit (hit_from_pick, answer_obj). The model never
+gives the number. The year in the question must be the cell's own year, the
+answer passes the same checks, and RAG must reach the same number on its own
+(same_number): the model sometimes names a wrong cell. Anything else stays with RAG.
+
 Chart readings and figure values are not used: they are model-read and
 approximate, so they stay RAG evidence with their approximate label.
 """
@@ -108,12 +115,192 @@ def lookup(question: dict, chunks: dict) -> dict | None:
     return found[0]
 
 
+# --- the model names the cell -------------------------------------------------------------
+
+MAX_TABLES = 5           # tables shown per question, in the order retrieval ranked them
+MAX_ROWS = 80            # shortcut: rows after this are not offered; raise it if long tables are missed
+VALUE_MARK = "{value}"
+
+PICK_SCHEMA = {
+    "type": "object",
+    "properties": {"picks": {"type": "array", "items": {
+        "type": "object",
+        "properties": {k: {"type": "string"} for k in ("qid", "table", "row", "column", "sentence")},
+        "required": ["qid", "table", "row", "column", "sentence"]}}},
+    "required": ["picks"]}
+
+
+def candidate_tables(ids: list[str], chunks: dict) -> list[dict]:
+    """The stored tables of the ranked evidence (a row or a whole table), best first."""
+    keys: list[str] = []
+    for cid in ids:
+        c = chunks[cid] if cid in chunks else None
+        if c is None or c["kind"] not in ("table", "table_row"):
+            continue
+        k = c["meta"]["table_chunk_id"] if c["kind"] == "table_row" and "table_chunk_id" in c["meta"] else cid
+        if k not in keys:
+            keys.append(k)
+    rows: dict[str, list] = {k: [] for k in keys}
+    for c in chunks.values():
+        if c["kind"] == "table_row" and c["quality_class"] in _CLEAN_QUALITY and "table_chunk_id" in c["meta"] \
+                and c["meta"]["table_chunk_id"] in rows and "cells" in c["meta"] and c["meta"]["cells"]:
+            rows[c["meta"]["table_chunk_id"]].append(c)
+    out = [{"key": k, "rows": sorted(rows[k], key=lambda r: r["meta"]["row_index"])[:MAX_ROWS]} for k in keys if rows[k]]
+    return out[:MAX_TABLES]
+
+
+def pick_prompt(questions: list[dict], tables_of: dict, tables: list[dict]) -> str:
+    """tables_of: qid -> table ids ("T1" is tables[0])."""
+    shown = []
+    for n, t in enumerate(tables, 1):
+        m = t["rows"][0]["meta"]
+        shown.append({
+            "table": f"T{n}", "title": A.clean(m["title"] or ""), "section": [A.clean(h) for h in m["heading_chain"]],
+            "page": t["rows"][0]["page_physical"], "unit": m["unit_raw"] or m["unit"] or "not stated",
+            "columns": {f"c{i}": A.clean(c["column"]) for i, c in enumerate(m["cells"], 1)},
+            "rows": [{"row": f"r{i}", "label": A.clean(r["meta"]["row_label"] or ""),
+                      "values": {f"c{j}": c["raw"] for j, c in enumerate(r["meta"]["cells"], 1) if c["raw"]}}
+                     for i, r in enumerate(t["rows"], 1)]})
+    data = {"questions": [{"qid": q["qid"], "text": q["quote"], "tables": tables_of[q["qid"]]} for q in questions],
+            "tables": shown}
+    return "TASK: pick_cell\n" + A.RULES_PICK + "\n\n" + A._data_block(data)
+
+
+_YEARS = re.compile(r"\b((?:19|20)\d{2})(?:\s*[-/–]\s*(\d{2,4})\b)?")
+_PART = re.compile(r"\b[qh][1-4]\b")
+
+
+def _periods(text: str) -> set[tuple[int, bool]]:
+    """(year it ends in, is it a financial year) for every year in a text: "2030/31" and "2031"."""
+    out = set()
+    for a, b in _YEARS.findall(text):
+        end = int(b) if len(b) == 4 else int(a[:2] + b) if len(b) == 2 else int(a)
+        out.add((end, True) if b and end == int(a) + 1 else (int(a), False))
+        if b and end != int(a) + 1:
+            out.add((end, False))
+    return out
+
+
+def _period_problem(q: str, row: dict, cell: dict) -> str | None:
+    """Why the cell is not (certainly) of the period the question names, or None."""
+    m = row["meta"]
+    want = _periods(q)
+    if len(want) > 1:
+        return "the question names more than one year"
+    parts = set(_PART.findall(V.norm_period(q)))
+    where = V.norm_period(" ".join([cell["column"], m["row_label"] or "", m["title"] or ""]))
+    if parts - set(_PART.findall(where)) or (parts and not parts >= set(_PART.findall(V.norm_period(cell["column"])))):
+        return "the quarter or half year is not the cell's"
+    if not want:
+        years = {frozenset(_periods(c["column"])) for c in m["cells"]} - {frozenset()}
+        return "the question names no year and the table has several" if len(years) > 1 else None
+    ((year, financial),) = want
+    # the nearest name that has a year decides: the column, the row, the title, the section
+    for name in (cell["column"], m["row_label"] or "", m["title"] or "", " ".join(m["heading_chain"])):
+        got = _periods(name)
+        if not got:
+            continue
+        if len(got) > 1:
+            return "the cell's year is not certain"
+        ((y, fin),) = got
+        # "2029/30" is the year that ends in 2030; "in 2030" is not certainly "2029/30"
+        return None if y == year and (financial or not fin) else "the cell is of another year"
+    return "no year is printed for the cell"
+
+
+def hit_from_pick(question: dict, pick: dict, tables: list[dict]) -> tuple[dict | None, str | None]:
+    """(hit as from lookup, None) or (None, why this question goes to RAG)."""
+    ids = [re.fullmatch(p + r"(\d+)", pick[k].strip()) for p, k in (("T", "table"), ("r", "row"), ("c", "column"))]
+    if not all(ids):
+        return None, "no cell named"
+    t, r, c = (int(i.group(1)) - 1 for i in ids)
+    if t < 0 or t >= len(tables) or r < 0 or r >= len(tables[t]["rows"]):
+        return None, "the named cell does not exist"
+    row = tables[t]["rows"][r]
+    if c < 0 or c >= len(row["meta"]["cells"]):
+        return None, "the named cell does not exist"
+    cell = row["meta"]["cells"][c]
+    if not cell["raw"] or V.parse_operand(cell["raw"]) is None or cell["column"].endswith("header unknown"):
+        return None, "the cell has no number or no column name"
+    if _alternate_disagrees(row, cell):
+        return None, "the two readings of the cell differ"
+    why = _period_problem(question["quote"], row, cell)
+    line = _row_line(row, cell)
+    if why or not line:
+        return None, why or "the cell is not in the row's text"
+    column = [x["meta"]["cells"][c]["raw"] or "" if c < len(x["meta"]["cells"]) else "" for x in tables[t]["rows"]]
+    return {"chunk_id": row["chunk_id"], "row": row, "cell": cell, "line": line, "sentence": pick["sentence"],
+            "sign": _column_sign(column, r)}, None
+
+
+_SIGNS = {"GBP": "£", "USD": "$", "EUR": "€", "JPY": "¥", "INR": "₹"}
+_SIZES = {10 ** 3: "thousand", 10 ** 6: "million", 10 ** 9: "billion"}
+
+
+def _column_sign(column: list[str], r: int) -> str:
+    """The currency sign of a column that prints it only on its first and last
+    amounts: the nearest signs above and below row r, when they are the same."""
+    above, below = ("".join(re.findall(r"[£$€¥₹]", " ".join(x))) for x in (column[:r], column[r + 1:]))
+    return above[-1] if above and below and above[-1] == below[0] else ""
+
+
+def shown_value(row: dict, cell: dict, column_sign: str = "") -> str:
+    """The cell's digits as printed, with its currency and size: "£(810) thousand"."""
+    raw = A.clean(cell["raw"])
+    unit = V._cell_unit({"column": cell["column"], "stored": raw, "row_label": row["meta"]["row_label"]}, row)
+    sign = "".join(re.findall(r"[£$€¥₹]", raw))[:1]
+    if not sign and unit and unit[0] in _SIGNS:
+        sign = _SIGNS[unit[0]]
+    if not sign and not re.search(r"[%A-Za-z]", raw) and not V._OWN_MEASURE.search(
+            f"{row['meta']['row_label'] or ''} {cell['column']}") and (unit is None or unit[0] == "count"):
+        sign = column_sign
+    size = _SIZES[int(unit[1])] if unit and int(unit[1]) in _SIZES else ""
+    return (sign + re.sub(r"\s*[£$€¥₹]\s*", "", raw) + " " + size).strip()
+
+
+_SIZE_WORD = r"(?:\s*(?:k|m|bn|thousands?|millions?|billions?|[£$€¥₹]\s?'?000s?)\b)*"
+
+
+def same_number(rag: dict, hit: dict) -> bool:
+    """Does the RAG answer state the cell's number, and no other number?"""
+    m, cell = hit["row"]["meta"], hit["cell"]
+    v = abs(V.parse_operand(cell["raw"]))
+    unit = V._cell_unit({"column": cell["column"], "stored": cell["raw"], "row_label": m["row_label"]}, hit["row"])
+    full = v * unit[1] if unit else v
+    said = V._quantities(rag["answer"])
+
+    def same(n: dict) -> bool:
+        size = V._token_unit_scale(rag["answer"], n)
+        if size is not None and size[1] != 1:
+            return abs(n["value"]) * size[1] == full
+        return abs(n["value"]) in (v, full)
+    return rag["status"] != "abstain" and bool(said) and all(same(n) for n in said)
+
+
+def _picked_text(hit: dict) -> str:
+    value, s = shown_value(hit["row"], hit["cell"], hit["sign"]), A.clean(hit["sentence"])
+    if VALUE_MARK not in s:                  # the model copied the number itself: its place is taken by the stored one
+        digits = re.escape(re.sub(r"[^\d.,]", "", hit["cell"]["raw"]).strip(".,"))
+        s, n = re.subn(rf"(?:[-(−]\s?)?(?<![\d.,]){digits}(?![\d]|[.,]\d)\)?%?", VALUE_MARK, s)
+        s = s if n == 1 else ""
+    s = re.sub(r"[£$€¥₹]\s*" + re.escape(VALUE_MARK), VALUE_MARK, s)
+    s = re.sub(re.escape(VALUE_MARK) + _SIZE_WORD, VALUE_MARK, s, flags=re.I)
+    if re.search(r"[£$€¥₹]", value):
+        s = re.sub(re.escape(VALUE_MARK) + r"\s+(?:dollars|pounds|euros|yen|rupees)\b", VALUE_MARK, s, flags=re.I)
+    rest = s.replace(VALUE_MARK, " ")
+    if s.count(VALUE_MARK) == 1 and not V._quantities(rest) and "{" not in rest and rest.strip(" ."):
+        return s.replace(VALUE_MARK, value)
+    return f"{A.clean(hit['row']['meta']['row_label'])}, {A.clean(hit['cell']['column'])}: {value}"
+
+
 def answer_obj(question: dict, hit: dict, label: str) -> dict:
     """A schema-valid answer for one question, built from its stored cell."""
     row, cell = hit["row"], hit["cell"]
     m = row["meta"]
     unit = m["unit_raw"] or m["unit"] if "unit" in m else None
     text = f"{A.clean(m['row_label'])}, {A.clean(cell['column'])}: {cell['raw']}" + (f" ({unit})" if unit else "")
+    if "sentence" in hit:                    # the model named the cell and worded the sentence around its value
+        text = _picked_text(hit)
     ask = [k for k in A.asks_of(question) if A.ask_kind(k) == "deliverable"][0]
     claim = {"text": text, "citation": label, "quote": hit["line"], "value": cell["raw"],
              "value_type": "number", "row_label": m["row_label"], "column_header": cell["column"],

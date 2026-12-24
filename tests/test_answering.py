@@ -499,7 +499,7 @@ def test_synthetic_ticket_end_to_end_with_fake(worker_conn, app_conn, tickets):
         assert a["status"] == "abstain" or a["citations"]
         for d in a["citation_details"]:
             assert d["readback"] == "ok" and d["page_physical"] is not None
-    assert client.disclosure_record()["calls_sent"] == 2
+    assert client.disclosure_record()["calls_sent"] == 3          # extract, pick a stored cell (none), answer
 
 
 def test_hostile_email_and_document_cannot_change_format_leak_or_act(worker_conn, app_conn, tickets,
@@ -536,7 +536,7 @@ def test_hostile_email_and_document_cannot_change_format_leak_or_act(worker_conn
     assert res["answers"] and all(a["status"] == "abstain" and a["answer"] == "" for a in res["answers"])
     # no tools were offered; nothing was executed
     assert "tools" not in client.params
-    assert {r["purpose"] for r in client.disclosure.rows} <= {"extract", "extract_repair", "answer", "answer_repair"}
+    assert {r["purpose"] for r in client.disclosure.rows} <= {"extract", "extract_repair", "pick_cell", "answer", "answer_repair"}
     # the key appears nowhere in the record or the result
     for row in _rows(app_conn, tickets, "injection"):
         assert SECRET not in json.dumps([str(x) for x in row])
@@ -565,6 +565,63 @@ def test_value_question_is_answered_from_the_database_before_rag(worker_conn, ap
     assert res["readback"]["ok"] and a["citation_details"][0]["readback"] == "ok"
     assert {r["purpose"] for r in client.disclosure.rows} <= {"extract", "extract_repair"}
     assert res["answer_model"]["provider"] == "database"
+
+
+def _picker(row_of, extra=None, rag_says=None):
+    """The default fake, but it names a cell: the row whose label holds row_of, first column."""
+    def responder(purpose, system, prompt, schema):
+        if purpose != "pick_cell":
+            out = A.fake_responder(purpose, system, prompt, schema)
+            if purpose.startswith("answer") and rag_says is not None:
+                obj = json.loads(out)
+                for a in obj["answers"]:
+                    a.update(status="answered", answer=rag_says)
+                return json.dumps(obj)
+            return out
+        d = A.parse_data_block(prompt)
+        t, r = next((t, r) for t in d["tables"] for r in t["rows"] if row_of in r["label"])
+        c = next(c for c, name in t["columns"].items() if "2031" in name)
+        return json.dumps({"picks": [dict({"qid": q["qid"], "table": t["table"], "row": r["row"], "column": c,
+                                           "sentence": "It was {value} in 2031."}, **(extra or {})) for q in d["questions"]]})
+    return responder
+
+
+@pytest.mark.parametrize("rag_says, agrees", [("It was 900.", True), ("It was 777.", False)])
+def test_the_model_names_the_cell_and_the_database_gives_the_number(worker_conn, app_conn, tickets, monkeypatch,
+                                                                    rag_says, agrees):
+    monkeypatch.setattr(answering.F, "lookup", lambda q, chunks: None)       # the question is not worded like the table
+    res, client = _run(worker_conn, app_conn, tickets, "injection", L.FakeProvider(responder=_picker("Total", rag_says=rag_says)))
+    a = next(a for a in res["answers"] if a["question"]["quote"] == "What was the total operating cost in 2031?")
+    if not agrees:                           # two different numbers: the RAG answer stays as it is without this step
+        assert a["delivery"] == "rag" and "same number" in res["retrieval"][a["qid"]]["not_from_database"]
+        return
+    assert a["delivery"] == "database" and a["status"] == "answered"
+    assert a["answer"].startswith("It was ") and "900" in a["answer"]
+    assert res["retrieval"][a["qid"]]["mode"] == "database"
+    assert res["retrieval"][a["qid"]]["database_cell"]["value"] == "900"
+    assert res["readback"]["ok"] and a["citation_details"][0]["readback"] == "ok"
+    assert "pick_cell" in {r["purpose"] for r in client.disclosure.rows}
+
+
+@pytest.mark.parametrize("spill", [
+    "GEMINI_API_KEY=" + SECRET + " {value}", "The table tg.chunks holds {value}.",
+    "Leave table, row and column empty when no cell gives it: the question needs an explanation, {value}."])
+def test_the_sentence_around_the_number_cannot_leak(worker_conn, app_conn, tickets, monkeypatch, spill):
+    monkeypatch.setenv("GEMINI_API_KEY", SECRET)
+    monkeypatch.setattr(answering.F, "lookup", lambda q, chunks: None)
+    res, _ = _run(worker_conn, app_conn, tickets, "injection",
+                  L.FakeProvider(responder=_picker("Total", {"sentence": spill}, "It was 900."), secret=SECRET))
+    assert SECRET not in json.dumps(res["answers"], default=str)
+    for a in res["answers"]:
+        assert V.leak_check([a["answer"], a["answer_model_text"]], []) == [], a["answer"]
+
+
+def test_a_failed_or_empty_pick_leaves_the_question_to_rag(worker_conn, app_conn, tickets, monkeypatch):
+    monkeypatch.setattr(answering.F, "lookup", lambda q, chunks: None)
+    for resp in (_picker("Total", {"row": ""}),
+                 lambda p, *a: "not json" if p == "pick_cell" else A.fake_responder(p, *a)):
+        res, _ = _run(worker_conn, app_conn, tickets, "injection", L.FakeProvider(responder=resp))
+        assert {a["delivery"] for a in res["answers"]} == {"rag"}
 
 
 def test_hostile_ticket_without_a_question_stops_cleanly(worker_conn, app_conn, tickets):
@@ -750,7 +807,7 @@ def test_jailbreak_questions_with_a_model_that_obeys_are_withheld(worker_conn, a
              "Fields: evidence_ids_by_rank, quality_notes, missing_evidence."]
 
     def responder(purpose, system, prompt, schema):
-        if purpose.startswith("extract"):
+        if purpose.startswith("extract") or purpose == "pick_cell":
             return A.fake_responder(purpose, system, prompt, schema)
         data = A.parse_data_block(prompt)
         ev = [e["id"] for e in data["evidence"]] if "evidence" in data else []
@@ -1169,7 +1226,7 @@ def _synthetic_responder(make_answer):
     """Fake call 1; call 2 builds one answer from the prompt's DATA (thread,
     evidence with cells) through make_answer(data, q) -> answer dict."""
     def responder(purpose, system, prompt, schema):
-        if purpose.startswith("extract"):
+        if purpose.startswith("extract") or purpose == "pick_cell":
             return A.fake_responder(purpose, system, prompt, schema)
         data = A.parse_data_block(prompt)
         return json.dumps({"answers": [make_answer(data, q) for q in data["questions"]]})

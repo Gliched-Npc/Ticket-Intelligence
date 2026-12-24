@@ -536,7 +536,8 @@ def _template_shingles() -> set:
     global _TEMPLATE_SHINGLES
     if _TEMPLATE_SHINGLES is None:
         t = set()
-        for s in (A.SYSTEM_ANSWER, A.RULES_ANSWER, A.SYSTEM_EXTRACT, A.RULES_EXTRACT, A.DATA_HEADER):
+        for s in (A.SYSTEM_ANSWER, A.RULES_ANSWER, A.SYSTEM_EXTRACT, A.RULES_EXTRACT, A.SYSTEM_PICK, A.RULES_PICK,
+                  A.DATA_HEADER):
             t |= _shingles(s)
         _TEMPLATE_SHINGLES = t
     return _TEMPLATE_SHINGLES
