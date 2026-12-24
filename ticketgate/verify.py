@@ -1064,6 +1064,39 @@ def _check_page(cl: dict, c: str, ctx: _Ctx, rec: dict) -> None:
     rec["page"] = {"page_physical": ch["page_physical"], "page_printed": ch["page_printed"], "matched": matched}
 
 
+_CURRENCIES = frozenset(name for name, _ in _CURRENCY_PATTERNS)
+# A row measured in something other than the table's unit ("Return per share", "Number of staff").
+_OWN_MEASURE = re.compile(r"%|\bper\b|\bpence\b|\bcents?\b|\bnumber\b|\bheadcount\b|\bftes?\b|\bratio\b", re.I)
+
+
+def _same_dimension(printed: str, stated: str) -> bool:
+    """The same kind of amount. A bare "thousands" names no currency, so an answer may name one."""
+    return printed == stated or (printed == "count" and stated in _CURRENCIES)
+
+
+def _cell_unit(cell: dict, row: dict) -> tuple[str, Decimal, str] | None:
+    """The unit printed for a checked cell: its column's, or the table's when no
+    column prints one. None when it is not certain; it is never guessed."""
+    if re.search(r"[%A-Za-z]", cell["stored"]) or _OWN_MEASURE.search(cell["row_label"] or ""):
+        return None
+    own = D.find_unit([cell["column"]])[1]
+    if own:
+        return unit_scale(own)
+    if any(D.find_unit([x["column"]])[1] for x in _cells(row)):
+        return None
+    return unit_scale(_unit_of(row))
+
+
+def _is_cell_in_full(n: dict, text: str, stored: list, unit: tuple[str, Decimal, str]) -> bool:
+    """The stated amount is the stored number times its printed unit (3,922 in £'000 = £3,922,000)."""
+    said = _token_unit_scale(text, n)
+    if said is None:
+        return unit[0] == "count" and any(v * unit[1] == n["value"] for v in stored)
+    if not _same_dimension(unit[0], said[0]):
+        return False
+    return any(v * unit[1] / said[1] == n["value"] or _rounds_to(n, v * unit[1] / said[1]) for v in stored)
+
+
 def check_claim(cl: dict, ctx: _Ctx, computed: list) -> dict:
     """One claim: its citation, its verbatim quote (holding the claimed value
     or label), its numbers, its table cell and, for an email message, the
@@ -1131,6 +1164,7 @@ def check_claim(cl: dict, ctx: _Ctx, computed: list) -> dict:
         qp.append(f"label {cl['row_label']!r} is not in the quote")
     # table cell provenance (A1b) and dashes (A3)
     cell_ok = False
+    stored, unit = [], None                  # the checked cell's number and its printed unit
     run_cell = ch is not None and ch["kind"] in ("table", "table_row") and (
         vt in ("number", "none")
         or (vt == "text" and (is_dash(value) or bool(cl["row_label"].strip()) or bool(cl["column_header"].strip())))
@@ -1158,13 +1192,20 @@ def check_claim(cl: dict, ctx: _Ctx, computed: list) -> dict:
                     if n["value"] is not None:
                         qkeys.add(("num", n["value"]))
                         qvals.append(n["value"])
+                        stored.append(n["value"])
+                unit = _cell_unit(rec["cell"], ctx.pack.chunks[rec["cell"]["chunk_id"]])
     if qp and cell_ok:
         rec["notes"] += qp + ["accepted on the stored cell (row, column, period and value checked)"]
     else:
         p += qp
     # numbers the claim states must be in its own quote (or the checked cell,
     # or a Python result); every number of the quote counts
+    stated = norm_quote(join_spaced(cl["text"]))
     for n in _quantities(cl["text"]):
+        if unit is not None and _is_cell_in_full(n, stated, stored, unit):
+            if n["value"] not in stored:
+                rec["notes"].append(f"{n['raw']} is the stored cell {rec['cell']['stored']} in {unit[2]}")
+            continue
         if not _number_supported(n, qkeys, qvals, computed):
             p.append(f"the claim states {n['raw']}, which is not in its quote")
     # attribution of email text (A5)
@@ -2061,11 +2102,14 @@ def verify_answers(obj: dict, pack: A.Pack, prompt: str, *, reduced: set, fallba
                 rounded.append({"number": n["raw"], "source": src})
                 continue
             ans_u = _token_unit_scale(a["answer"], n)
+            if ans_u is None and any(u is not None and u[0] == "count" and v * u[1] == n["value"]
+                                     for v, _, u in cited_nums):
+                continue                     # "3,922,000 trips" from 3,922 in a table in thousands
             if ans_u is not None:
                 exact_scaled = False
                 rounded_scaled_src = None
                 for v, raw, src_u in cited_nums + computed_with_units:
-                    if src_u is None or src_u[0] != ans_u[0]:
+                    if src_u is None or not _same_dimension(src_u[0], ans_u[0]):
                         continue
                     scaled_v = v * src_u[1] / ans_u[1]
                     if scaled_v == n["value"]:

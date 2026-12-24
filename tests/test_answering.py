@@ -1893,3 +1893,44 @@ def test_period_in_the_row_name(period, label, column, ok):
     from ticketgate import verify as V
     row = {"meta": {"row_label": label, "cells": [{"column": column, "raw": "5"}]}}
     assert V._period_matches_cell(period, row["meta"]["cells"][0], row, {"title": "Depots"})[0] is ok
+
+
+# --- an amount written out in full against a cell in thousands or millions -----------
+
+def _unit_case(text, *, column="Total £'000", unit="£'000", row="Net revenue", raw="3,922", other=None):
+    cells = [{"column": column, "raw": raw}] + ([{"column": other, "raw": "71"}] if other else [])
+    meta = {"table_key": "p0001-t001", "table_chunk_id": "t1", "row_index": 0, "row_label": row, "cells": cells,
+            "unit_raw": unit, "title": "Depots"}
+    quote = f"{row} | " + " | ".join(c["raw"] for c in cells)
+    pack, prompt = _pack([_chunk("r1c", quote, kind="table_row", meta=meta)])
+    (a,) = _verify(pack, prompt, _ans(answer=text, citations=["C1"], asks=_asks(
+        _claim("C1", quote, text, raw, row, column))))
+    return a
+
+
+@pytest.mark.parametrize("text, kw, ok", [
+    ("Net revenue was 3,922.", {}, True),
+    ("Net revenue was £3,922,000.", {}, True),
+    ("Net revenue was £3.922 million.", {}, True),
+    ("Net revenue was £3.9 million.", {}, True),
+    ("Net revenue was £3,922,000.", {"column": "Total"}, True),                    # the unit is on the table
+    ("Net revenue was $3,922,000.", {"column": "Total", "unit": "Thousands"}, True),
+    ("There were 3,922,000 trips.", {"column": "Trips", "unit": "thousands", "row": "Trips made"}, True),
+    ("Net revenue was £3,922,000,000.", {}, False),                                # wrong size
+    ("Net revenue was £3,925,000.", {}, False),                                    # wrong number
+    ("Net revenue was £392,200.", {}, False),
+    ("Net revenue was $3,922,000.", {}, False),                                    # another currency
+    ("Net revenue was £3,922,000.", {"column": "Total", "unit": None}, False),      # no unit printed: not guessed
+    ("Net revenue was £3,922,000.", {"column": "Total £m"}, False),                # the column's own unit counts
+    ("Net revenue was £3,922,000.", {"column": "Change %"}, False),
+    ("Net revenue was £3,922,000.", {"column": "Staff", "other": "Cost £'000"}, False),  # the unit is another column's
+    ("Net revenue was £3,922,000.", {"column": "Total", "row": "Number of depots"}, False),
+    ("Net revenue was £2,340.", {"column": "Total", "row": "Return per share", "raw": "2.34"}, False),
+    ("Net revenue was £5,200.", {"column": "Total", "raw": "5.2%"}, False)])
+def test_amount_in_full_against_the_printed_unit(text, kw, ok):
+    a = _unit_case(text, **kw)
+    claim = a["asks"][0]["claims"][0]
+    assert claim["verified"] is ok, claim["problems"]
+    assert (a["status"] == "answered") is ok
+    if ok:
+        assert a["numbers_unsupported"] == []
