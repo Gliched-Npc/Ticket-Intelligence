@@ -225,10 +225,20 @@ def cmd_ask(args) -> dict:
         try:
             rt = AskRetriever(RT.Retriever(conn, args.user, args.ticket, emb, RT.RetrievalConfig(rerank=True),
                                            build_id=build_id, reranker=rer), extra)
+            reader = None
+            if args.read_charts:
+                sys.path.insert(1, os.path.join(PROJECT_ROOT, "scripts"))
+                import answer_ticket as AT
+                from ticketgate import charts as CH
+                known = AT.frozen_runs()
+                runs = {p.part_id: known[p.sha256] for p in tk["parts"] if p.sha256 in known}
+                reader = CH.ChartReader(app_conn=app, read_conn=conn, user_id=args.user, ticket_id=args.ticket,
+                                        build_id=build_id, client=client, image_for_chunk=AT.chart_images(runs),
+                                        max_calls=int(client.cfg["chart_reading"]["max_calls_per_ticket"]), log=log)
             log("ask: answering")
             try:
                 result = answering.run(conn=conn, user_id=args.user, ticket_id=args.ticket, retriever=rt,
-                                       client=client, log=log, after_retrieval=release,
+                                       client=client, log=log, after_retrieval=release, chart_reader=reader,
                                        quality_issues=_document_issues(conn, args.user, args.ticket, build_id))
             except (answering.AnsweringError, L.AllModelsFailed) as exc:
                 return {"stopped": client.scrub(str(exc))}
@@ -296,6 +306,7 @@ def main() -> int:
     ap.add_argument("--provider", default="fake")
     ap.add_argument("--embedder", default="worker", choices=["worker", "hash"])
     ap.add_argument("--profile", default="")
+    ap.add_argument("--read-charts", action="store_true")
     ap.add_argument("--run", default="")
     ap.add_argument("--stage", default="")
     ap.add_argument("--reason", default="")

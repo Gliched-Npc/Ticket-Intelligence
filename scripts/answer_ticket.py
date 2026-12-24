@@ -193,6 +193,22 @@ def frozen_runs() -> dict[str, str]:
     return out
 
 
+def chart_images(run_for_part: dict[str, str]):
+    """chunk -> its chart image, from the frozen run of its part (part id -> run directory)."""
+    def image_for_chunk(chunk):
+        """The chart's crop from its frozen run, only if it hashes to the pinned value."""
+        m = chunk["meta"]["chart"] if "chart" in chunk["meta"] else {}
+        if chunk["part_id"] not in run_for_part or "crop" not in m or not m["crop"] \
+                or "crop_sha256" not in m or not m["crop_sha256"]:
+            return None
+        path = os.path.join(run_for_part[chunk["part_id"]], *m["crop"].split("/"))
+        if not os.path.isfile(path) or sha256_file(path) != m["crop_sha256"]:
+            return None
+        with open(path, "rb") as fh:
+            return "image/png", fh.read()
+    return image_for_chunk
+
+
 def needs_ocr(data: bytes) -> dict:
     """Pages with too little text and an image. Parsed in an isolated worker
     with a deadline (ticketgate.isolated); raises isolated.IsolatedFailure."""
@@ -595,20 +611,8 @@ def main() -> int:
             if args.read_charts:
                 from ticketgate import charts as CH
                 run_for_part = {pid: os.path.join(PROJECT_ROOT, r["run"]) for pid, r in routes.items() if "run" in r}
-
-                def image_for_chunk(chunk):
-                    """The chart's crop from its frozen run, only if it hashes to the pinned value."""
-                    m = chunk["meta"]["chart"] if "chart" in chunk["meta"] else {}
-                    if chunk["part_id"] not in run_for_part or "crop" not in m or not m["crop"] \
-                            or "crop_sha256" not in m or not m["crop_sha256"]:
-                        return None
-                    path = os.path.join(run_for_part[chunk["part_id"]], *m["crop"].split("/"))
-                    if not os.path.isfile(path) or sha256_file(path) != m["crop_sha256"]:
-                        return None
-                    with open(path, "rb") as fh:
-                        return "image/png", fh.read()
                 reader = CH.ChartReader(app_conn=app, read_conn=conn, user_id=args.user, ticket_id=ticket,
-                                        build_id=build_id, client=client, image_for_chunk=image_for_chunk,
+                                        build_id=build_id, client=client, image_for_chunk=chart_images(run_for_part),
                                         max_calls=int(client.cfg["chart_reading"]["max_calls_per_ticket"]),
                                         log=log)
             try:

@@ -685,13 +685,14 @@ def page_ask() -> None:
     ticket = _pref_select("Ticket", tickets, "ask", "ticket", None)
     q = st.text_area("Question", max_chars=500, key="ask_q",
                      help="Phrase your request as a question (ending with '?').")
-    provider, model, embedder = _advanced("ask", "must match the ticket's build")
+    provider, model, embedder = _advanced("ask", "must match the ticket's build", with_charts=True)
     key_ok = _key_ok(provider)
     running = "ask_job" in st.session_state and C.job_returncode(st.session_state["ask_job"]) is None
     if st.button("Ask", key="ask_go", type="primary", icon=":material/send:",
                  disabled=running or not q.strip() or not key_ok):
         try:
-            st.session_state["ask_job"] = C.start_ask_job(ticket, q, provider, embedder, model=model)
+            st.session_state["ask_job"] = C.start_ask_job(ticket, q, provider, embedder, model=model,
+                                                           read_charts=bool(st.session_state["ask_read_charts"]))
             st.session_state["ask_result"] = None
         except ValueError as exc:
             st.error(C.scrub(str(exc)))

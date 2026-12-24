@@ -928,7 +928,8 @@ def start_answer_job(sha: str, provider: str, embedder: str, model: str | None =
     return _start("answer", cmd, meta)
 
 
-def start_ask_job(ticket: str, question: str, provider: str, embedder: str, model: str | None = None) -> dict:
+def start_ask_job(ticket: str, question: str, provider: str, embedder: str, model: str | None = None,
+                  read_charts: bool = False) -> dict:
     if not UUID_RE.match(ticket):
         raise ValueError("bad ticket, provider or embedder")
     profile = _check_provider(provider, embedder, model)
@@ -939,6 +940,8 @@ def start_ask_job(ticket: str, question: str, provider: str, embedder: str, mode
            "--provider", provider, "--embedder", embedder, "--user", ui_user(), "--vault", vault_root()]
     if profile is not None:
         cmd += ["--profile", profile]
+    if read_charts and provider == "gemini":
+        cmd += ["--read-charts"]                 # chart images go to the Gemini vision model
     if ui_database():
         cmd += ["--database", ui_database()]
     return _start("ask", cmd, {"ticket": ticket, "provider": provider, "embedder": embedder,
