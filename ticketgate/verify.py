@@ -95,7 +95,7 @@ _NOT_QUANTITY = [
     ("time", re.compile(r"\b\d{1,2}:\d{2}(?::\d{2})?\b")),
     ("list marker", re.compile(r"(?m)^\s*\(?\d{1,2}[.)](?=\s)")),
     ("year range", _YEAR_RANGE),
-    ("year", re.compile(r"(?<![\w.,£$€\-−(])(?:19|20)\d{2}(?![\w.,%])")),
+    ("year", re.compile(r"(?<![\w.,£$€\-−(])(?:19|20)\d{2}(?![\w%]|[.,]\d)")),
 ]
 
 

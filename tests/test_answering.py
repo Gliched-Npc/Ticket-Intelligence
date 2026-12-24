@@ -1969,3 +1969,10 @@ def test_the_answer_text_may_not_change_the_size_of_a_checked_cell():
     claim = _claim("C1", "Net revenue | 3,922", "Net revenue was £3,922k.", "3,922", "Net revenue", "Total £'000")
     (a,) = _verify(pack, prompt, _ans(answer="Net revenue was £3,922 million.", citations=["C1"], asks=_asks(claim)))
     assert a["status"] == "partly" and a["numbers_unsupported"] == ["£3,922 million"]
+
+
+@pytest.mark.parametrize("text, left", [
+    ("The cost rose in 2030.", []), ("In 2030, it fell", []), ("It was 2030", []),
+    ("It was 2030.5 tonnes", ["2030.5"]), ("It was 2,030.", ["2,030"]), ("It was £2030.", ["£2030"]), ("Up 2030%.", ["2030%"])])
+def test_a_year_before_a_full_stop_or_comma_is_a_year(text, left):
+    assert [n["raw"] for n in V._quantities(text)] == left
