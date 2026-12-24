@@ -165,7 +165,7 @@ def test_a_wrong_total_still_fails_with_of_which_rows_present():
 def test_text_layer_check_skips_of_which_rows():
     assert D.check_total_rows(_reading(SPEND, ["Q3", "Q4"])) == "PASS"
     bad = copy.deepcopy(SPEND)
-    bad[3] = ("Total spend:", ["213", "395"])
+    bad[3] = ("Total spend:", ["213", "385"])
     assert D.check_total_rows(_reading(bad, ["Q3", "Q4"])) == "FAIL"
 
 
@@ -191,3 +191,23 @@ def test_a_flat_header_stays_with_stage_1():
 def test_nested_headers_go_to_stage_2(labels, spanning):
     e = T.escalation(_tb(labels, spanning), 0.5)
     assert e["stage2"] is True and e["triggered"] == ["header_hierarchy"], e
+
+
+def test_near_allows_rounding_by_one_only_for_large_amounts():
+    assert D.near(1249, 1250) and not D.near(1248, 1250)
+    assert D.near(10.4, 10) and not D.near(11, 10)
+
+
+def test_percent_rows_and_side_by_side_totals():
+    def cell(raw):
+        kinds, v = D.parse_number(raw) if raw else ([], None)
+        return D.Cell(raw=raw, value=v, kinds=kinds)
+    def rd(cols, rows):
+        return D.Reading(name="text_layer", reader="t", provenance="", columns=cols, label_header=None,
+                         headers_complete=True, arithmetic="", rows=[D.Row(label=a, cells=[cell(x) for x in b]) for a, b in rows])
+    rates = rd(["2031"], [("Staff", ["400"]), ("Average allowance (%)", ["12%"]), ("Rent", ["200"]), ("Total cost", ["600"])])
+    assert D.check_total_rows(rates) == "PASS"
+    side = rd(["2031", "2031"], [("Staff", ["400", ""]), ("Rent", ["200", ""]), ("Total cost", ["", "600"])])
+    assert D.check_total_rows(side) == "PASS"
+    wrong = rd(["2031", "2031"], [("Staff", ["400", ""]), ("Rent", ["200", ""]), ("Total cost", ["", "650"])])
+    assert D.check_total_rows(wrong) == "FAIL"

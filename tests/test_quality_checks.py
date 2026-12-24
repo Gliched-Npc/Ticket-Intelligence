@@ -302,7 +302,7 @@ def test_a_total_under_another_sum_is_not_a_sum_of_the_rows_above():
     rows = [("Gizmo assets", ["1,821", "1,947"]), ("Gizmo debts", ["(906)", "(1,198)"]),
             ("Net gizmo assets", ["915", "749"]), ("Total gizmo revenue", ["1,189", "930"])]
     assert Q.arithmetic_issues(_failing(rows)) == []
-    rows[2] = ("Net gizmo assets", ["916", "749"])           # not the sum of the rows above it: nothing is explained
+    rows[2] = ("Net gizmo assets", ["925", "749"])           # not the sum of the rows above it: nothing is explained
     assert Q.arithmetic_issues(_failing(rows))
 
 
@@ -351,3 +351,11 @@ def test_section_names_and_heading_lines_are_note_targets():
     listed = chunk("paragraph", "16. Any member may ask\nabout gizmos")
     refs = chunk("paragraph", "See Note 11, Note 15 and Note 16.")
     assert [i["details"]["target"] for i in Q.reference_issues([under, opens, listed, refs])] == ["16"]
+
+
+def test_a_total_over_unread_values_gets_one_warning_without_a_sum():
+    t = table([("Gizmo staff", ["100", "90"]), ("Gizmo rent", ["50", "50"]), ("Total gizmo costs", ["190", "170"])],
+              status={"text_layer": "FAIL"})
+    t[2]["meta"]["cells"][0].update(value=None, kinds=["unverified"])
+    out = Q.arithmetic_issues(t)
+    assert len(out) == 1 and "cannot be checked" in out[0]["summary"]

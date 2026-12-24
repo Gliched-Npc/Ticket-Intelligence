@@ -970,6 +970,11 @@ def _cell_ev(row: dict, col: int, note: str) -> dict:
                                   row_label=m["row_label"], column=cell["column"], column_index=col)}
 
 
+def _printed_in(row: dict, col: int) -> int:
+    """The column that holds the value join_side_by_side put into col."""
+    return col if row["meta"]["cells"][col]["value"] is not None else col + 1
+
+
 def _fmt(x: float) -> str:
     return f"{x:,.2f}".rstrip("0").rstrip(".")
 
@@ -1001,7 +1006,7 @@ def arithmetic_issues(chunks: list[dict]) -> list[dict]:
         passing = sorted(k for k, v in status.items() if v == "PASS")
         title = m["title"] or "untitled table"
         if rows:
-            rd = _reading_of(rows)
+            rd = D.join_side_by_side(_reading_of(rows))
             # the re-sum only locates a failure the stored status reports; a sum of
             # twice the total is a subtotal counted again, and a sum of zero a grand total
             # over earlier totals: neither is a located failure
@@ -1010,7 +1015,7 @@ def arithmetic_issues(chunks: list[dict]) -> list[dict]:
             for x in resum:
                 if not x["ok"] and (x["row"], x["column"]) in sums:
                     x["sum"] = sums[(x["row"], x["column"])]
-                    x["ok"] = abs(x["sum"] - x["stated"]) <= 0.5
+                    x["ok"] = D.near(x["sum"], x["stated"])
             located = [x for x in resum if not x["ok"] and failing]
             checks = [x for x in located if x["sum"] != 0 and abs(x["sum"] - 2 * x["stated"]) > 0.5
                       and not D.subtotals_explain(rd, x)]
@@ -1030,8 +1035,19 @@ def arithmetic_issues(chunks: list[dict]) -> list[dict]:
                                "reading": _reading(t), "location": _location(t, table_key=m["table_key"])}],
                              details={"readings": status, "hint": hint}))
             continue
+        # a sum over values that were not read says nothing: one warning for the table, without a wrong sum
+        unread = [x for x in checks if any("unverified" in c["kinds"] for r in rows[:x["row"]] for c in r["meta"]["cells"])]
+        if unread:
+            r = rows[unread[0]["row"]]
+            out.append(issue("arithmetic", f"{where(_location(r))}: {title}: '{r['meta']['row_label'] or 'total'}' cannot be "
+                             "checked, because some values above it could not be read",
+                             [_cell_ev(r, _printed_in(r, unread[0]["column"]), r["meta"]["row_label"] or "total")],
+                             details={"readings": status, "hint": hint, "table_chunk_id": t["chunk_id"]}))
         for x in checks:
+            if x in unread:
+                continue
             r = rows[x["row"]]
+            x["column"] = _printed_in(r, x["column"])
             label = r["meta"]["row_label"] or "total"
             col = r["meta"]["cells"][x["column"]]["column"]
             out.append(issue(
