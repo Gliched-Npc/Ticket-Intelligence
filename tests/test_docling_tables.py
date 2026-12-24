@@ -237,7 +237,7 @@ def test_a_date_at_the_end_of_another_wrapped_name_is_not_a_value():
     lines = ["2031 2030", "£000 £000", "Opening balance at 1 April 56 52", "Fees 7 9"]
     assert not DT._on_its_line("Opening balance at 1 April", ["£000", "£000"], [x.split() for x in lines])
     r = _read_lines([["", "2031", "2030"], ["Opening balance at 1 April", "£000", "£000"], ["Fees", "7", "9"]], lines)
-    assert [c.value for c in r.rows[0].cells] == [None, None]
+    assert [(c.raw, c.value) for c in r.rows[0].cells] == [("£000", None)] * 2
 
 
 def test_names_between_the_columns_of_two_periods():

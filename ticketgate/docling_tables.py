@@ -610,11 +610,11 @@ def to_reading(table: dict, page_words: set[str], reader: str, lines: list[list[
             flags.append("merged_row: the values are not on one printed line with this label")
         for k in value_cols:
             t = row[k]
-            if t and (two_rows or glued(t) or _CURRENCY_UNIT.fullmatch(t) or not _verified(t, cores)):
+            if t and (two_rows or glued(t) or not _verified(t, cores)):
                 cells.append(D.Cell(raw=None, kinds=["unverified"]))
                 flags.append(f"unverified_cell: {header[k] or 'header unknown'}: {t}")
             else:
-                kinds, value = D.parse_number(t)
+                kinds, value = D.parse_number(t) if not _CURRENCY_UNIT.fullmatch(t) else ([], None)      # '£000': a unit, not 0
                 cells.append(D.Cell(raw=t or None, kinds=kinds, value=value))
             if k == joined and not t and _AMOUNT_IN_NAME.search(label):       # which row the value belongs to is not clear
                 cells[-1] = D.Cell(raw=None, kinds=["unverified"])
