@@ -402,6 +402,25 @@ def ask_tickets() -> list[str]:
                         or r["status"].startswith("batch: reprocessed"))})
 
 
+def ticket_names() -> dict[str, str]:
+    """ticket -> the name of its email file, from the batch summaries and the upload jobs."""
+    names: dict[str, str] = {}
+    base = os.path.join(out_root(), "_batch")
+    for bid in sorted(os.listdir(base)) if os.path.isdir(base) and not os.path.islink(base) else []:
+        for e in _batch_emails(bid) if RUN_RE.match(bid) else []:
+            if isinstance(e, dict) and isinstance(_f(e, "ticket"), str) and isinstance(_f(e, "file"), str) \
+                    and e["ticket"] not in names:
+                names[e["ticket"]] = os.path.splitext(os.path.basename(e["file"]))[0]
+    jobs = os.path.join(vault_root(), "jobs")
+    for f in sorted(os.listdir(jobs)) if os.path.isdir(jobs) else []:
+        rec = load_job(f[:-5]) if f.endswith(".json") and JOB_RE.match(f[:-5]) else None
+        if rec is not None and isinstance(_f(rec, "file_name"), str):
+            ticket = job_run_ids(job_log(rec))[0]
+            if ticket is not None and ticket not in names:
+                names[ticket] = os.path.splitext(rec["file_name"])[0]
+    return names
+
+
 def list_runs() -> list[dict]:
     root = out_root()
     runs: list[dict] = []
@@ -561,6 +580,13 @@ def _answer_view(a: dict) -> dict:
             "instructions_applied": [{k: s[k] for k in ("message", "quote", "scope") if k in s}
                                      for s in _f(a, "instructions_applied", []) or [] if isinstance(s, dict)],
             "withheld": _f(a, "model_answer_withheld")}
+
+
+def withheld_text(a: dict) -> str:
+    """Why the model's answer is not shown: internal details in it, or nothing in it could be confirmed."""
+    if any(f.startswith("output withheld") for f in a["flags"]):
+        return "The model's output was withheld by the leak guard."
+    return "An answer was found, but it could not be confirmed against the report, so it is not shown."
 
 
 def _disclosure_text(run_dir: str) -> str | None:

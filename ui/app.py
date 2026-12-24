@@ -442,7 +442,7 @@ def _answer_card(a: dict, run_dir: str, tmap: dict, texts: dict) -> None:
     st.caption("Answer")
     st.text(a["answer"] or "(no answer text)")
     if a["withheld"]:
-        st.warning("The model's output was withheld by the leak guard.")
+        st.warning(C.withheld_text(a))
     if a["status"] != "answered" and a["flags"]:
         text_lines("Why it isn't fully answered", a["flags"])
     conflicts = C._strs(a["conflicts"]) if a["conflicts"] else []
@@ -682,7 +682,9 @@ def page_ask() -> None:
     if not tickets:
         st.text("No stored ticket yet: upload an email, or store emails with batch intake.")
         return
-    ticket = _pref_select("Ticket", tickets, "ask", "ticket", None)
+    names = C.ticket_names()
+    ticket = _pref_select("Report", tickets, "ask", "ticket", None,
+                          format_func=lambda t: f"{names[t]}  ({t[:8]})" if t in names else t)
     q = st.text_area("Question", max_chars=500, key="ask_q",
                      help="Phrase your request as a question (ending with '?').")
     provider, model, embedder = _advanced("ask", "must match the ticket's build", with_charts=True)

@@ -296,3 +296,25 @@ def test_another_users_batch_is_not_shown(roots):
     assert C.ask_tickets() == []
     with pytest.raises(C.UnsafePath):
         C.resolve_run(TICKET, f"batch:{BATCH}:001")
+
+
+def test_reports_are_named_on_the_ask_page(roots):
+    out, _ = roots
+    write_batch(out)
+    assert C.ticket_names()[TICKET] == "stored_report"
+
+
+def test_an_unconfirmed_answer_is_not_called_a_leak():
+    assert "could not be confirmed" in C.withheld_text({"flags": ["no claim could be verified"]})
+    assert "leak guard" in C.withheld_text({"flags": ["output withheld: it contained internal system details (x)"]})
+
+
+def test_a_single_upload_is_named_by_its_file(roots):
+    jobs = os.path.join(C.vault_root(), "jobs")
+    os.makedirs(jobs, exist_ok=True)
+    jid = "ab" * 16
+    with open(os.path.join(jobs, jid + ".json"), "w", encoding="utf-8") as fh:
+        json.dump({"job_id": jid, "kind": "answer", "file_name": "gizmo_2031.eml"}, fh)
+    with open(os.path.join(jobs, jid + ".log"), "w", encoding="utf-8") as fh:
+        fh.write(f"[10:00:00] pack: out/{TICKET}/20310101T000000Z-abcdef\n[10:00:00] gate: ticket {TICKET} GREEN\n")
+    assert C.ticket_names()[TICKET] == "gizmo_2031"

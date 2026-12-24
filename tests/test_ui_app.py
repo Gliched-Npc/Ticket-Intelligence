@@ -451,4 +451,4 @@ def test_batch_email_opens_with_its_document_issues(env):
     assert "html" not in r
     at.session_state["page"] = "Ask"
     at.run()
-    assert TICKET in "|".join(rendered(at)["selectbox"])
+    assert TICKET[:8] in "|".join(rendered(at)["selectbox"])
