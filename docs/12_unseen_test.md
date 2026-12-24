@@ -219,3 +219,29 @@ Same 46 questions, before and after:
 ### Found, not fixed
 Docling's table positions differ by up to 0.007 points between two reads of the same PDF (Bay Lake, 5 reads; no text or number differed).
 A PDF loaded twice is then not always recognised as identical, and `test_rebuild_reuses_identical_document_and_seals_new_build` fails now and then.
+
+## The user's own test on Materion and North Lanarkshire, and the twelve fixes (24 December)
+The user loaded both reports in the app and asked 12 questions: **9 right. That is the unseen score.** Everything below was measured on
+reports already used to find the faults, so it is not an unseen score.
+
+| | before | after the fixes |
+|---|---|---|
+| the user's questions, asked again (11 of them) | 8 of 11 | 11 of 11 (`c57977e`), then **10 of 11** (`92dd840`) |
+| 46 older questions (`c57977e`, read by hand) | 41 | 44 |
+| council report: table values stored | 4,260 | 4,302, none lost |
+| council report: warnings | 69 | 27 |
+| council report: loading | 977 s | 485 s |
+
+- The 46 older questions were not asked again after the last table corrections. Old and new table code were compared on the same Docling
+  readings of all eight reports instead: no number lost; only "£000" headings stopped counting as 0 (NHS 30, council the rest).
+- Woodland 3 counts as right: it gives 69,501k and 81.4 million including land; the key is 81.4 million.
+- Read charts, tried on two questions whose answer is only in a chart (Materion p5): off, no answer; on, 97% and 152%, both right.
+
+### Open
+- **Materion capital expenditure comes and goes** (right in 2 of 4 runs since fix 1, no answer in 2). The cash flow row is found through the other
+  names the first call gives. With "purchase of property, plant and equipment" it ranks 1st; in the last run that name was missing, it ranked
+  7th, and only 3 rows are kept (`facts.NAMED_ROWS`).
+- NHS 6 (pay ratio): no answer. Anna Maria 6: the right number is there, but another total leads (was clearer before).
+- Two questions started in the same second: one can crash (`embed_worker.py` `check_pins`, both write one temporary file).
+- When Docling crashes, the older, weaker reader is used after one try; only the log says so.
+- "Possible source conflict" on net sales between figures that are not the same thing; brackets stay in "spent $(68,649) thousand".

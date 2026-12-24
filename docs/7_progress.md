@@ -1423,3 +1423,16 @@ The model names the stored cell, Python copies the number, RAG must give the sam
 database (was 0), all right; no answer became worse; the score is the same (22 of 27, 13 of 13). `--database-step exact` gives the old
 behaviour. Also: a year before a full stop is no longer read as an amount. Full tests: 1,282 passed, 1 skipped, 1 failed
 (`test_rebuild_reuses_...`: comes and goes, see `docs/12_unseen_test.md`, older cause). Next: the two unopened reports, user decides.
+
+### Twelve fixes after the user's own test (24 December)
+The user asked 12 questions on two reports nobody had opened (Materion, North Lanarkshire): 9 right. Every miss was traced, then fixed with a
+general rule, one commit per fix: `27cfdc9` rows found by their own name; `551f2a8` other names for the item from the first model call;
+`b5b77ff`, `b406efb` table reading (blanked row, last year's number joined to the row name); `c4825a4` the organisation's figure before the
+group's; `8d60a7e` false conflicts; `c108eea` false "does not add up" warnings; `69a2a14` slow document check; `73eced6` direct answers as
+sentences with their currency sign; `b1ff49b` Read charts on the Ask page; `2eee117` report names, honest text for an unconfirmed answer;
+`657fea3` a Gemini limit per minute was taken for a used-up day (found on the way). Results: `docs/12_unseen_test.md`.
+Corrections to my own fixes, found by comparing stored tables: `c57977e` (26 Materion tables marked as group because of a footnote), `1526ef7`
+("4 Apartment" split, "£000" stored as a balance), `8434446` (`1526ef7` crashed on a column without a heading: the council report was stored
+without any table and nothing said so; it warns now), `92dd840` ("£000" keeps its text).
+Full tests on `92dd840`: 1,301 passed, 1 skipped, 1 failed (`test_rebuild_reuses_...`, the known one; alone it failed 2 of 3 times).
+Open, user decides: see "Open" at the end of `docs/12_unseen_test.md`.
