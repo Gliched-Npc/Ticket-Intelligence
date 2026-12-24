@@ -23,7 +23,7 @@ from dataclasses import dataclass
 
 from ticketgate import docmodel as D
 
-NATIVE_VERSION = "native-text/9"   # 2: XY-cut reading order, embedded figures; 3: sideways pages read as displayed
+NATIVE_VERSION = "native-text/10"   # 2: XY-cut reading order, embedded figures; 3: sideways pages read as displayed
 MANY_SEGMENTS = 40                  # a low-text page drawing more line segments than this gets a note
 FROZEN_VERSION = "frozen-run/2"   # 2: figure OCR lines kept with boxes (B1); no header promotion (B3)
 
@@ -906,6 +906,13 @@ def _title_tables(blocks: list[D.Block], size: float) -> None:
             t.title = " - ".join(x for x in [titles[whole], t.title] if x)
         t.unit, t.unit_raw = D.find_unit([D.clean_text(x or "") for x in [t.title, r.label_header, *r.columns]])
         t.unit_source = "title_or_header" if t.unit else None
+        if not t.unit:                       # the last line of the title lines above: "(In Thousands)"
+            over = [o for o in blocks if o is not b and min(o.bbox[2], b.bbox[2]) > max(o.bbox[0], b.bbox[0])
+                    and -0.5 * size <= b.bbox[1] - o.bbox[3] <= 6.0 * size]
+            near = max(over, key=lambda o: o.bbox[3], default=None)
+            if near is not None and near.kind in (D.KIND_HEADING, D.KIND_PARAGRAPH):
+                t.unit, t.unit_raw = D.unit_line(D.clean_text(near.text.strip().split("\n")[-1]))
+                t.unit_source = "line_above" if t.unit else None
 
 
 def _number_and_label_pages(pages: list[D.Page]) -> None:

@@ -329,6 +329,19 @@ def find_unit(texts: list[str]) -> tuple[str | None, str | None]:
     return None, None
 
 
+_UNIT_LINE_REST = re.compile(r"\W*(?:(?:all|amounts?|figures?|values?|are|is|shown|stated|expressed|reported|in|of|"
+                             r"dollars|pounds|euros|sterling|us)\W*)*(?:except\b.*)?", re.I | re.S)
+
+
+def unit_line(line: str) -> tuple[str | None, str | None]:
+    """The unit of a line that states nothing but a unit: "(In Thousands)", "Amounts in £'000",
+    "(in millions, except per share amounts)". A sentence that mentions a unit is not one."""
+    unit, raw = find_unit([line])
+    if unit is None or unit == "%" or not _UNIT_LINE_REST.fullmatch(line.replace(raw, " ", 1)):
+        return None, None
+    return unit, raw
+
+
 RATIO_HEADER = re.compile(r"%|\bper\s*cent\b|\bpercent(?:age)?\b", re.I)
 # A row that breaks down the row above ("Of which: staff costs") is not an addend.
 SUB_ROW = re.compile(r"^\W*(?:(?:of\s+which|of\s+whom|including|includes)\b|incl\.)", re.I)

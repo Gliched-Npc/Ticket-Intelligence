@@ -589,3 +589,32 @@ def test_a_unit_read_together_with_the_first_value_is_no_heading_row():
             ["Fees", "£000 6,452", "£000 5,965"], ["Grants", "1", "2"]]
     low = _parts(grid)[1]
     assert low.columns == ["2031/32", "2030/31"] and [r.label for r in low.rows] == ["Fees", "Grants"]
+
+
+# --- a unit printed on its own line above the table -------------------------------------
+
+@pytest.mark.parametrize("line, unit", [
+    ("(In Thousands)", "thousands"), ("Amounts in £'000", "£000"), ("(in millions of dollars)", "millions"),
+    ("(in millions, except per share amounts)", "millions"), ("£000", "£000"),
+    ("Costs rose by £4 million in 2031", None), ("Thousands of visitors came", None), ("%", None), ("Depots", None)])
+def test_a_line_that_states_only_a_unit(line, unit):
+    assert D.unit_line(line)[0] == unit
+
+
+def _above(text, gap=20.0, between=False):
+    ad = A.NativeTextAdapter()
+    lines = [("Statement of Costs", 100), ("For the years 2031 and 2030", 112), (text, 124)]
+    words = [A._Seg(t, 200, 380, y, y + 10, 10, line=i) for i, (t, y) in enumerate(lines)]
+    top = 134 + gap
+    if between:
+        words.append(A._Seg("Costs are unaudited", 200, 380, top - 14, top - 4, 10, line=9))
+    out = ad._page_blocks(1, words, [], 612, [dict(_table(GRID), bbox=[70, top, 450, top + 60])], "docling x")
+    return next(b.table for b in out if b.table)
+
+
+def test_the_last_title_line_gives_the_unit():
+    t = _above("(In Thousands)")
+    assert (t.unit, t.unit_raw, t.unit_source) == ("thousands", "Thousands", "line_above")
+    assert _above("Costs rose by £4 million").unit is None
+    assert _above("(In Thousands)", gap=200.0).unit is None                    # too far away: not this table's
+    assert _above("(In Thousands)", gap=40.0, between=True).unit is None       # another line is nearer
