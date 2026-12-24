@@ -109,18 +109,17 @@ def _printed_together(text: str, lines: list[list[str]]) -> bool:
     return any(want == ln[i:i + len(want)] for ln in lines for i in range(len(ln)))
 
 
-def _line_label(line: list[str]) -> tuple[str, list[str]]:
-    """(words before the first value, the values) of a printed line."""
-    i = next((i for i, t in enumerate(line) if t == "-" or "number" in D.parse_number(t)[0]), len(line))
-    return " ".join(line[:i]), line[i:]
-
-
-def _without_dates(line: list[str]) -> list[str]:
-    """The line without the day and year beside a month: 'March 2031' at the end of a wrapped name has no value."""
+def _line_label(line: list[str], dates: bool = False) -> tuple[str, list[str]]:
+    """(words before the first value, the values) of a printed line. dates: the day and year beside a month belong to
+    the words: 'Balance at 31 March 2031', and 'March 2031' at the end of a wrapped name has no value."""
     def month(i: int) -> bool:
         return 0 <= i < len(line) and re.match(rf"(?:{_MONTHS})[a-z]*$", line[i], re.I) is not None
-    return [t for i, t in enumerate(line) if not (D.is_period_label(t) and month(i - 1)
-                                                  or re.match(r"\d{1,2}(?:st|nd|rd|th)?$", t) and month(i + 1))]
+
+    def in_date(i: int, t: str) -> bool:
+        return D.is_period_label(t) and month(i - 1) or bool(re.match(r"\d{1,2}(?:st|nd|rd|th)?$", t)) and month(i + 1)
+    i = next((i for i, t in enumerate(line) if (t == "-" or "number" in D.parse_number(t)[0]) and not (dates and in_date(i, t))),
+             len(line))
+    return " ".join(line[:i]), line[i:]
 
 
 def _on_its_line(label: str, texts: list[str], lines: list[list[str]]) -> bool:
@@ -135,7 +134,7 @@ def _on_its_line(label: str, texts: list[str], lines: list[list[str]]) -> bool:
         if values - Counter(line) or f" {own} " not in f" {label} " and own:
             continue
         rest = f" {label} ".replace(f" {own} ", "  ", 1) if own else f" {label} "
-        others = (_line_label(_without_dates(o)) for o in lines if o is not line)
+        others = (_line_label(o, dates=True) for o in lines if o is not line)
         if not any(vals and any(ch.isalpha() for ch in lab) and f" {lab} " in rest for lab, vals in others):
             return True
     return False
@@ -452,7 +451,8 @@ _AMOUNT_IN_NAME = re.compile(r"(?<![\d,.])\(?\d{1,3}(?:,\d{3})+\)?(?![\d,])")
 def split_names_after_values(table: dict, n_title: int, words: list | None) -> tuple[dict, int | None]:
     """A table printed with its row names between the columns of two periods is sometimes read with the last column
     before the names joined to them ('924 Total costs'). (The table with that column on its own, its index).
-    Only when the names are not the first column, their column has a printed heading, and most of the names in rows
+    Only when the names are not the first column, their column has a heading with a year or a unit ('Property types' over
+    '4 bedrooms' is a heading of names), and most of the names in rows
     with values start with a value; '2031 bonds' and names in the first column are never split."""
     grid, n_head, header = _grid_and_header(table, n_title)
     body = [row for row in grid[n_head:] if any(row)]
@@ -466,7 +466,7 @@ def split_names_after_values(table: dict, n_title: int, words: list | None) -> t
         first, _, rest = t.partition(" ")
         kinds = D.parse_number(first)[0]
         return (first, rest) if words_in(rest) and (_is_number(first) or kinds == ["dash_empty"]) else ("", t)
-    if not k or not header[k]:
+    if not k or not re.search(r"\b(?:19|20)\d\d\b|[£$€¥₹%]", header[k]):
         return table, None
     named = [row for row in body if words_in(row[k]) and all(row[:k])]
     if len(named) < 2 or 3 * sum(bool(parts(row[k])[0]) for row in named) < 2 * len(named):
@@ -610,7 +610,7 @@ def to_reading(table: dict, page_words: set[str], reader: str, lines: list[list[
             flags.append("merged_row: the values are not on one printed line with this label")
         for k in value_cols:
             t = row[k]
-            if t and (two_rows or glued(t) or not _verified(t, cores)):
+            if t and (two_rows or glued(t) or _CURRENCY_UNIT.fullmatch(t) or not _verified(t, cores)):
                 cells.append(D.Cell(raw=None, kinds=["unverified"]))
                 flags.append(f"unverified_cell: {header[k] or 'header unknown'}: {t}")
             else:

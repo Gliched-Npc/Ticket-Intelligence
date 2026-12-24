@@ -233,6 +233,11 @@ def test_a_date_at_the_end_of_another_wrapped_name_is_not_a_value():
     r = _read_lines(grid, ["2031 2030", "Tools 4 3", "Fuel 9 7", "Balance at 31 March 2031 56 52", "Carried Forward",
                            "March 2030"])
     assert [[c.value for c in x.cells] for x in r.rows] == [[None, None], [56, 52]]
+    # the heading above the values was read as the values: the name's own line has others
+    lines = ["2031 2030", "£000 £000", "Opening balance at 1 April 56 52", "Fees 7 9"]
+    assert not DT._on_its_line("Opening balance at 1 April", ["£000", "£000"], [x.split() for x in lines])
+    r = _read_lines([["", "2031", "2030"], ["Opening balance at 1 April", "£000", "£000"], ["Fees", "7", "9"]], lines)
+    assert [c.value for c in r.rows[0].cells] == [None, None]
 
 
 def test_names_between_the_columns_of_two_periods():
@@ -256,6 +261,8 @@ def test_names_that_start_with_a_number_are_not_split():
     assert [x.label for x in first.rows] == ["1,200 shares", "2,400 shares"]
     years = _read([["Ref", "Holding", "Value"], ["1", "2031 bonds", "5"], ["2", "2032 bonds", "6"], ["3", "Cash", "7"]])
     assert [x.label for x in years.rows] == ["2031 bonds", "2032 bonds", "Cash"]
+    sizes = _read([["2030", "Property types", "2031"], ["97", "4 bedrooms", "98"], ["65", "2 bedrooms", "66"], ["36", "Total", "35"]])
+    assert [x.label for x in sizes.rows] == ["4 bedrooms", "2 bedrooms", "Total"]
 
 
 def test_two_rows_joined_into_a_spaced_number_are_no_value():
