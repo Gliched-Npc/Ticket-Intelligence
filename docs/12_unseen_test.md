@@ -240,8 +240,11 @@ reports already used to find the faults, so it is not an unseen score.
 ### Open
 - **Materion capital expenditure comes and goes** (right in 2 of 4 runs since fix 1, no answer in 2). The cash flow row is found through the other
   names the first call gives. With "purchase of property, plant and equipment" it ranks 1st; in the last run that name was missing, it ranked
-  7th, and only 3 rows are kept (`facts.NAMED_ROWS`).
+  7th, and only 3 rows are kept (`facts.NAMED_ROWS`). Keeping 8 (`ba38ec5`) was tried and **undone**: this question was right 6 of 6 times, NHS 6
+  and Anna Maria 6 got better, but NHS 4 (111,542 instead of 88,385) and Woodland 3 (only 69.5 million, not 81.4) became wrong, with the same
+  names and only the extra rows as the difference. Idea, not built: look again with 8 rows only when there is no answer.
 - NHS 6 (pay ratio): no answer. Anna Maria 6: the right number is there, but another total leads (was clearer before).
-- Two questions started in the same second: one can crash (`embed_worker.py` `check_pins`, both write one temporary file).
-- When Docling crashes, the older, weaker reader is used after one try; only the log says so.
+- Fixed since: two questions started in the same second no longer crash (`69e0af7`; two runs started together both finished); a crashed Docling
+  is tried once more (`743c43b`; tested with a simulated crash only). After a second crash or a timeout the older, weaker reader is still used,
+  and only the log says so.
 - "Possible source conflict" on net sales between figures that are not the same thing; brackets stay in "spent $(68,649) thousand".

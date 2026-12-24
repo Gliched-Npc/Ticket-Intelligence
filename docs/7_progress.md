@@ -1435,4 +1435,6 @@ Corrections to my own fixes, found by comparing stored tables: `c57977e` (26 Mat
 ("4 Apartment" split, "£000" stored as a balance), `8434446` (`1526ef7` crashed on a column without a heading: the council report was stored
 without any table and nothing said so; it warns now), `92dd840` ("£000" keeps its text).
 Full tests on `92dd840`: 1,301 passed, 1 skipped, 1 failed (`test_rebuild_reuses_...`, the known one; alone it failed 2 of 3 times).
+Then `69e0af7` (two questions in the same second no longer crash) and `743c43b` (a crashed table reader is tried once more). `ba38ec5` (8 rows
+by the other names) made two right answers wrong and was undone (`84919db`). Full tests on `84919db`: 1,303 passed, 1 skipped, 0 failed.
 Open, user decides: see "Open" at the end of `docs/12_unseen_test.md`.
