@@ -1,0 +1,11 @@
+# Added to the OCR controller's venv (work/.venv). Install with:
+#   work/.venv/Scripts/python -m pip install --require-hashes --only-binary :all: -r requirements-extract.txt
+#
+# cryptography: pypdf needs it to open an AES-encrypted PDF, also one that opens
+# without a password. Same pins as requirements-llm.txt (Windows, CPython 3.11).
+cryptography==51.0.1 \
+    --hash=sha256:4cff43c6fde29acf0466adca952a9be5832e08fc4486d2e2bc500578b15c4854
+cffi==2.1.1 \
+    --hash=sha256:42f6930c31dc7f50732c9ae793c2786c7b6b044195967bbdde40bb9be81c4cc0
+pycparser==3.12 \
+    --hash=sha256:a076f3f489b39b43ed13563a1dafe42447445bec2e294154ec5c57fcdda4c85e

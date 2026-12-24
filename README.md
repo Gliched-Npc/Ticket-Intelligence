@@ -83,7 +83,8 @@ cd ui && .venv/Scripts/streamlit run app.py
 ```
 
 The LLM, embedding and dashboard dependencies are in `requirements-llm.txt`,
-`requirements-embed.txt` and `ui/requirements.txt`. The full setup is in
+`requirements-embed.txt` and `ui/requirements.txt`; `requirements-extract.txt`
+is added to `work/.venv` so scanned pages of an encrypted PDF can be read. The full setup is in
 `docs/submission/runbook.md`. A replay must use the same profile and options
 as the recorded run, or the prompt differs and the run stops.
 

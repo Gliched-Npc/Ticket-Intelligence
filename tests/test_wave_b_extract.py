@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import io
 import os
+import subprocess
 import sys
 
 import pytest
@@ -50,6 +51,20 @@ def test_real_password_pdf_stays_red():
     assert r["structure"]["empty_password"] is False
     assert C_ENCRYPTED in r["reason_codes"]
     assert L.lane_for_codes(r["reason_codes"]) == L.RED
+
+
+@pytest.mark.parametrize("algorithm", ["RC4-128", "AES-128", "AES-256"])
+def test_the_ocr_controller_can_count_pages_of_an_empty_password_pdf(tmp_path, algorithm):
+    """controller.py runs in its own venv: that one must decrypt what the gate let through."""
+    py = os.path.join(ROOT, "work", ".venv", "Scripts", "python.exe")
+    if not os.path.isfile(py):
+        pytest.skip("work/.venv is not installed")
+    pdf = tmp_path / "e.pdf"
+    pdf.write_bytes(_encrypted("", algorithm))
+    code = ("import sys, pypdf, pypdfium2; r = pypdf.PdfReader(sys.argv[1]); "
+            "print(len(r.pages), len(pypdfium2.PdfDocument(sys.argv[1])), r.page_labels)")
+    r = subprocess.run([py, "-I", "-c", code, str(pdf)], capture_output=True, text=True, timeout=60)
+    assert r.returncode == 0 and r.stdout.split()[:2] == ["1", "1"], r.stderr[-300:]
 
 
 def test_decide_lane_encrypted_only_when_not_opened():
