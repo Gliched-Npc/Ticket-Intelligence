@@ -261,6 +261,7 @@ def write(out_dir: str, result: dict, meta: dict, *, conn, user_id: str, ticket_
                             "delivery": a["delivery"] if "delivery" in a else "rag",
                             "model_status": a["model_status"],
                             "answer": a["answer"], "answer_model_text": a["answer_model_text"],
+                            "more_detail": a["more_detail"] if "more_detail" in a else None,
                             "calculated_by_python": a["calculated"],
                             "citations": cites, "calculations": a["calculations"],
                             "units": a["units"], "instructions_applied": a["instructions_applied"],
@@ -404,6 +405,8 @@ def _markdown(doc: dict) -> str:
                   + f": {a['answer']}", ""]
         else:
             L += ["_No answer (abstain)._", ""]
+        if a["more_detail"]:
+            L += [f"More detail (from RAG, {_pages(a['more_detail'])}): {a['more_detail']['answer']}", ""]
         if a["calculated_by_python"]:
             L.append("Calculated by Python (shown beside the model's text; Python's figures are the ones to use):")
             L += [f"- **{t}**" for t in a["calculated_by_python"]]
@@ -489,6 +492,10 @@ def _markdown(doc: dict) -> str:
     return "\n".join(L) + "\n"
 
 
+def _pages(detail: dict) -> str:
+    return ("pages " if len(detail["pages"]) > 1 else "page ") + ", ".join(str(p) for p in detail["pages"])
+
+
 def _delivery(a: dict) -> str:
     if a["delivery"] == "database":
         return "DATABASE (a stored table cell, checked against that cell; no retrieval, no model)"
@@ -503,6 +510,8 @@ def _review(doc: dict, pack: A.Pack) -> str:
         L += [f"## {a['qid']} ({a['status']})", "", f"Question: {a['question']}", "",
               f"Delivered from: {_delivery(a)}", "",
               ("Answer" if a["delivery"] == "database" else "Model's text") + f": {a['answer'] or '(abstain)'}", ""]
+        if a["more_detail"]:
+            L += [f"More detail (from RAG, {_pages(a['more_detail'])}): {a['more_detail']['answer']}", ""]
         L += [f"Calculated by Python: {t}" for t in a["calculated_by_python"]]
         if a["approximate_sources"]:
             L.append(f"APPROXIMATE (chart read by a model): {', '.join(a['approximate_sources'])}; "

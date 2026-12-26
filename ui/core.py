@@ -570,6 +570,7 @@ def _answer_view(a: dict) -> dict:
     return {"qid": _f(a, "qid"), "question": _f(a, "question"), "question_message": _f(a, "question_message"),
             "status": _f(a, "status"), "model_status": _f(a, "model_status"), "answer": _f(a, "answer"),
             "delivery": "database" if _f(a, "delivery") == "database" else "rag",
+            "more_detail": _more_detail(_f(a, "more_detail")),
             "citations": cites, "calculations": calcs, "claims": claims,
             "has_asks": "asks" in a, "conflicts": _f(a, "conflicts"),
             "flags": _strs(_f(a, "flags", [])), "missing_evidence": _strs(missing),
@@ -580,6 +581,13 @@ def _answer_view(a: dict) -> dict:
             "instructions_applied": [{k: s[k] for k in ("message", "quote", "scope") if k in s}
                                      for s in _f(a, "instructions_applied", []) or [] if isinstance(s, dict)],
             "withheld": _f(a, "model_answer_withheld")}
+
+
+def _more_detail(d) -> dict | None:
+    """RAG's longer answer, shown under a database answer: {"answer", "pages"}."""
+    if not isinstance(d, dict) or not isinstance(_f(d, "answer"), str):
+        return None
+    return {"answer": d["answer"], "pages": [p for p in _f(d, "pages", []) or [] if isinstance(p, int)]}
 
 
 def withheld_text(a: dict) -> str:

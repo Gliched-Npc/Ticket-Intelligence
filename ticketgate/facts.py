@@ -20,7 +20,9 @@ finds the likely tables, the model names one cell of them (pick_prompt) and
 Python copies its number and unit (hit_from_pick, answer_obj). The model never
 gives the number. The year in the question must be the cell's own year, the
 answer passes the same checks, and RAG must reach the same number on its own
-(same_number): the model sometimes names a wrong cell. Anything else stays with RAG.
+(same_number): the model sometimes names a wrong cell. When RAG adds other numbers,
+its first one must be the cell's and its answer clean (same_main_number); RAG's
+text is then kept under the database answer. Anything else stays with RAG.
 
 Chart readings and figure values are not used: they are model-read and
 approximate, so they stay RAG evidence with their approximate label.
@@ -311,8 +313,8 @@ def shown_value(row: dict, cell: dict, column_sign: str = "") -> str:
 _SIZE_WORD = r"(?:\s*(?:k|m|bn|thousands?|millions?|billions?|[£$€¥₹]\s?'?000s?)\b)*"
 
 
-def same_number(rag: dict, hit: dict) -> bool:
-    """Does the RAG answer state the cell's number, and no other number?"""
+def _numbers_against(rag: dict, hit: dict) -> list[tuple[dict, bool]]:
+    """Every number the RAG answer states, in order, and whether it is the cell's."""
     m, cell = hit["row"]["meta"], hit["cell"]
     v = abs(V.parse_operand(cell["raw"]))
     unit = V._cell_unit({"column": cell["column"], "stored": cell["raw"], "row_label": m["row_label"]}, hit["row"])
@@ -324,10 +326,35 @@ def same_number(rag: dict, hit: dict) -> bool:
         if size is not None and size[1] != 1:
             return abs(n["value"]) * size[1] == full
         return abs(n["value"]) in (v, full)
-    return rag["status"] != "abstain" and bool(said) and all(same(n) for n in said)
+    return [(n, same(n)) for n in said]
 
 
-def _picked_text(hit: dict) -> str:
+def same_number(rag: dict, hit: dict) -> bool:
+    """Does the RAG answer state the cell's number, and no other number?"""
+    said = _numbers_against(rag, hit)
+    return rag["status"] != "abstain" and bool(said) and all(ok for _, ok in said)
+
+
+def same_main_number(question: str, rag: dict, hit: dict) -> bool:
+    """Is the cell's number the first one of a clean RAG answer (numbers repeated from the question aside),
+    and does the database have a clear sentence for it?
+    An answer with a warning, a conflict or a weak source is not clean: its other numbers may matter."""
+    if rag["status"] != "answered" or any(rag[k] for k in ("flags", "conflicts", "approximate_sources",
+                                                             "low_confidence_sources")) \
+            or clear_sentence(question, hit) is None:
+        return False
+    asked = {abs(n["value"]) for n in V._quantities(question)}
+    said = [ok for n, ok in _numbers_against(rag, hit) if ok or abs(n["value"]) not in asked]
+    return bool(said) and said[0]
+
+
+_SCOPE = re.compile(r"\b(?:non-?|un)?consolidated\b", re.I)
+
+
+def clear_sentence(question: str, hit: dict) -> str | None:
+    """The model's sentence with the stored number in it, or None when it has no single place for the number,
+    states another number (the checks refuse one the cell does not have), or says "(un)consolidated" where
+    neither question nor table does."""
     value, s = shown_value(hit["row"], hit["cell"], hit["sign"]), A.clean(hit["sentence"])
     if VALUE_MARK not in s:                  # the model copied the number itself: its place is taken by the stored one
         digits = re.escape(re.sub(r"[^\d.,]", "", hit["cell"]["raw"]).strip(".,"))
@@ -338,9 +365,11 @@ def _picked_text(hit: dict) -> str:
     if re.search(r"[£$€¥₹]", value):
         s = re.sub(re.escape(VALUE_MARK) + r"\s+(?:dollars|pounds|euros|yen|rupees)\b", VALUE_MARK, s, flags=re.I)
     rest = s.replace(VALUE_MARK, " ")
-    if s.count(VALUE_MARK) == 1 and not V._quantities(rest) and "{" not in rest and rest.strip(" ."):
+    known = {w.lower() for w in _SCOPE.findall(question + " " + _context(hit["row"], hit["cell"]))}
+    if s.count(VALUE_MARK) == 1 and not V._quantities(rest) and "{" not in rest and rest.strip(" .") \
+            and {w.lower() for w in _SCOPE.findall(rest)} <= known:
         return s.replace(VALUE_MARK, value)
-    return _plain_sentence(hit["row"], hit["cell"], hit["sign"])
+    return None
 
 
 def _plain_sentence(row: dict, cell: dict, sign: str) -> str:
@@ -352,7 +381,8 @@ def answer_obj(question: dict, hit: dict, label: str) -> dict:
     row, cell = hit["row"], hit["cell"]
     m = row["meta"]
     # the model named the cell and worded the sentence around its value; a direct lookup has a fixed sentence
-    text = _picked_text(hit) if "sentence" in hit else _plain_sentence(row, cell, "")
+    text = (clear_sentence(question["quote"], hit) or _plain_sentence(row, cell, hit["sign"])) if "sentence" in hit \
+        else _plain_sentence(row, cell, "")
     ask = [k for k in A.asks_of(question) if A.ask_kind(k) == "deliverable"][0]
     claim = {"text": text, "citation": label, "quote": hit["line"], "value": cell["raw"],
              "value_type": "number", "row_label": m["row_label"], "column_header": cell["column"],

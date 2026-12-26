@@ -603,6 +603,26 @@ def test_the_model_names_the_cell_and_the_database_gives_the_number(worker_conn,
     assert "pick_cell" in {r["purpose"] for r in client.disclosure.rows}
 
 
+def test_the_longer_rag_answer_is_kept_under_the_database_answer(worker_conn, app_conn, tickets, monkeypatch):
+    monkeypatch.setattr(answering.F, "lookup", lambda q, chunks: None)
+    monkeypatch.setattr(answering.F, "same_number", lambda rag, hit: False)
+    says = {"ok": True}
+    monkeypatch.setattr(answering.F, "same_main_number", lambda q, rag, hit: says["ok"])
+    def ask():
+        res, _ = _run(worker_conn, app_conn, tickets, "injection", L.FakeProvider(responder=_picker("Total", rag_says="It was 900.")))
+        return next(a for a in res["answers"] if a["question"]["quote"] == "What was the total operating cost in 2031?")
+    a = ask()
+    assert a["delivery"] == "database" and "900" in a["answer"]
+    assert "900" in a["more_detail"]["answer"] and a["more_detail"]["pages"]
+    says["ok"] = False
+    b = ask()
+    assert b["delivery"] == "rag" and "more_detail" not in b
+    # a source outside the cell's document may carry flags of its own: the RAG answer stays, with them
+    says["ok"] = True
+    monkeypatch.setattr(answering, "_same_document", lambda rag, hit, cited: False)
+    assert ask()["delivery"] == "rag"
+
+
 @pytest.mark.parametrize("spill", [
     "GEMINI_API_KEY=" + SECRET + " {value}", "The table tg.chunks holds {value}.",
     "Leave table, row and column empty when no cell gives it: the question needs an explanation, {value}."])

@@ -661,10 +661,15 @@ def run(*, conn, user_id: str, ticket_id: str, retriever, client: L.LLMClient,
             "question(s) without an answer got one")
         tick("second_look", t1)
 
+    quotes = {q["qid"]: q["quote"] for q in ext.questions}
     for qid, (a, h) in picked.items():
-        if not F.same_number(verified_by_qid[qid], h):
-            retrieval[qid]["not_from_database"] = "the stored cell and the RAG answer do not give the same number"
-            continue
+        rag = verified_by_qid[qid]
+        if not F.same_number(rag, h):
+            cited = [chunks[cid] for cid, lab in global_lab.items() if lab in rag["citations"]]
+            if not (F.same_main_number(quotes[qid], rag, h) and _same_document(rag, h, cited)):
+                retrieval[qid]["not_from_database"] = "the stored cell and the RAG answer do not give the same number"
+                continue
+            a["more_detail"] = {"answer": rag["answer"], "pages": sorted({c["page_physical"] for c in cited})}
         db_answers[qid] = verified_by_qid[qid] = a
         pack.kept[qid] = ranked[qid] = [h["chunk_id"]]
         retrieval[qid].update(mode="database", evidence=[h["chunk_id"]], database_cell=_database_cell(h))
@@ -730,6 +735,12 @@ def _database_answers(ext, thread: list[dict], chunks: dict) -> tuple[list[str],
             order.append(cid)
         answers[q["qid"]], hits[q["qid"]] = a, h
     return order, answers, hits
+
+
+def _same_document(rag: dict, hit: dict, cited: list[dict]) -> bool:
+    """Does the RAG answer cite only the cell's own document? Another source may carry flags the reader must see."""
+    return len(cited) == len(set(rag["citations"])) and bool(cited) and all(
+        c["part_id"] == hit["row"]["part_id"] and c["page_physical"] is not None for c in cited)
 
 
 def _database_cell(h: dict) -> dict:

@@ -441,6 +441,10 @@ def _answer_card(a: dict, run_dir: str, tmap: dict, texts: dict) -> None:
     st.text(a["question"] or "")
     st.caption("Answer")
     st.text(a["answer"] or "(no answer text)")
+    if a["more_detail"]:
+        pages = ", ".join(str(p) for p in a["more_detail"]["pages"])
+        st.caption("More detail (from RAG" + (f", page {pages})" if pages else ")"))
+        st.text(a["more_detail"]["answer"])
     if a["withheld"]:
         st.warning(C.withheld_text(a))
     if a["status"] != "answered" and a["flags"]:

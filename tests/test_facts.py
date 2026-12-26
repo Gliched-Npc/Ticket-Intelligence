@@ -143,6 +143,35 @@ def test_the_cell_is_used_only_when_rag_gives_the_same_number():
     assert not same("No figure is given.") and not same("", "abstain")
 
 
+def test_the_main_number_of_a_clean_rag_answer_is_enough():
+    """RAG may add other numbers after the one asked for: the cell is still confirmed by the first."""
+    hit, _ = _pick("How much was paid in 2030?", YEARS, "r2", "c2")
+    def main(text, q="How much was paid in 2030?", **over):
+        rag = dict({"status": "answered", "answer": text, "flags": [], "conflicts": [], "approximate_sources": [],
+                    "low_confidence_sources": []}, **over)
+        return F.same_main_number(q, rag, hit)
+    assert main("It paid £810k, made up of £600k and £210k.")
+    assert main("For the 65 members it paid £810k.", "How much was paid to the 65 members in 2030?")
+    assert main("It paid £810k.", "Was £810k paid in 2030?")                  # the question's own number is the cell's
+    assert not main("It paid £600k and £210k, in total £810k.")                # the cell's number is only an extra
+    assert not main("For the 65 members it paid £810k.")                       # 65 is not from the question
+    assert not main("It paid £810 million, or £810k.") and not main("No figure is given.")
+    for over in ({"status": "partly"}, {"status": "abstain"}, {"flags": ["a warning"]}, {"conflicts": [{}]},
+                 {"approximate_sources": ["C2"]}, {"low_confidence_sources": [{}]}):
+        assert not main("It paid £810k, made up of £600k and £210k.", **over), over
+
+
+def test_the_sentence_adds_no_number_or_scope():
+    def said(sentence, q="How much was paid to the 65 members in 2030?", chunks=YEARS):
+        hit, _ = _pick(q, chunks, "r2", "c2", sentence)
+        return F.clear_sentence(q, hit)
+    assert said("The members were paid {value} in 2030.") == "The members were paid £(810) thousand in 2030."
+    assert said("The 65 members were paid {value} in 2030.") is None            # not in the cell: the checks refuse it
+    assert said("They were paid £810,000 in 2030.") is None                     # the number typed at another size
+    assert said("The unconsolidated amount paid was {value}.") is None          # nothing printed says so
+    assert said("The consolidated amount paid was {value}.", "What was the consolidated amount paid in 2030?")
+
+
 def test_a_pick_of_another_year_is_refused():
     assert _pick("What were staff costs in 2030?", YEARS, "r1", "c1")[0] is None
     assert _pick("What were staff costs in 2029?", YEARS, "r1", "c2")[0] is None

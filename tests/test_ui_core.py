@@ -241,6 +241,10 @@ def test_pack_view_says_which_path_answered(tmp_path):
     v = C.pack_view(str(tmp_path))
     assert [x["delivery"] for x in v["answers"]] == ["database", "rag", "rag"]   # older packs: rag
     assert v["delivery_counts"] == {"database": 1, "rag": 2}
+    assert [x["more_detail"] for x in v["answers"]] == [None] * 3
+    pack["answers"][0]["more_detail"] = {"answer": "x, of which y", "pages": [3, "bad"]}
+    (tmp_path / "answers.json").write_text(json.dumps(pack), encoding="utf-8")
+    assert C.pack_view(str(tmp_path))["answers"][0]["more_detail"] == {"answer": "x, of which y", "pages": [3]}
 
 
 # --- batch intake emails (scripts/ingest_batch.py) ------------------------------------------
