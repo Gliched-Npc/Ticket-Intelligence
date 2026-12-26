@@ -1439,3 +1439,9 @@ Then `69e0af7` (two questions in the same second no longer crash) and `743c43b` 
 by the other names) made two right answers wrong and was undone (`84919db`). Full tests on `84919db`: 1,303 passed, 1 skipped, 0 failed.
 Then `a855b7c`: a second look with 8 rows only when there is no answer. Full tests: 1,307 passed, 1 skipped, 0 failed.
 Open, user decides: see "Open" at the end of `docs/12_unseen_test.md`.
+
+### Fresh unseen test and the strict database check (25-26 December)
+New empty setup: database `tickets_fresh2`, files `work/fresh_2026-12-25/`, app port 8506. The user asked 12 questions on the Horniman annual
+report (63 pages, not opened before): 12 of 12 main numbers right, one of them labelled "Partly answered". Only 4 of 9 table questions came from the database.
+`85d9419`: a clean RAG answer whose first number is the cell's is enough; RAG's text is kept under the answer. Effect is small: 1 of 55 saved
+rejections moves. Full tests: 1,310 passed, 1 skipped, 0 failed. Details: end of `docs/12_unseen_test.md`.

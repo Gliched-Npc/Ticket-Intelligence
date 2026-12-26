@@ -253,3 +253,13 @@ reports already used to find the faults, so it is not an unseen score.
   is tried once more (`743c43b`; tested with a simulated crash only). After a second crash or a timeout the older, weaker reader is still used,
   and only the log says so.
 - "Possible source conflict" on net sales between figures that are not the same thing; brackets stay in "spent $(68,649) thousand".
+
+## Horniman (25 December, opened for the first time)
+- 12 of 12 main numbers right, 2 of them correctly "not in the report"; the Nature + Love fund is labelled "Partly answered".
+- 4 of 9 table answers from the database. The others: RAG added numbers (total income, Exhibitions, life expectancy), the column says only
+  "31/03/24" (Anthropology), two notes stored as one table (Nature + Love). For the visits the model named a wrong cell (776k): correctly blocked.
+- `85d9419` loosens the first cause. Trial on saved answers of 9 reports (55 rejections): with any wording 9 would move, all right, but
+  some read badly ("25.0 for "Females" (2024 % p.a.)"), so a clear sentence is required: **1 moves** (total income), no wrong cell passes.
+- Tried and removed: letting the sentence repeat a number of the question ("age 65"). The later check refuses it.
+- Horniman is used for this fix, so it is no longer unseen. Replays cannot repeat the correction call of 25 December (old code: same).
+- Open: the same amount typed in full (£88,385,000 for 88,385 under £000) gives no clear sentence; "31/03/24" as a year; joined tables.
