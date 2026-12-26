@@ -263,3 +263,12 @@ reports already used to find the faults, so it is not an unseen score.
 - Tried and removed: letting the sentence repeat a number of the question ("age 65"). The later check refuses it.
 - Horniman is used for this fix, so it is no longer unseen. Replays cannot repeat the correction call of 25 December (old code: same).
 - Open: the same amount typed in full (£88,385,000 for 88,385 under £000) gives no clear sentence; "31/03/24" as a year; joined tables.
+
+## Dorothy House (26 December, opened for the first time; loaded by batch in 97 s)
+- **9 of 12 right** (2 correctly "not in the report"), 3 with no answer, no wrong number. 6 of the 8 table questions came from the database.
+- No answer: employees £110,000-£120,000 (table stored without column names, the band is a cell and not the row name; the checks refused the
+  right number); capital expenditure contracted for (page 42: rows stored with empty values); volunteers (1,130 is in a page 6 paragraph,
+  the search did not bring it).
+- The PDF holds hidden, cut-off copies of its tables; page 41 stores two texts mixed letter by letter. Likely the cause on page 42, not traced yet.
+- Three answers have no £ sign: it is only in the column name ("Total 2024 £"), which `facts._column_sign` does not use.
+- The looser database check (`85d9419`) showed "More detail" on 4 answers. Read charts was off; no chart is stored for this report.
