@@ -298,3 +298,14 @@ reports already used to find the faults, so it is not an unseen score.
 - The 30 was marked "supported" although its year could not be checked; the flag says so.
 - 1 of 12 from the database (total income), 11 from RAG. All answers by gemini-3.5-flash-lite (3.6 daily limit used up).
 - 28 "does not add up", 4 ambiguous, 2 missing, 1 broken reference warnings, not judged.
+
+## Courtauld page 62 traced (27 December, no code changed)
+- Docling reads two printed rows as one, twice: £170,000 + £190,000, and £220,000 + the unnamed totals row ("1 5", "1 5", "- 4", "- 4").
+  In £105,000 a value of the row above slips in ("2 -"). `to_reading` then blanks the whole row (`merged_row`), as designed: no wrong value is stored.
+- The fallback (`_spacing_reading`) reads all 8 rows of this part right, but is refused: it finds 3 tables where 1 is required, and its totals row
+  has no "Total" label, so the sum cannot be checked.
+- Years: "Year ended 31 July 2024 / 2023" is read into the last cells of the row above, so `split_repeated` starts the second table without them.
+- Not flagged: £100,000 has an empty last cell (printed 2), and the £155,000 row is split in two.
+- Same blanking in all 4 stored reports: 46 of 1,842 rows, in 11 of 176 tables.
+- Scratch repair: rebuild only the glued rows from their printed lines, when each line has one value per column. All 7 rows from £105,000 to the
+  totals come out right, the other rows unchanged. Tried on this page only. It does not bring the years back or fill the £100,000 cell.
