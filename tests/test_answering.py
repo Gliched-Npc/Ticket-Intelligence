@@ -2113,6 +2113,21 @@ def test_a_unit_the_answer_leaves_out_is_added(text, added):
     assert ("Unit in the table: 3,922 is in Thousands." in a["answer"]) is added
 
 
+@pytest.mark.parametrize("text, row, raw, unit, added", [
+    ("The average number of staff in Depots North was 30.", "Depots North", "30", "£'000", False),
+    ("How many staff there were: 30.", "Depots North", "30", "£'000", False),
+    ("The basic salary was 4.81 times the median pay.", "Basic salary as a multiple of the median pay", "4.81", "£'000", False),
+    ("The number of staff in the £220,000 to £224,999 band was 7.", "£220,000 to £224,999", "7", "£'000", False),
+    ("The number of trips was 3,922.", "Trips made", "3,922", "thousands", True),       # a count can be in thousands
+    ("The cost of a number of repairs was 3,922.", "Repairs", "3,922", "£'000", True),  # "a number of" counts nothing
+    ("The number of repairs rose and they cost £3,922.", "Repairs", "3,922", "£'000", True)])   # written as money
+def test_a_count_or_a_multiple_is_never_said_to_be_money(text, row, raw, unit, added):
+    for column in ("Total", "Total £'000") if unit != "thousands" else ("Total",):
+        a = _unit_case(text, row=row, raw=raw, unit=unit, column=column)
+        assert a["status"] == "answered", a["flags"]
+        assert ("Unit in the table" in a["answer"]) is added, a["answer"]
+
+
 def test_the_answer_text_may_not_change_the_size_of_a_checked_cell():
     # the claim is right, the sentence the reader sees is not
     row = {"table_key": "p0001-t001", "table_chunk_id": "t1", "row_index": 0, "row_label": "Net revenue",

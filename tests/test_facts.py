@@ -98,6 +98,20 @@ def test_a_picked_cell_gives_the_stored_number_and_its_unit():
     assert (claim["row_label"], claim["column_header"], claim["value"]) == ("Dividends paid", "2030", "(810)")
 
 
+def test_a_count_from_a_table_in_money_goes_to_rag_and_a_multiple_gets_no_unit():
+    t = _tb([("Depots North", ["30"]), ("Salary as a multiple of the median pay", ["4.81"])], ["2031"])
+    hit, why = _pick("What was the average number of staff in Depots North in 2031?", t, "r1", "c1")
+    assert hit is None and "count" in why
+    assert F.lookup(_q("What was the number of staff in Depots North in 2031?"), t) is None
+    hit, _ = _pick("What did Depots North cost in 2031?", t, "r1", "c1")
+    assert F.answer_obj(_q("x?"), hit, "C1")["answer"] == "It was £30 thousand."
+    hit, _ = _pick("What was the salary as a multiple of the median pay in 2031?", t, "r2", "c1")
+    assert F.answer_obj(_q("x?"), hit, "C1")["answer"] == "It was 4.81."
+    trips = _tb([("Trips made", ["3,922"])], ["2031"], unit="thousands")          # a count can be in thousands
+    hit, _ = _pick("What was the number of trips made in 2031?", trips, "r1", "c1")
+    assert F.answer_obj(_q("x?"), hit, "C1")["answer"] == "It was 3,922 thousand."
+
+
 def test_a_number_typed_by_the_model_is_never_used():
     for s in ("The company paid £999 thousand.", "It paid {value}, up from 700.", "{value} and {value}", ""):
         hit, _ = _pick("How much was paid in 2030?", YEARS, "r2", "c2", s)

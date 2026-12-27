@@ -117,6 +117,8 @@ def lookup(question: dict, chunks: dict) -> dict | None:
         return None
     if len({V.parse_operand(h["cell"]["raw"]) for h in found}) != 1:
         return None                   # same row and period, different values in different tables
+    if _count_in_money(question["quote"], found[0]["row"], found[0]["cell"]):
+        return None
     return found[0]
 
 
@@ -229,6 +231,11 @@ def _periods(text: str) -> set[tuple[int, bool]]:
     return out
 
 
+def _count_in_money(q: str, row: dict, cell: dict) -> bool:
+    return V.count_not_money(q, V._cell_unit(
+        {"column": cell["column"], "stored": cell["raw"], "row_label": row["meta"]["row_label"]}, row))
+
+
 def _period_problem(q: str, row: dict, cell: dict) -> str | None:
     """Why the cell is not (certainly) of the period the question names, or None."""
     m = row["meta"]
@@ -272,7 +279,8 @@ def hit_from_pick(question: dict, pick: dict, tables: list[dict]) -> tuple[dict 
         return None, "the cell has no number or no column name"
     if _alternate_disagrees(row, cell):
         return None, "the two readings of the cell differ"
-    why = _period_problem(question["quote"], row, cell)
+    why = _period_problem(question["quote"], row, cell) or (
+        "a count is asked and the table is in money" if _count_in_money(question["quote"], row, cell) else None)
     line = _row_line(row, cell)
     if why or not line:
         return None, why or "the cell is not in the row's text"

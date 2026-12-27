@@ -1069,7 +1069,15 @@ def _check_page(cl: dict, c: str, ctx: _Ctx, rec: dict) -> None:
 
 _CURRENCIES = frozenset(name for name, _ in _CURRENCY_PATTERNS)
 # A row measured in something other than the table's unit ("Return per share", "Number of staff").
-_OWN_MEASURE = re.compile(r"%|\bper\b|\bpence\b|\bcents?\b|\bnumber\b|\bheadcount\b|\bftes?\b|\bratio\b", re.I)
+_OWN_MEASURE = re.compile(r"%|\bper\b|\bpence\b|\bcents?\b|\bnumber\b|\bheadcount\b|\bftes?\b|\bratio\b|\bmultiple of\b", re.I)
+# A text that asks for or states a count or a multiple; "a number of repairs" counts nothing.
+_COUNT = re.compile(r"(?<!\ba )\bnumber of\b|\bhow many\b(?!\s+(?:pounds|dollars|euros|thousand|million|billion))"
+                    r"|\bhead\s?count\b|\bmultiple of\b", re.I)
+
+
+def count_not_money(text: str, unit: tuple[str, Decimal, str] | None) -> bool:
+    """The text is about a count or a multiple, so a table unit in money ("£'000") is not the number's own."""
+    return unit is not None and unit[0] in _CURRENCIES and _COUNT.search(text) is not None
 
 
 def _same_dimension(printed: str, stated: str) -> bool:
@@ -2169,9 +2177,12 @@ def verify_answers(obj: dict, pack: A.Pack, prompt: str, *, reduced: set, fallba
         unsupported, rounded = [], []
         # the units of the checked cells whose digits the answer repeats
         cell_units: dict[Decimal, list] = {}
-        for r in (r for k in a["asks"] for r in k["claims"] if r["verified"] and "cell" in r and "unit" in r["cell"]):
+        counted = set()
+        for k, r in ((k, r) for k in a["asks"] for r in k["claims"] if r["verified"] and "cell" in r and "unit" in r["cell"]):
             for x in numbers_in(norm_quote(r["cell"]["stored"])):
                 cell_units.setdefault(x["value"], []).append(unit_scale(r["cell"]["unit"]))
+                if count_not_money(f"{k['ask']}\n{r['claim']['text']}", cell_units[x["value"]][-1]):
+                    counted.add(x["value"])
         no_unit, wrong_size = {}, False
         for n in numbers_in(masked):
             if n["value"] is None:
@@ -2182,7 +2193,8 @@ def verify_answers(obj: dict, pack: A.Pack, prompt: str, *, reduced: set, fallba
                     unsupported.append(_with_unit(a["answer"], n))
                     wrong_size = True
                     continue
-                if "none" in said and "same" not in said:
+                if "none" in said and "same" not in said and not (
+                        n["value"] in counted and _token_unit_scale(a["answer"], n) is None):    # "£30" is money
                     no_unit[n["num_raw"]] = said["none"][2]
             key = ("num", n["value"])
             if key in cited_keys or key in q_keys or key in computed_keys:
