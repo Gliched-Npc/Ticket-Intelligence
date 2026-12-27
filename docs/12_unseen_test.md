@@ -293,6 +293,8 @@ reports already used to find the faults, so it is not an unseen score.
   The table also lost its years (both pairs of columns are "Consolidated / Institute £'000"). Why is not traced.
 - Wrong as delivered: "30 is in £'000" (staff; the page prints "No." above that part, the stored table lost it) and "4.81 is in £'000"
   (a pay multiple; the page itself prints £'000 above it). The note is added by our own code (`verify.py`, "Unit in the table").
+  Fixed in `d7bfa0f`: the recorded replies replayed give both answers without the note, so 11 of 12 on the same replies (not asked again live).
+  The stored rows still say £'000; only the answers changed. Full tests: 1,319 passed, 1 skipped, 0 failed.
 - The 30 was marked "supported" although its year could not be checked; the flag says so.
 - 1 of 12 from the database (total income), 11 from RAG. All answers by gemini-3.5-flash-lite (3.6 daily limit used up).
 - 28 "does not add up", 4 ambiguous, 2 missing, 1 broken reference warnings, not judged.
