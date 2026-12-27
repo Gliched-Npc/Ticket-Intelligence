@@ -567,5 +567,5 @@ built in memory only.
   vision model): new record only, call recorded with the image hash, reuse,
   cap, pinned crop hash, no vision model, bad output, append-only guard,
   APPROXIMATE answer citing chart and page image.
-- `tests/test_real_pdf.py`: PDFs attached to every `.eml` in `test_email/`
-  (or `TEST_EML_DIR`), read-only. No document-specific expected values.
+- `tests/test_real_pdf.py`: PDFs attached to every `.eml` in the folder
+  `TEST_EML_DIR` (outside the project; skipped when not set), read-only. No document-specific expected values.
