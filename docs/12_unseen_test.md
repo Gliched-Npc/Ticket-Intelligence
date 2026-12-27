@@ -286,3 +286,12 @@ reports already used to find the faults, so it is not an unseen score.
   "clipped-out", in both places, gives right tables on pages 41 and 42 (scratch test). 14 of 43 pages have such text.
 - Page 35: `to_reading` does not count "£60,000 - £70,000" as a row name (6 of 12, a tie), so the wrong column is taken; and the years are
   printed only in the middle of the table, so it has no column names.
+
+## Courtauld Institute (27 December, opened for the first time; 88 pages, loaded by batch in 834 s, code `6f38d65`)
+- **11 of 12 right**, asked in three sets of four; no crash. A message over 500 characters is refused ("bad arguments"), so not two sets of six.
+- Not answered: staff in the £220,000 to £224,999 band (1). The stored table on page 62 names both years' columns "Consolidated £'000",
+  so the year of a value is unknown and the answer is held back.
+- Right number, wrong unit added by our own code (`verify.py`, "Unit in the table"): 30 staff and the pay multiple 4.81 are both
+  said to be "in £'000". Page 62 mixes money, people and multiples under one heading.
+- 1 of 12 from the database (total income), 11 from RAG. All answers by gemini-3.5-flash-lite (3.6 daily limit used up).
+- 28 "does not add up", 4 ambiguous, 2 missing, 1 broken reference warnings, not judged.
