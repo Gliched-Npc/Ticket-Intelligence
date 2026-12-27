@@ -389,3 +389,26 @@ with the fewest joined rows, never one with fewer stored values.
   A report without joined rows (Courtauld) is not read again.
 - Reports already stored keep their old tables until they are loaded again. Not measured: whole Horniman and Royal
   Armouries through the finished code, scanned PDFs with some text pages, a report with very many such pages (deadline 120 s + 20 s a page).
+
+### The three reports loaded again and asked (27 Dec, evening)
+
+Loaded into `tickets_fresh2` with `a853d63`: 137, 119 and 167 s. Against the first load only the five intended tables
+changed (Dorothy House 31, 38, 42; Horniman 50; Royal Armouries 99). All answers by gemini-3.5-flash-lite (3.6 limit used
+up); the earlier scores were mostly gemini-3.6-flash, so old and new scores are not a clean comparison. First run counts:
+
+| | 12 new questions (changed rows) | 36 old questions | old score |
+|---|---|---|---|
+| Horniman | 2 of 4, 1 wrong | 10 of 12 | 12 |
+| Dorothy House | 4 of 4 | 9 of 12, 1 wrong | 9 |
+| Royal Armouries | 0 of 4 | 10 of 12, 1 wrong | 11 |
+| Together | **6 of 12**, 1 wrong | **29 of 36**, 2 wrong | 32 |
+
+- **The 9 of 12 in the afternoon was too hopeful.** Same tables, same model, now 6 (5 without the change). Dorothy House holds in
+  both runs; Royal Armouries page 99 gave 3, 0, 1 and 2 of 4 right in four runs, once with a wrong figure (364 is the
+  Group's, the Museum's is 77). Group and Museum, two years each, are stored as one table, so the row does not say whose it is.
+- The three old questions lost (Horniman 9 and 10, Royal Armouries 5) are on tables that did not change. For Horniman the model had the
+  right number each time and the checker refused it ("31 March 2024" not in the column name; "65" not in the quote). Asked
+  again: Horniman 10 right twice, Royal Armouries 5 right, Horniman 9 refused twice more.
+- **Dorothy House 8 is wrong and shown as verified:** 2,644,342 (lease commitments, page 41) for capital expenditure contracted for
+  in 2023 (121,170, page 42, still not stored). It had no answer before and none when asked again.
+- Royal Armouries 10 is wrong as before (111, not 114).
