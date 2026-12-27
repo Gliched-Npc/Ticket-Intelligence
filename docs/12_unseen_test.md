@@ -288,10 +288,11 @@ reports already used to find the faults, so it is not an unseen score.
   printed only in the middle of the table, so it has no column names.
 
 ## Courtauld Institute (27 December, opened for the first time; 88 pages, loaded by batch in 834 s, code `6f38d65`)
-- **11 of 12 right**, asked in three sets of four; no crash. A message over 500 characters is refused ("bad arguments"), so not two sets of six.
+- **9 of 12 fully right** (corrected: first noted as 11, which counted two answers that state a wrong unit), asked in three sets of four; no crash. A message over 500 characters is refused ("bad arguments"), so not two sets of six.
 - Not answered: staff in the £220,000 to £224,999 band (1). The row is stored with "no value read" in all four columns; the PDF prints 1, 1, -, -.
   The table also lost its years (both pairs of columns are "Consolidated / Institute £'000"). Why is not traced.
-- Right number, wrong unit added by our own code (`verify.py`, "Unit in the table"): 30 staff and the pay multiple 4.81 are both
-  said to be "in £'000". Page 62 mixes money, people and multiples under one heading.
+- Wrong as delivered: "30 is in £'000" (staff; the page prints "No." above that part, the stored table lost it) and "4.81 is in £'000"
+  (a pay multiple; the page itself prints £'000 above it). The note is added by our own code (`verify.py`, "Unit in the table").
+- The 30 was marked "supported" although its year could not be checked; the flag says so.
 - 1 of 12 from the database (total income), 11 from RAG. All answers by gemini-3.5-flash-lite (3.6 daily limit used up).
 - 28 "does not add up", 4 ambiguous, 2 missing, 1 broken reference warnings, not judged.
