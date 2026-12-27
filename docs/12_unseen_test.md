@@ -309,3 +309,13 @@ reports already used to find the faults, so it is not an unseen score.
 - Same blanking in all 4 stored reports: 46 of 1,842 rows, in 11 of 176 tables.
 - Scratch repair: rebuild only the glued rows from their printed lines, when each line has one value per column. All 7 rows from £105,000 to the
   totals come out right, the other rows unchanged. Tried on this page only. It does not bring the years back or fill the £100,000 cell.
+
+## Joined rows are read again from their lines (27 December, `ae62a75`)
+- Courtauld page 62: the whole pay-band part is right now, with the £100,000 cell that was empty without a flag. The years are still missing.
+- Small effect elsewhere: 4 of 46 joined rows in the 4 newest reports, 1 of 100 on 18 affected pages of 4 older ones. Changed rows checked against
+  the PDF: all right. Tables without joined rows did not change.
+- Why 138 of the others stay empty: a line has an empty column 83, below a second set of headings 22, garbled text 16, a heading row without
+  values 9, names over two lines or other differences 8. (Three of the 141 left were not classified.)
+- Stored tickets keep their old tables until they are loaded again; question 5 was not asked again.
+- Tests: 1,325 passed, 1 skipped. Two failed in the first run (a Docling timeout while another Docling run was going, and the known
+  unsteady `test_rebuild_reuses...`) and passed when run again.
