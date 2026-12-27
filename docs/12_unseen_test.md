@@ -412,3 +412,25 @@ up); the earlier scores were mostly gemini-3.6-flash, so old and new scores are 
 - **Dorothy House 8 is wrong and shown as verified:** 2,644,342 (lease commitments, page 41) for capital expenditure contracted for
   in 2023 (121,170, page 42, still not stored). It had no answer before and none when asked again.
 - Royal Armouries 10 is wrong as before (111, not 114).
+
+## Why a wrong answer was shown as verified (traced 27 Dec, no code changed)
+
+Dorothy House question 8: "How much capital expenditure was contracted for in 2023?" Right: £121,170 (page 42). Given: £2,644,342
+(the lease commitments of page 41, 2,573,002 + 71,340), shown as verified.
+
+1. **Hidden text (the first cause).** Pages 41 and 42 of the PDF hold extra copies of the notes, cut off by a clip area, so they are never seen.
+   Our reader takes them as normal text. The hidden heading "CAPITAL COMMITMENTS" became the name of the leases total row, and
+   the real note 16 rows were joined with hidden ones and stored without values.
+   Check: the hidden text objects removed from a scratch copy, the pages look exactly the same (0 bytes differ);
+   page 42 goes from 4,491 to 748 characters.
+2. **The checker never compares the claim with the question.** It checks that the value is in the row and column the model names.
+   Replayed: the same claims pass as "supported" for "How many nurses worked at the hospice in 2023?".
+3. **The year may be left empty.** The question said 2023, the model gave no period, and that is only a note.
+   Replayed with period "2023": refused.
+4. The model's own text said the reports "do not explicitly list" the figure; nothing looks at that.
+
+Test of cause 1 (pages 31, 38, 41, 42; same worker, the words that exist only as hidden text left out): note 16 reads
+"Contracted for 88,870 | 121,170", and nearly every joined row is gone. Left: "five Less than one year", one joined row in the 2023 funds table,
+"£ 1,050" and "Bank balances House" on page 31. So the second reading (v2) mostly treated a symptom on this report.
+How common: of 17 test reports only Dorothy House has it badly (14 pages, 26-28, 31-35, 37-42); TNA has one page (10). Small amounts elsewhere
+were not looked at. Rotated pages were left out: the count does not work on them.
