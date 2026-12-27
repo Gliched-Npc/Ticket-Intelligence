@@ -377,3 +377,15 @@ with the fewest joined rows, never one with fewer stored values.
 - Still wrong: Horniman trading subsidiary costs 2024 ("no amount printed", the page prints 501). Its table has the years
   over the wrong columns, which reading again does not repair. Same table: charity total 2024 (672) not answered.
 - One Dorothy House answer (94,244) has no £ sign.
+
+### Built (27 Dec): tables with joined rows are read again
+
+- `build_index.text_document` finds pages with joined rows after today's repair; `docling_worker.py --again-pages` reads only
+  those, with padding and in parts; `adapters._best_reading` keeps a new reading only with fewer joined rows, more values
+  and no newly failing total. A failed second reading keeps the first.
+- The nine newer problem pages through the finished code: joined rows 42 -> 21, values 372 -> 423, the same five tables as
+  in the question test. One value is lost on the way: Royal Armouries page 99, 6,934 is read as "6,934 Museum" and not stored.
+- Whole Dorothy House report (43 pages, 4 read again): 27 -> 19 joined rows, 689 -> 714 values, 32 s more for the second reading.
+  A report without joined rows (Courtauld) is not read again.
+- Reports already stored keep their old tables until they are loaded again. Not measured: whole Horniman and Royal
+  Armouries through the finished code, scanned PDFs with some text pages, a report with very many such pages (deadline 120 s + 20 s a page).
