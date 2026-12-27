@@ -272,3 +272,17 @@ reports already used to find the faults, so it is not an unseen score.
 - The PDF holds hidden, cut-off copies of its tables; page 41 stores two texts mixed letter by letter. Likely the cause on page 42, not traced yet.
 - Three answers have no £ sign: it is only in the column name ("Total 2024 £"), which `facts._column_sign` does not use.
 - The looser database check (`85d9419`) showed "More detail" on 4 answers. Read charts was off; no chart is stored for this report.
+
+## Royal Armouries (27 December, opened for the first time; 103 pages, loaded by batch in 228 s, code `aa1efeb`)
+- First pass: questions 7-12 gave 5 of 6; questions 1-6 crashed as a set, twice. Asked in smaller sets: **11 of 12 right**, 1 wrong number.
+- Wrong: female employees in total, 111 (row "Staff") instead of 114 (row "Total"), marked "supported". Not traced.
+- National Insurance 2022/23 says 439 without "£ thousand"; total income and the pay band are right but "Partly answered".
+- Questions 7-12 used gemini-3.6-flash, the others fell back to 3.5-flash-lite (daily limit). 13 "does not add up" warnings, not judged.
+- Crash, fixed in `6f38d65`: questions share a prompt, question 1 cited a paragraph found for question 2, and the database answer of question 2
+  dropped it. Both recorded crashes replayed after the fix finish. Full tests: 1,311 passed, 1 skipped, 0 failed.
+
+## Dorothy House, the two table failures traced (27 December, nothing changed)
+- Page 42: placed artwork keeps text outside its clip box; Docling and `adapters._words` both read it. Dropping only what docling-parse marks
+  "clipped-out", in both places, gives right tables on pages 41 and 42 (scratch test). 14 of 43 pages have such text.
+- Page 35: `to_reading` does not count "£60,000 - £70,000" as a row name (6 of 12, a tie), so the wrong column is taken; and the years are
+  printed only in the middle of the table, so it has no column names.
