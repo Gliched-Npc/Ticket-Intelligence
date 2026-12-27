@@ -35,11 +35,14 @@ class DoclingError(RuntimeError):
 
 
 def read_tables(pdf: bytes, n_pages: int, *, python: str = DEFAULT_PYTHON, script: str = WORKER_SCRIPT,
-                model_dir: str = DEFAULT_MODEL_DIR, timeout_s: float | None = None) -> tuple[str, dict[int, list[dict]]]:
-    """(reader name, {page: tables}). Raises DoclingError on anything but a complete read."""
+                model_dir: str = DEFAULT_MODEL_DIR, timeout_s: float | None = None,
+                again_pages: list[int] | tuple = ()) -> tuple[str, dict[int, list[dict]]]:
+    """(reader name, {page: tables}). Raises DoclingError on anything but a complete read.
+    again_pages: only these pages, each table once per view of the worker (its "view")."""
     if not os.path.isfile(python):
         raise DoclingError(f"worker python not found: {python}")
-    limit = timeout_s if timeout_s is not None else 120 + 2 * n_pages
+    limit = timeout_s if timeout_s is not None else 120 + (20 * len(again_pages) if again_pages else 2 * n_pages)
+    again = ["--again-pages", ",".join(map(str, again_pages))] if again_pages else []
     env = dict(os.environ, PYTHONIOENCODING="utf-8", HF_HUB_OFFLINE="1", TRANSFORMERS_OFFLINE="1")
     with tempfile.TemporaryDirectory(prefix="docling-xchg-", ignore_cleanup_errors=True) as d:
         src, out = os.path.join(d, "in.pdf"), os.path.join(d, "tables.json")
@@ -48,7 +51,7 @@ def read_tables(pdf: bytes, n_pages: int, *, python: str = DEFAULT_PYTHON, scrip
         for _ in range(2):               # a crash (a full GPU) gets one more try; a timeout does not, it would double the wait
             try:
                 proc = subprocess.run([python, "-I", script, "--pdf", src, "--out", out, "--model-dir", model_dir,
-                                       "--expect", json.dumps(MODEL_FILES, sort_keys=True)], env=env, timeout=limit,
+                                       "--expect", json.dumps(MODEL_FILES, sort_keys=True), *again], env=env, timeout=limit,
                                       stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE,
                                       text=True, encoding="utf-8", errors="replace")
             except subprocess.TimeoutExpired:
@@ -61,6 +64,14 @@ def read_tables(pdf: bytes, n_pages: int, *, python: str = DEFAULT_PYTHON, scrip
         with open(out, encoding="utf-8") as fh:
             got = json.load(fh)
     return f"docling {got['version']}", {int(p): ts for p, ts in got["tables"].items()}
+
+
+def with_again(tables: dict[int, list[dict]], again: dict[int, list[dict]]) -> dict[int, list[dict]]:
+    """Each table of the pages read again gets the other readings of the same place on the page as "again"."""
+    def same_place(a: dict, b: dict) -> bool:
+        return all(abs(x - y) <= 3 for x, y in zip(a["bbox"], b["bbox"]))
+    return {**tables, **{p: [{**t, "again": [{**x, "bbox": t["bbox"], "caption": t["caption"]} for x in others if same_place(x, t)]}
+                             for t in tables[p]] for p, others in again.items() if p in tables}}
 
 
 # ---------------------------------------------------------------------------
@@ -143,8 +154,12 @@ def _on_its_line(label: str, texts: list[str], lines: list[list[str]]) -> bool:
     return False
 
 
+def is_merged_row(row: D.Row) -> bool:
+    return any(f.startswith("merged_row") for f in row.flags)
+
+
 def has_merged_rows(reading: D.Reading) -> bool:
-    return any(f.startswith("merged_row") for r in reading.rows for f in r.flags)
+    return any(is_merged_row(r) for r in reading.rows)
 
 
 def _title_rows(table: dict) -> int:

@@ -352,6 +352,76 @@ def test_the_page_uses_the_rebuilt_rows_when_the_spacing_rules_cannot():
     assert _rows(t.readings[t.primary]) == [(a, [b, c]) for a, b, c in rows] and "printed lines" in t.selection_rule
 
 
+# --- a table with joined rows is read again --------------------------------------------
+
+JOINED = [["", "2031", "2030"], ["Roads Crew", "6 1", "2"], ["Fuel", "9", "7"]]         # whose column is the 1 in?
+APART = [["", "2031", "2030"], ["Roads", "6", "2"], ["Crew", "1", ""], ["Fuel", "9", "7"]]
+FEWER = [["", "2031", "2030"], ["Roads", "6", "2"]]                                      # no joined row, but Fuel is gone
+
+
+def _depots(total=None):
+    rows = [("Roads", "6", "2"), ("Crew", "1", ""), ("Fuel", "9", "7")] + ([("Total", *total)] if total else [])
+    lines = [(72, 720, "The depots were busy in the year and the staff worked"), (300, 620, "2031"), (420, 620, "2030")]
+    lines += [(x, 600 - 20 * i, t) for i, row in enumerate(rows) for x, t in zip((72, 300, 420), row) if t]
+    return _scaled_pdf(lines)
+
+
+def _at(grid, **more):
+    return dict(_table(grid), bbox=[70, 160, 450, 260], **more)
+
+
+def _stored(pdf, table):
+    (t,) = [b.table for _, b in A.NativeTextAdapter().build(pdf, ("docling x", {1: [table]})).blocks() if b.table]
+    return t
+
+
+def test_the_reading_with_the_fewest_joined_rows_is_used():
+    t = _stored(_depots(), _at(JOINED, again=[_at(FEWER, view="padding"), _at(APART, view="parts")]))
+    assert _rows(t.readings[t.primary]) == [("Roads", ["6", "2"]), ("Crew", ["1", None]), ("Fuel", ["9", "7"])]
+    assert "read again (parts)" in t.selection_rule
+
+
+@pytest.mark.parametrize("today, again, total", [
+    (JOINED, FEWER, None),                                                               # no value more than today
+    (APART, [*APART[:2], ["Crew", "", "1"], APART[3]], None),                            # nothing joined: never changed
+    ([*JOINED, ["Total", "19", "9"]], [*APART, ["Total", "19", "9"]], ("19", "9"))])     # its total does not add up
+def test_todays_reading_stays_when_the_other_is_not_better(today, again, total):
+    pdf = _depots(total)
+    alone = _stored(pdf, _at(today))
+    t = _stored(pdf, _at(today, again=[_at(again, view="parts")]))
+    assert t.readings[t.primary].rows == alone.readings[alone.primary].rows and "read again" not in t.selection_rule
+
+
+def _reader(calls, again):
+    def read(pdf, n, again_pages=()):
+        calls.append(tuple(again_pages))
+        return "docling x", {1: again()} if again_pages else {1: [_at(JOINED)]}
+    return read
+
+
+def test_only_pages_with_joined_rows_are_read_again(bi, monkeypatch):
+    calls = []
+    monkeypatch.setattr(bi.DT, "read_tables", _reader(calls, lambda: [_at(APART, view="parts")]))
+    doc, reader = bi.text_document(_depots())
+    (t,) = [b.table for _, b in doc.blocks() if b.table]
+    assert calls == [(), (1,)] and reader == "docling x" and "read again (parts)" in t.selection_rule
+
+
+def test_a_failed_second_reading_keeps_todays(bi, monkeypatch, capsys):
+    def fail():
+        raise DT.DoclingError("no result within 1s")
+    monkeypatch.setattr(bi.DT, "read_tables", _reader([], fail))
+    doc, reader = bi.text_document(_depots())
+    (t,) = [b.table for _, b in doc.blocks() if b.table]
+    assert reader == "docling x" and DT.has_merged_rows(t.readings[t.primary])
+    assert "not read again (no result within 1s)" in capsys.readouterr().err
+
+
+def test_another_table_on_the_page_is_not_mistaken_for_this_one():
+    here, below = _at(JOINED), dict(_at(APART), bbox=[70, 400, 450, 500], view="parts")
+    assert DT.with_again({1: [here]}, {1: [below]}) == {1: [dict(here, again=[])]}
+
+
 def test_text_above_and_below_a_table_stays_apart():
     # two headings with only the table between them were one heading block
     ad = A.NativeTextAdapter()

@@ -520,6 +520,7 @@ class NativeTextAdapter:
         page_words = {x.text for x in words}
         if tables:
             from ticketgate import docling_tables as DT
+            tables = [self._best_reading(page_no, tb, words, page_words, reader, drawn or ([], [])) for tb in tables]
             tables = [{**part, "key": f"{n:03d}" + (f"-{m}" if m > 1 else "")} for n, tb in enumerate(tables, 1)
                       for m, part in enumerate(DT.split_repeated(tb), 1)]
         table_words: list[list[_Seg]] = [[] for _ in tables or []]
@@ -584,6 +585,27 @@ class NativeTextAdapter:
         r = found[0].readings[found[0].primary]
         return r if len(r.columns) == n_cols and D.totals_add_up(r) else None
 
+    def _best_reading(self, page_no: int, table: dict, words: list[_Seg], page_words: set[str], reader: str,
+                      drawn: tuple[list, list]) -> dict:
+        """The table, or the reading of it made again with the fewest joined rows. Another reading is only used when
+        it has fewer joined rows, more values and no total that fails while today's do not."""
+        if "again" not in table or not table["again"]:
+            return table
+        from ticketgate import docling_tables as DT
+        body = statistics.median(x.size for x in words)
+
+        def score(tb: dict) -> tuple[int, int, bool]:
+            got = []
+            for part in DT.split_repeated(tb):
+                inside = [w for w in words if _inside(((w.x0 + w.x1) / 2, (w.top + w.bottom) / 2), part["bbox"], pad=1.0)]
+                got.append(self._docling_block(page_no, {**part, "key": "0"}, inside, page_words, reader, body, *drawn)
+                           .table.readings["text_layer"])
+            return (sum(DT.is_merged_row(r) for g in got for r in g.rows),
+                    sum(c.value is not None for g in got for r in g.rows for c in r.cells), all(g.passes for g in got))
+        now = score(table)
+        better = [(s, tb) for tb in table["again"] if (s := score(tb)) and s[0] < now[0] and s[1] > now[1] and s[2] >= now[2]]
+        return min(better, key=lambda x: (x[0][0], -x[0][1]))[1] if better else table
+
     def _docling_block(self, page_no: int, table: dict, words: list[_Seg], page_words: set[str],
                        reader: str, body: float, fills: list[tuple], rules: list[tuple]) -> D.Block:
         """A table Docling found, with the words of the page inside its box. The title is set by _title_tables."""
@@ -611,6 +633,8 @@ class NativeTextAdapter:
                 again = DT.to_reading(*args, rebuild=True)
                 if again.passes and again.rows != reading.rows:
                     reading, rule = again, "Docling read rows as one; rows that match their printed lines are read from them"
+        if "view" in table:
+            rule = f"Docling read rows as one; the table was read again ({table['view']}); " + rule
         data = D.TableData(table_key=f"p{page_no:04d}-t{table['key']}", title=table["caption"], unit=None, unit_raw=None,
                            unit_source=None, readings={"text_layer": reading}, selected="text_layer",
                            primary="text_layer", alternate=None,

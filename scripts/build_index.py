@@ -78,7 +78,8 @@ def alternative_of(p: C.EmailPart, parts: list[C.EmailPart]) -> C.EmailPart | No
 
 def text_document(data: bytes) -> tuple[D.Document, str]:
     """The text-layer document of a PDF and the table reader used. Docling reads the tables; if it fails, the
-    spacing rules do, and the reader says why. A PDF with no page of text has no tables to read here."""
+    spacing rules do, and the reader says why. Pages with joined rows are read a second time.
+    A PDF with no page of text has no tables to read here."""
     scan = Iso.pages_needing_ocr(data, A.NativeTextAdapter().min_chars)
     if len(scan["pages_needing_ocr"]) == scan["n_pages"]:
         return Iso.native_document(data), "none: no page has text"
@@ -87,7 +88,17 @@ def text_document(data: bytes) -> tuple[D.Document, str]:
     except DT.DoclingError as e:
         print(f"tables: Docling not used ({e}); the older spacing rules read them", file=sys.stderr)
         return Iso.native_document(data), f"spacing rules: {e}"
-    return Iso.native_document(data, tables), tables[0]
+    doc = Iso.native_document(data, tables)
+    joined = [p.physical for p in doc.pages if any(b.table is not None and DT.has_merged_rows(b.table.readings[b.table.primary])
+                                                   for b in p.blocks)]
+    if not joined:
+        return doc, tables[0]
+    try:
+        _, again = DT.read_tables(data, scan["n_pages"], again_pages=joined)
+        return Iso.native_document(data, (tables[0], DT.with_again(tables[1], again))), tables[0]
+    except (DT.DoclingError, Iso.IsolatedFailure) as e:      # the first reading is complete: keep it
+        print(f"tables: pages {joined} have joined rows and were not read again ({e})", file=sys.stderr)
+        return doc, tables[0]
 
 
 def write_json(path: str, obj) -> None:

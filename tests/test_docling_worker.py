@@ -9,6 +9,7 @@ import time
 import pytest
 
 import make_fixtures as F
+from test_native_scaled_text import _scaled_pdf
 from ticketgate import docling_tables as DT
 
 
@@ -71,3 +72,21 @@ def test_changed_model_file_stops_the_worker(monkeypatch):
     monkeypatch.setitem(DT.MODEL_FILES, next(iter(DT.MODEL_FILES)), "0" * 64)
     with pytest.raises(DT.DoclingError, match="exit code 4: model file differs"):
         DT.read_tables(F.synthetic_report_pdf(), 3)
+
+
+@docling
+@pytest.mark.slow
+def test_reads_chosen_pages_again_with_padding_and_in_parts():
+    rows = [(f"Depot {chr(65 + i)}{i}", f"{i + 3},100", f"{i + 2},200") for i in range(24)]
+    lines = [(72, 720, "The depots were busy in the year and the staff worked long hours to keep"),
+             (72, 706, "the crews and the vans on the road through the whole of the winter season."),
+             (72, 650, "Table 9: Depot costs"), (300, 620, "2031"), (420, 620, "2030")]
+    lines += [(x, 600 - 16 * i, t) for i, row in enumerate(rows) for x, t in zip((72, 300, 420), row)]
+    _, tables = DT.read_tables(_scaled_pdf(lines), 1, again_pages=[1])
+    assert [t["view"] for t in tables[1]] == ["padding", "parts"]
+    for t in tables[1]:
+        at = {c["text"]: c for c in t["cells"]}
+        assert all(at[a]["r0"] == at[b]["r0"] == at[c]["r0"] for a, b, c in rows)       # every row on its own, whole
+        assert len({at[a]["r0"] for a, _, _ in rows}) == 24
+        last = at["Depot X23"]["box"]                                                      # printed at 600 - 16 * 23 of 792
+        assert 65 < last[0] < 80 and 545 < last[1] < 565
