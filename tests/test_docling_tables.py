@@ -212,8 +212,8 @@ def test_fully_scanned_pdf_skips_docling(bi, monkeypatch):
 
 # --- rows read as one ----------------------------------------------------------------
 
-def _read_lines(grid, lines):
-    return DT.to_reading(_table(grid), {w for ln in lines for w in ln.split()}, "docling x", [ln.split() for ln in lines])
+def _read_lines(grid, lines, **kw):
+    return DT.to_reading(_table(grid), {w for ln in lines for w in ln.split()}, "docling x", [ln.split() for ln in lines], **kw)
 
 
 MERGED = [["", "2031", "2030"], ["Tools", "4", "3"], ["Fuel", "9", "7"], ["Roads Crew", "6 1", "2"], ["Rent", "5", "8"]]
@@ -311,6 +311,45 @@ def test_spacing_rules_replace_a_merged_table_only_when_the_totals_add_up():
     t = _dense("19")
     r = t.readings[t.primary]
     assert r.reader == "docling x" and [c.raw for c in r.rows[0].cells] == [None, None]
+
+
+BANDS = ["£100 to £199 1 2", "£200 to £299 3 -", "£300 to £399 - 4", "£400 to £499 5 6", "9 12"]
+GLUED = [["", "2031", "2030"], ["£100 to £199", "1", ""], ["£200 to £299", "3", "2 -"],      # the 2 slipped down a row
+         ["", "-", ""], ["£300 to £399", "", "4"],                                            # one row read as two
+         ["£400 to £499", "5 9", "6 12"]]                                                    # with the unnamed total
+
+
+def _rows(r):
+    return [(x.label, [c.raw for c in x.cells]) for x in r.rows]
+
+
+def test_rows_read_as_one_are_read_again_from_their_printed_lines():
+    r = _read_lines(GLUED, ["2031 2030", *BANDS], rebuild=True)
+    assert _rows(r) == [("£100 to £199", ["1", "2"]), ("£200 to £299", ["3", "-"]), ("£300 to £399", ["-", "4"]),
+                        ("£400 to £499", ["5", "6"]), ("", ["9", "12"])]
+    assert not DT.has_merged_rows(r) and r.rows[1].cells[0].value == 3
+
+
+@pytest.mark.parametrize("grid, lines", [
+    (GLUED, ["2031 2030", *BANDS[:3], "£400 to £499 5 7", BANDS[4]]),                  # a value the page does not have
+    (GLUED, ["2031 2030", *BANDS[:3], "£400 to £499 5 6", "note 8", BANDS[4]]),        # a line between that nobody read
+    ([["", "2031", "2030"], ["Roads Crew", "6 1", "2"]], ["2031 2030", "Roads 6 2", "Crew 1"]),     # whose column is 1 in?
+    ([["", "2031", "2030"], ["Fuel", "9", "7"], ["", "Direct", "Support"], ["Roads Crew", "6 1", "2 8"]],
+     ["2031 2030", "Fuel 9 7", "Direct Support", "Roads 6 2", "Crew 1 8"])])           # other headings: not 2031 and 2030
+def test_rows_that_do_not_match_their_lines_exactly_stay_empty(grid, lines):
+    r = _read_lines(grid, lines, rebuild=True)
+    assert DT.has_merged_rows(r) and [c.raw for c in r.rows[-1].cells] == [None, None]
+
+
+def test_the_page_uses_the_rebuilt_rows_when_the_spacing_rules_cannot():
+    rows = [("Roads", "6", "2"), ("Crew", "1", "8"), ("Fuel", "9", "7"), ("", "16", "17")]           # no row says "total"
+    lines = [(72, 720, "The depots were busy in the year and the staff worked"), (300, 620, "2031"), (420, 620, "2030")]
+    for i, (a, b, c) in enumerate(rows):
+        lines += [(x, 600 - 20 * i, t) for x, t in ((72, a), (300, b), (420, c)) if t]
+    grid = [["", "2031", "2030"], ["Roads Crew", "6 1", "2 8"], ["Fuel", "9 16", "7 17"]]
+    doc = A.NativeTextAdapter().build(_scaled_pdf(lines), ("docling x", {1: [dict(_table(grid), bbox=[70, 160, 450, 260])]}))
+    (t,) = [b.table for _, b in doc.blocks() if b.table]
+    assert _rows(t.readings[t.primary]) == [(a, [b, c]) for a, b, c in rows] and "printed lines" in t.selection_rule
 
 
 def test_text_above_and_below_a_table_stays_apart():

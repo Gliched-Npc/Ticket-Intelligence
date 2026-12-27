@@ -535,12 +535,69 @@ def split_repeated(table: dict) -> list[dict]:
     return [table]
 
 
+def _is_value(text: str) -> bool:
+    return D.parse_number(text)[0] == ["dash_empty"] or _is_number(text) and not _CURRENCY_UNIT.fullmatch(text)
+
+
+# shortcut: longer runs of wrong rows are only repaired in parts; raise it if such a table is found
+_MAX_REBUILT = 12
+
+
+def _from_their_lines(body: list[list[str]], label_cols: list[int], value_cols: list[int],
+                      printed: list[list[str]]) -> list[list[str]]:
+    """Neighbouring rows are read again from neighbouring printed lines when both hold exactly the same names and the
+    same values and every line has one value per column. Rows under a second set of headings are left as they are:
+    their columns may have other names."""
+    n = len(value_cols)
+    lines = [(ln[:-n], ln[-n:]) if len(ln) >= n and all(map(_is_value, ln[-n:])) else None for ln in printed]
+    rows = [([t for k in label_cols for t in _plain(row[k]).split()], [t for k in value_cols for t in _plain(row[k]).split()])
+            for row in body]
+
+    def content(run: list) -> tuple:
+        return tuple(tuple(sorted(t for part in run for t in part[i])) for i in (0, 1))
+    spans: dict[tuple, list | None] = {}
+    for a in range(len(lines)):
+        for b in range(a + 1, min(a + 2 * _MAX_REBUILT, len(lines)) + 1):
+            if lines[b - 1] is None:
+                break
+            key = content(lines[a:b])
+            spans[key] = lines[a:b] if key not in spans or spans[key] == lines[a:b] else None      # not clear which
+    seen, end = False, len(rows)
+    for r, (_, values) in enumerate(rows):
+        if any(map(_is_value, values)):
+            seen = True
+        elif seen and sum(bool(body[r][k]) for k in value_cols) >= 2:
+            end = r
+            break
+    out: dict[int, tuple[int, list]] = {}
+    free = set(range(end))
+    for size in range(min(_MAX_REBUILT, end), 0, -1):
+        for a in range(end - size + 1):
+            key = content(rows[a:a + size])
+            if free.issuperset(range(a, a + size)) and key in spans and spans[key]:
+                out[a] = size, spans[key]
+                free -= set(range(a, a + size))
+    new, r = [], 0
+    while r < len(body):
+        size, found = out[r] if r in out else (1, None)
+        if found is None:
+            new.append(body[r])
+        for label, values in found or []:
+            row = [""] * len(body[r])
+            row[label_cols[0]] = " ".join(label)
+            for k, t in zip(value_cols, values):
+                row[k] = t
+            new.append(row)
+        r += size
+    return new
+
+
 def to_reading(table: dict, page_words: set[str], reader: str, lines: list[list[str]] | None = None,
                words: list | None = None, fills: list[tuple] | None = None,
-               rules: list[tuple] | None = None) -> D.Reading:
+               rules: list[tuple] | None = None, rebuild: bool = False) -> D.Reading:
     """lines: the words of each printed line inside the table's box. Two values in one cell that are not next to
     each other on a line are two rows read as one; then every row of the table is held to its printed line.
-    words, fills: see period_columns."""
+    words, fills: see period_columns. rebuild: see _from_their_lines."""
     n_cols = table["n_cols"]
     n_title = _title_rows(table)
     bar = [c for c in table["cells"] if c["r0"] < n_title]
@@ -599,6 +656,8 @@ def to_reading(table: dict, page_words: set[str], reader: str, lines: list[list[
 
     merged = bool(printed) and any(glued(row[k]) and not _CURRENCY_UNIT.match(row[k])
                                    and not _printed_together(row[k], printed) for row in body for k in value_cols)
+    if rebuild and merged and label_cols and value_cols and not grouped:
+        body = _from_their_lines(body, label_cols, value_cols, printed)
     rows = []
     for row in body:
         cells, flags = [], []

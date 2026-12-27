@@ -599,13 +599,18 @@ class NativeTextAdapter:
                 printed[-1].append(wd)
             else:
                 printed.append([wd])
-        reading = DT.to_reading(table, page_words, reader,
-                                [[x.text for x in sorted(ws, key=lambda s: s.x0)] for ws in printed], words, fills, rules)
+        args = (table, page_words, reader, [[x.text for x in sorted(ws, key=lambda s: s.x0)] for ws in printed],
+                words, fills, rules)
+        reading = DT.to_reading(*args)
         rule = "single reading from the text layer (Docling); numbers checked against the page's words"
         if DT.has_merged_rows(reading):
             other = self._spacing_reading(page_no, lines, body, len(reading.columns))
             if other:
                 reading, rule = other, "Docling read rows as one; the spacing rules' reading adds up and is used"
+            else:
+                again = DT.to_reading(*args, rebuild=True)
+                if again.passes and again.rows != reading.rows:
+                    reading, rule = again, "Docling read rows as one; rows that match their printed lines are read from them"
         data = D.TableData(table_key=f"p{page_no:04d}-t{table['key']}", title=table["caption"], unit=None, unit_raw=None,
                            unit_source=None, readings={"text_layer": reading}, selected="text_layer",
                            primary="text_layer", alternate=None,
