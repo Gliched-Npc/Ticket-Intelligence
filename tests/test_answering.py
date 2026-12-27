@@ -636,6 +636,37 @@ def test_the_sentence_around_the_number_cannot_leak(worker_conn, app_conn, ticke
         assert V.leak_check([a["answer"], a["answer_model_text"]], []) == [], a["answer"]
 
 
+def test_a_source_found_for_a_database_question_stays_when_another_answer_cites_it(worker_conn, app_conn, tickets, monkeypatch):
+    """Questions share one prompt, so a RAG answer may cite evidence found for another question. When that other
+    question is then answered from the database, the source must still be there for the readback."""
+    monkeypatch.setattr(answering.F, "lookup", lambda q, chunks: None)
+    picker, borrowed, other = _picker("Total", rag_says="It was 900."), [], "say the review is"
+
+    def responder(purpose, system, prompt, schema):
+        out = json.loads(picker(purpose, system, prompt, schema))
+        if purpose.startswith("extract"):        # the ticket asks one thing: a second question from its text
+            q = out["questions"][0]
+            out["questions"].append(dict(q, qid="Q9", position=2, quote=other, asks=[dict(q["asks"][0], quote=other, ask=other)]))
+        elif purpose == "pick_cell":             # only the first question gets a database answer
+            out["picks"] = [dict(p, row="") if p["qid"] == "Q9" else p for p in out["picks"]]
+        elif purpose == "answer":
+            data = A.parse_data_block(prompt)
+            first, second = data["questions"]
+            ev = {e["id"]: e for e in data["evidence"]}
+            label = next(i for i in first["evidence_ids_by_rank"] if i not in second["evidence_ids_by_rank"]
+                         and "Total" not in (ev[i]["row"] if "row" in ev[i] and ev[i]["row"] else ""))   # not the cell itself
+            borrowed.append(label)
+            words = ev[label]["text"].split("\n")[0]
+            out["answers"][1] = _answer(second, answer="The report says so.", citations=[label], asks=[
+                {"ask_id": "A1", "status": "supported", "claims": [_claim(label, words, text="The report says so.")]}])
+        return json.dumps(out)
+    res, _ = _run(worker_conn, app_conn, tickets, "injection", L.FakeProvider(responder=responder), evidence_k=5)
+    a, b = res["answers"]
+    assert a["delivery"] == "database" and borrowed[0] not in a["citations"]
+    assert b["delivery"] == "rag" and b["citations"] == borrowed, b["flags"]
+    assert res["readback"]["ok"] and b["citation_details"][0]["readback"] == "ok"
+
+
 def test_a_failed_or_empty_pick_leaves_the_question_to_rag(worker_conn, app_conn, tickets, monkeypatch):
     monkeypatch.setattr(answering.F, "lookup", lambda q, chunks: None)
     for resp in (_picker("Total", {"row": ""}),

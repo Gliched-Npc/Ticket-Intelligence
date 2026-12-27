@@ -682,8 +682,11 @@ def run(*, conn, user_id: str, ticket_id: str, retriever, client: L.LLMClient,
         for cid in pack.kept[q["qid"]]:
             if cid not in used_cids:
                 used_cids.append(cid)
-    pack.labels = {global_lab[cid]: cid for cid in used_cids}
     answers = [verified_by_qid[q["qid"]] for q in ext.questions]
+    # questions share a prompt: an answer may cite evidence of another question, which a database answer cut to its cell
+    cited = {c for a in answers for c in a["citations"]}
+    used_cids += [cid for cid, lab in global_lab.items() if lab in cited and cid not in used_cids]
+    pack.labels = {global_lab[cid]: cid for cid in used_cids}
     for a in answers:
         a["delivery"] = F.DELIVERY_DATABASE if a["qid"] in db_answers else F.DELIVERY_RAG
     read_derived = None
