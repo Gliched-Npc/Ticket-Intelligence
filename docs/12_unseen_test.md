@@ -353,3 +353,27 @@ Every stored row with values was held to the printed lines of the page (same val
   would need its own rule, per table, so 37 is the best case, not a promise.
 - The nine newer and 18 older pages were chosen because they fail; the gain on whole reports is not measured.
 - Not tested: infographics (another route, no TableFormer), answers to questions, extra load time.
+
+### Real questions, without and with reading again (27 Dec, scratch only)
+
+Rule used, one the product could follow: read a table with joined rows again with padding and in parts; keep the reading
+with the fewest joined rows, never one with fewer stored values.
+
+- Courtauld: no joined rows left with today's code, so nothing to read again and no change.
+- Dorothy House, Horniman, Royal Armouries: joined rows 42 -> 21, 51 more stored values, 5 tables changed.
+  None of the 36 old key questions asks about a changed row (Dorothy House question 8, page 42, stays unread).
+- So 12 new questions were written from the printed pages 31, 42, 50 and 99, before any answer was seen. They are about the
+  changed rows on purpose: they show whether the rows help, not how much a whole report gains.
+
+| 12 questions, one run each, same model | Without | With |
+|---|---|---|
+| Right | 5 | 9 |
+| Wrong answer given | 2 | 1 |
+| No answer | 5 | 2 |
+
+- Horniman 1 -> 2, Dorothy House 3 -> 4 (all four from the database, was one), Royal Armouries 1 -> 3.
+- The three right Royal Armouries answers are shown as "partly" (not verified); the row that was "answered" from the
+  database before is now "partly" too.
+- Still wrong: Horniman trading subsidiary costs 2024 ("no amount printed", the page prints 501). Its table has the years
+  over the wrong columns, which reading again does not repair. Same table: charity total 2024 (672) not answered.
+- One Dorothy House answer (94,244) has no £ sign.
