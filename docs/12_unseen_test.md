@@ -319,3 +319,37 @@ reports already used to find the faults, so it is not an unseen score.
 - Stored tickets keep their old tables until they are loaded again; question 5 was not asked again.
 - Tests: 1,325 passed, 1 skipped. Two failed in the first run (a Docling timeout while another Docling run was going, and the known
   unsteady `test_rebuild_reuses...`) and passed when run again.
+
+## Table picture test: white padding and reading in parts (27 Dec, no code changed)
+
+TableFormer squeezes every table into a 448 x 448 picture, so the rows of a tall table end up very close together.
+Two ideas were tried in a scratch copy of the Docling worker:
+
+- **Padding**: 10% white margin around the table.
+- **Parts**: a table of more than 10 lines is read in parts of about 10 lines, and the parts are put back together
+  only when all have the same number of columns; otherwise the whole table is read as today.
+
+Every stored row with values was held to the printed lines of the page (same values, same order, matching name).
+"Today" includes the joined-row repair of `ae62a75`.
+
+| 27 pages with joined rows (9 newer, 18 older) | Joined rows | Values confirmed | Not confirmed |
+|---|---|---|---|
+| Today | 141 | 1,066 | 131 |
+| Padding for every table | 82 | 1,212 | 203 |
+| Parts for every table | 67 | 1,340 | 132 |
+| Only pages with joined rows read again, best of the two | 37 | 1,436 | 180 |
+
+| 16 random pages that read well today | Joined rows | Values confirmed | Not confirmed |
+|---|---|---|---|
+| Today | 0 | 985 | 9 |
+| Padding for every table | 1 | 989 | 6 |
+| Parts for every table | 3 | 981 | 10 |
+
+- Neither should replace today's reading: each damages some pages (padding: Courtauld 62, Armouries 96; parts: Armouries 100).
+- Reading again only where rows are joined leaves the good pages exactly as they are.
+- "Not confirmed" is not "wrong". Those looked at were mostly names over two lines or bullets the check does not match.
+  At least one is a real mistake: in parts, North Lanarkshire page 81 has a cash total under the name "Financing Activities:".
+- "Best of the two" was picked per page with this check: fewest joined rows, never fewer confirmed values. The product
+  would need its own rule, per table, so 37 is the best case, not a promise.
+- The nine newer and 18 older pages were chosen because they fail; the gain on whole reports is not measured.
+- Not tested: infographics (another route, no TableFormer), answers to questions, extra load time.
