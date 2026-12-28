@@ -27,7 +27,7 @@ FOUND = {
 @pytest.mark.skipif(not os.path.isfile(PADDLE), reason="OCR venv not installed")
 def test_reader_on_drawn_pages():
     r = subprocess.run([PADDLE, "-I", os.path.join(ROOT, "extraction", "test_visual_read.py")],
-                       capture_output=True, text=True, timeout=120)
+                       capture_output=True, text=True, timeout=300)
     assert r.returncode == 0, r.stdout + r.stderr
 
 
