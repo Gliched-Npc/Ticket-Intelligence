@@ -24,6 +24,7 @@ from dataclasses import dataclass, replace
 
 from ticketgate import docmodel as D
 from ticketgate import figure_geometry as G
+from ticketgate import side_names as SN
 
 NATIVE_VERSION = "native-text/10"   # 2: XY-cut reading order, embedded figures; 3: sideways pages read as displayed
 MANY_SEGMENTS = 40                  # a low-text page drawing more line segments than this gets a note
@@ -972,6 +973,7 @@ def _number_and_label_pages(pages: list[D.Page]) -> None:
 HEADING_LABELS = {"paragraph_title", "doc_title", "figure_title", "chart_title", "table_title"}
 OTHER_LABELS = set(D.FURNITURE_LABELS)    # page furniture: never chunk text or a heading (B3)
 VISUAL_LABELS = {"image", "chart", "header_image", "table"}
+MAX_HEAD_WORDS = 25     # a column name can be long, a sentence of content is longer
 MAX_HEAD_ROWS = 3       # stage-2 header rows (multi-row spanning headers); more are body rows
 
 _CLASS_MAP_PREFIX = [
@@ -1280,11 +1282,17 @@ class FrozenRunAdapter:
                 raise FrozenRunMismatch(f"page {phys} table {t['table_id']} has no selection entry")
             meta = tables_meta[t["table_id"]] if t["table_id"] in tables_meta else None
             parts = _split_at_headings(t, meta, lines, tb)
+            blank = SN.blank_row_parts(t, lines, tb) if len(parts) == 1 and sel_by[key]["selected"] != "stage1" else []
+            if len(blank) > 1:
+                parts = [(pt, None, plines, pbox) for pt, plines, pbox in blank]
             for n, (pt, pmeta, plines, pbox) in enumerate(parts, 1):
-                table = self._table(phys, pt, pmeta, sel_by[key] if len(parts) == 1 else
+                table = self._table(phys, pt, pmeta, sel_by[key] if len(parts) == 1 or len(blank) > 1 else
                                     {"class": "unresolved: both fail", "selected": None},
                                     sum_by[key] if key in sum_by else None, sel, plines, _matrix_in(page.visual, pbox))
-                if len(parts) > 1:
+                if len(blank) > 1:
+                    table.table_key += f"-{n}" if n > 1 else ""
+                    table.flags.append(f"split: this region holds {len(blank)} tables with headings of their own; table {n}")
+                elif len(parts) > 1:
                     _choose_part_reading(table, n, len(parts))
                 elif _heading_line_again(plines):
                     table.flags.append("the first heading line is printed again lower down: this may be more than one table, not split")
@@ -1407,10 +1415,12 @@ class FrozenRunAdapter:
                     break
                 if not all("text" in c["kinds"] or "year" in c["kinds"] for c in cells):
                     break
+                if any(len(c["raw"].split()) > MAX_HEAD_WORDS for c in cells):
+                    break                # sentences are content, not column names
                 head_n += 1
             # a text-only table is not all header: its first row is the header;
             # otherwise at most MAX_HEAD_ROWS header rows
-            if head_n >= len(rows2):
+            if head_n >= len(rows2) and rows2:
                 head_n = 1 if len(rows2) > 1 else 0
             head_n = min(head_n, MAX_HEAD_ROWS)
             head = [list(r["reading_by_x"]) + [None] * (n2 - len(r["reading_by_x"])) for r in rows2[:head_n]]
@@ -1424,11 +1434,20 @@ class FrozenRunAdapter:
             body, moved = _names_beside_their_rows(rows2[head_n:], lines)
             flags += said + moved + N.names_elsewhere(body, list(lines))
             cols2: list[str | None] = [None] * n2
-            for k, texts in enumerate(H.spread(head)):
+            levels = H.spread(head)
+            for k, texts in enumerate(levels):
                 for i, text in enumerate(texts):
                     if text is not None and (k, i) not in off:
                         cols2[i] = text if cols2[i] is None else cols2[i] + " " + text
+            for i in range(n2):          # "Total Group" belongs to "Group" as a whole, not to the part of it printed last
+                own = [texts[i] for k, texts in enumerate(levels) if texts[i] is not None and (k, i) not in off]
+                if len(own) > 2 and _tokens(own[-1]) == ["total", *_tokens(own[0])]:
+                    cols2[i] = own[-1]
             lh = " ".join(r["label"] for r in rows2[:head_n] if r["label"]) or None
+            if SN.outer_names(cols2, lh, body):
+                n2, ranges2 = n2 - 1, ranges2[1:] if ranges2 else ranges2
+            else:
+                flags += SN.sideways(body, list(lines))
             r2 = D.Reading(name="stage2", reader=s2["reader"], provenance=D.PROV_STAGE2,
                            columns=cols2, label_header=lh,
                            headers_complete=n2 > 0 and all(bool(c) for c in cols2) and not any(H.NOT_CERTAIN in x for x in said),
@@ -1488,6 +1507,8 @@ class FrozenRunAdapter:
         if unit["unit"] is None:
             prim = readings[primary]
             u, raw = D.find_unit([prim.label_header or ""] + [c or "" for c in prim.columns])
+            if u == "%" and not all("%" in (c or "") for c in prim.columns):
+                u = None                 # a share in one column ("Movement %", "Median (50%)") is not the unit of the table
             if u is not None:
                 unit = {"unit": u, "raw": raw, "source": "column or label header (derived)"}
             else:

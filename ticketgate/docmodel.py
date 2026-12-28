@@ -318,7 +318,7 @@ def is_period_label(raw: str) -> bool:
 
 # Currency codes other than GBP, USD, EUR, JPY, CHF and INR
 CODES = "AED|AUD|BRL|CAD|CNY|CZK|DKK|HKD|HUF|IDR|ILS|KRW|MXN|MYR|NOK|NZD|PLN|RUB|SAR|SEK|SGD|THB|TRY|TWD|ZAR"
-_UNIT = (r"(?:(?:[£$€¥₹]|\b(?:GBP|USD|EUR|JPY|CHF|INR|" + CODES + r"))\s?(?:['’]?000s?|(?:mn?|bn|thousands?|millions?|billions?)\b)"
+_UNIT = (r"(?:(?:[£$€¥₹]|\b(?:GBP|USD|EUR|JPY|CHF|INR|" + CODES + r"))\s?(?:['’]?000s?|['’]?(?:mn?|bn|thousands?|millions?|billions?)\b)"
          r"|\bthousands?\b|\bmillions?\b|\bbillions?\b)")
 _UNIT_RE = re.compile("(" + _UNIT + "|%)", re.I)
 # where a title says its unit, not where it only has the word ("Grants over 3 million")
@@ -330,6 +330,7 @@ def find_unit(texts: list[str]) -> tuple[str | None, str | None]:
     for t in texts:
         if not t:
             continue
+        t = re.sub(r"\(fm\)", "(£m)", t)            # OCR's usual misreading of the sign; no other unit is written so
         m = _UNIT_RE.search(t)
         if m:
             raw = m.group(1)
