@@ -373,8 +373,42 @@ def _read_by_lines(page: D.Page, block: D.Block) -> bool:
         for k in ("timeline", "blocks"))
 
 
+def _parts(lines: list[str], limit: int = 2800) -> list[list[str]]:
+    """Whole lines in groups of at most `limit` characters: the reranker reads 1024 tokens of a chunk."""
+    out: list[list[str]] = [[]]
+    for ln in lines:
+        if out[-1] and sum(map(len, out[-1])) + len(ln) > limit:
+            out.append([])
+        out[-1].append(ln)
+    return out
+
+
+def diagram_lines(d: dict, ref: str) -> list[str]:
+    """An organisation chart or flow as text: one line per box with all boxes on it, then what is not certain."""
+    def names(pairs) -> str:
+        return "; ".join(f'"{t}"' + (f" ({', '.join(how)})" if how else "") for t, how in pairs)
+    out = []
+    for kind, say in (("above", 'Directly below "{}": '), ("arrow", '"{}" leads by an arrow to: '),
+                      ("beside", '"{}" is linked by a line, side by side, with: ')):
+        for a in dict.fromkeys(x[0] for x in d["links"] if x[2] == kind):
+            out.append(say.format(a) + names((x[1], x[3]) for x in d["links"] if x[2] == kind and x[0] == a) + ".")
+        if kind == "above":
+            for b in dict.fromkeys(x[1] for x in d["links"] if x[2] == kind):
+                over = [(x[0], x[3]) for x in d["links"] if x[2] == kind and x[1] == b]
+                if len(over) > 1:
+                    out.append(f'Directly above "{b}": {names(over)}.')
+    for u in d["unclear"]:
+        out.append(f"Unclear on {ref}, {u['where']}: a line at {names((t, []) for t in u['boxes'])} {u['why']}; "
+                   "not read as a link.")
+    if d["no_link"]:
+        out.append(f"No link shown (no line found at the box): {names((t, []) for t in d['no_link'])}.")
+    for t, boxes in d["areas"].items():
+        out.append(f'Under the title "{t}" stand: {names((x, []) for x in boxes)}.')
+    return out
+
+
 def visual_chunks(ticket_id, part_id, part_sha, doc, page, charts: list[Chunk]) -> list[Chunk]:
-    """The meaning of colours, timeline lines and block charts as text. One chunk per row of a colour matrix.
+    """The meaning of colours, timeline lines, block charts and box-and-line diagrams as text. One chunk per row of a colour matrix.
     charts: the page's chart chunks; the one of the same region is named as the source, so the two are not taken
     for two sources that disagree, and a question naming the figure finds both."""
     v = page.visual or {}
@@ -409,6 +443,9 @@ def visual_chunks(ticket_id, part_id, part_sha, doc, page, charts: list[Chunk]) 
     if "blocks" in v:
         add("blocks", 0, [f"Block chart on {ref} ({VISUAL_NOTE})."] + [
             f"{b['name']}: {b['value']} ({b['colour']} block)" for b in v["blocks"]["items"]], v["blocks"]["bbox"])
+    if "diagram" in v:
+        for i, part in enumerate(_parts(diagram_lines(v["diagram"], ref))):
+            add("diagram", i, [f"Boxes and lines on {ref} ({VISUAL_NOTE})."] + part, v["diagram"]["bbox"])
     for i, r in enumerate(v["kpis"] if "kpis" in v else []):
         lines = [f"Values under their periods on {ref} ({G.KPI_NOTE}).",
                  f"{r['label']}: " + ", ".join(f"{p} = {x}" for p, x in r["values"])]
