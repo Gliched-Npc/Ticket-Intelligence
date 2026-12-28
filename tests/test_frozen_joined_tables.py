@@ -312,3 +312,50 @@ def test_names_that_are_right_stay():
     t = _stage2(rows, _plants((40, None, "Builds.", "7", "8"), (60, "Gizmo works", "Paints.", "16", "24"),
                               (80, None, "Packs.", "3", "4"), (110, [(104, "Old"), (116, "mill")], "Grinds.", "5", "6")))
     assert _rows(t) == [tuple(r) for r in rows[1:]] and not t.flags
+
+
+YEARS = [(100 + 50 * i, 130 + 50 * i) for i in range(6)]
+
+
+def _grouped(first, *groups, boxes):
+    """Six year columns; groups: the header row as read, boxes: where each heading is printed."""
+    years = [f"May {2030 + i}" for i in range(6)]
+    lines = _line(0, *boxes) + _line(20, ("In £m", 0, 30), *[(y, *x) for y, x in zip(years, YEARS)])
+    lines += _line(40, ("Cash", 0, 30), *[(str(i + 1), x[1] - 8, x[1]) for i, x in enumerate(YEARS)])
+    return _stage2([("In £m", *groups), ("", *years), ("Cash", *"123456")], lines, YEARS)
+
+
+def test_a_group_heading_read_over_one_column_too_many_is_put_right():
+    t = _grouped("", "Spent", None, None, None, "Plan", None, boxes=[("Spent", 200, 230), ("Plan", 352, 378)])
+    assert t.readings["stage2"].columns == [*[f"Spent May {y}" for y in range(2030, 2035)], "Plan May 2035"]
+    assert any("group heading" in f for f in t.flags)
+
+
+def test_a_group_heading_that_fits_no_division_is_left_off():
+    t = _grouped("", "Spent", None, None, None, "Plan", None, boxes=[("Spent", 200, 230), ("Plan", 282, 308)])
+    names = t.readings["stage2"].columns
+    assert names[0] == "May 2030" and names[2] == "Spent May 2032" and names[5] == "May 2035"
+    assert any("not certain" in f for f in t.flags)
+
+
+def test_group_headings_read_right_stay():
+    want = [*[f"Spent May {y}" for y in range(2030, 2033)], *[f"Plan May {y}" for y in range(2033, 2036)]]
+    for boxes in ([("Spent", 150, 180), ("Plan", 302, 328)],            # printed in the middle
+                  [("Spent", 85, 115), ("Plan", 235, 261)],             # at the left edge
+                  [("Spent", 200, 230), ("Plan", 354, 380)],            # at the right edge
+                  [("Spnt", 200, 230), ("Plan", 352, 378)]):            # one not found in the print: nothing to go by
+        t = _grouped("", "Spent", None, None, "Plan", None, None, boxes=boxes)
+        assert t.readings["stage2"].columns == want and not t.flags
+
+
+def test_the_same_group_headings_over_two_years_are_each_checked_in_their_own_place():
+    x = [(100 + 50 * i, 130 + 50 * i) for i in range(10)]
+    leaf = ["Red", "Blue", "Red", "Blue", "All"] * 2
+    lines = _line(0, ("May 2031", 170, 230), ("May 2030", 420, 480))
+    lines += _line(20, ("Home", 125, 155), ("Away", 225, 255), ("Home", 375, 405), ("Away", 475, 505))
+    lines += _line(40, *[(w, *b) for w, b in zip(leaf, x)]) + _line(60, ("Cash", 0, 30), *[(str(i), *b) for i, b in enumerate(x)])
+    up, n = [None] * 4, None
+    t = _stage2([("", "May 2031", *up, "May 2030", *up), ("", "Home", n, "Away", n, "All", "Home", n, "Away", n, n),
+                 ("", *leaf[:4], n, *leaf), ("Cash", *"0123456789")], lines, x)
+    new, old = [[f"May {y} {g}" for g in ("Home Red", "Home Blue", "Away Red", "Away Blue", "All")] for y in (2031, 2030)]
+    assert t.readings["stage2"].columns == new + old          # read as "Away All" for the second year

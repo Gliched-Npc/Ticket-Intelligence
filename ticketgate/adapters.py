@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import ctypes
 import hashlib
+import itertools
 import json
 import os
 import re
@@ -1389,11 +1390,12 @@ class FrozenRunAdapter:
             if head and 0 < body_w < n2:
                 head = _fit_header_to_body(head, body_w)
                 n2 = body_w              # the cut columns hold no body value
+            head, off, said = _groups_over_columns(head, lines, rb["column_x_ranges"] if rb and "column_x_ranges" in rb else [])
             body, moved = _names_beside_their_rows(rows2[head_n:], lines)
-            flags += moved
+            flags += said + moved
             cols2: list[str | None] = [None] * n2
             starts: set[int] = set()    # columns where a row above starts a cell
-            for cells in head:
+            for k, cells in enumerate(head):
                 filled = sum(1 for c in cells if c is not None and c["raw"])
                 left = None
                 for i, c in enumerate(cells[:n2]):
@@ -1403,8 +1405,9 @@ class FrozenRunAdapter:
                     if text is None and left is not None and filled < n2:
                         text = left          # spanning header: empty cell right of a filled one
                     if text is not None:
-                        cols2[i] = text if cols2[i] is None else cols2[i] + " " + text
                         left = text
+                    if text is not None and (k, i) not in off:
+                        cols2[i] = text if cols2[i] is None else cols2[i] + " " + text
                 starts |= {i for i, c in enumerate(cells) if c is not None and c["raw"]}
             lh = " ".join(r["label"] for r in rows2[:head_n] if r["label"]) or None
             r2 = D.Reading(name="stage2", reader=s2["reader"], provenance=D.PROV_STAGE2,
@@ -1623,6 +1626,68 @@ def _names_beside_their_rows(rows: list[dict], lines: list[dict]) -> tuple[list[
             r["label"] = r["reading_by_x"][k]["raw"]
             r["reading_by_x"] = [None if j == k else c for j, c in enumerate(r["reading_by_x"])]
     return rows, flags
+
+
+def _groups_over_columns(head: list[list], lines: list[dict], ranges: list) -> tuple[list[list], set[tuple[int, int]], list[str]]:
+    """Neighbouring group headings against where they are printed. Where the columns the reader gave them do not fit and
+    exactly one other division does (every heading over the middle of its columns), that one is taken; where none does, a
+    heading stays only on the columns it is printed over. Returns the header rows, the (row, column) left off, the flags."""
+    head, off, flags = [list(r) for r in head], set(), []
+    width = len(head[0]) if head else 0
+    if len(head) < 2 or len(ranges) != width or width < 3:
+        return head, off, flags
+    right = [r[1] for r in ranges]
+    steps = [b - a for a, b in zip(right, right[1:])]
+    tol = 0.15 * statistics.median(steps)
+    border = [min(right[0] - max(steps), ranges[0][0]), *right[:-1]]      # a column begins somewhere between this and its first print
+    above: set[int] = set()
+    for k, row in enumerate(head[:-1]):
+        starts = [i for i, c in enumerate(row) if c is not None and c["raw"]]
+        cuts = [i for i in starts if i in above]
+        for run in ([i for i in starts if a <= i < z] for a, z in zip([-1, *cuts], [*cuts, width])):
+            end = next((c for c in cuts if run and c > run[0]), width)
+            if len(run) < 2 or len(run) == end - run[0]:
+                continue
+            for line in _printed_lines(lines):   # all on one printed line, over these columns: the same words can stand over others
+                words = [w for w in _printed_words(line) if border[run[0]] <= (w[1][0] + w[1][2]) / 2 <= right[end - 1]]
+                at, boxes = 0, []
+                for i in run:
+                    hit = _found(_tokens(row[i]["raw"]), words, at)
+                    if hit is None:
+                        break
+                    at = hit[0]
+                    boxes.append(hit[1])
+                if len(boxes) == len(run):
+                    break
+            else:
+                continue                 # not found in the print: nothing to check with
+
+            def spans(first: list[int]) -> list[tuple[int, int]]:
+                return list(zip(first, [i - 1 for i in first[1:]] + [end - 1]))
+
+            def middle(first: list[int]) -> bool:
+                return all((border[a] + right[b]) / 2 - tol <= (x[0] + x[2]) / 2 <= (ranges[a][0] + right[b]) / 2 + tol
+                           for (a, b), x in zip(spans(first), boxes))
+            edges = [[x[0] - ranges[a][0] for (a, _), x in zip(spans(run), boxes)], [right[b] - x[2] for (_, b), x in zip(spans(run), boxes)]]
+            if middle(run) or any(max(e) <= tol and max(e) - min(e) <= tol for e in edges):
+                continue                 # in the middle of their columns, or all alike at the left or right edge
+            # shortcut: over more than 16 columns no other division is tried; search only near each heading if such tables appear
+            fits = [[run[0], *cut] for cut in itertools.combinations(range(run[0] + 1, end), len(run) - 1)
+                    if middle([run[0], *cut])] if end - run[0] <= 16 else []
+            names = " | ".join(row[i]["raw"] for i in run)
+            if len(fits) == 1:
+                cells = [row[i] for i in run]
+                for i in run:
+                    row[i] = None
+                for i, c in zip(fits[0], cells):
+                    row[i] = c
+                flags.append(f"group headings {names}: columns corrected to where they are printed")
+            else:
+                off |= {(k, i) for (a, b), x in zip(spans(run), boxes) for i in range(a, b + 1)
+                        if min(x[2], right[i]) <= max(x[0], border[i])}
+                flags.append(f"group headings {names}: it is not certain which columns they cover; left off where they are not printed above")
+        above |= {i for i, c in enumerate(row) if c is not None and c["raw"]}
+    return head, off, flags
 
 
 def _heading_line_again(lines: list[dict]) -> bool:
