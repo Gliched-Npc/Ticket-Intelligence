@@ -8,7 +8,7 @@ The table analysis (x-rebuild, checks, unit, escalation) runs afterwards in anal
 so changing a rule never re-runs OCR.
 Usage: python -I stage1_worker.py RUN_DIR PAGES_JSON
 """
-import json, os, pathlib, sys, time, traceback
+import json, os, pathlib, re, sys, time, traceback
 
 sys.path.insert(0, str(pathlib.Path(__file__).parent))
 import common as C
@@ -123,6 +123,46 @@ def lines_from_ocr(ocr):
     return lines
 
 
+def read_sideways(pipe, up, lines):
+    """Text printed sideways (a unit along the side of a table, the years under a chart) comes out as a tall box with
+    nonsense in it. Those boxes are cut out, turned both ways and read again, all on one sheet per way; a clearly better
+    reading replaces the text and is marked "sideways". Returns the number of model calls."""
+    from PIL import Image
+    import numpy as np
+    def tall(l):
+        return l["box"][3] - l["box"][1] > 1.25 * (l["box"][2] - l["box"][0])
+    flat = [l["box"][3] - l["box"][1] for l in lines if not tall(l)]
+    high = float(np.median(flat)) if flat else 0
+    todo = [l for l in lines if tall(l) and l["box"][3] - l["box"][1] > 1.5 * high]
+    if not todo:
+        return 0
+    ways = []
+    for turn in (Image.Transpose.ROTATE_270, Image.Transpose.ROTATE_90):       # most are read from below upwards
+        cuts = [up.crop([int(l["box"][0]) - 3, int(l["box"][1]) - 6, int(l["box"][2]) + 4, int(l["box"][3]) + 7]).transpose(turn) for l in todo]
+        cuts = [c.resize((2 * c.width, 2 * c.height)) for c in cuts]
+        sheet = Image.new("RGB", (max(c.width for c in cuts) + 80, sum(c.height + 40 for c in cuts) + 40), "white")
+        tops, y = [], 40
+        for c in cuts:
+            sheet.paste(c, (40, y)); tops.append((y, y + c.height)); y += c.height + 40
+        got = lines_from_ocr(list(pipe.paddlex_pipeline.general_ocr_pipeline.predict(
+            np.asarray(sheet)[:, :, ::-1].copy(), return_word_box=True, use_doc_orientation_classify=False, use_doc_unwarping=False,
+            use_textline_orientation=False))[0])
+        best = {}
+        for n, (a, b) in enumerate(tops):
+            mine = sorted((g for g in got if a - 10 <= (g["box"][1] + g["box"][3]) / 2 <= b + 10), key=lambda g: g["box"][0])
+            if mine:
+                text, score = " ".join(g["text"].strip() for g in mine), min(g["score"] for g in mine)
+                if "{" not in text:              # a small 2 is read as "2}"
+                    text = re.sub(r"\s*\}\s*", "", text)
+                best[n] = (text, score)
+        ways.append(best)
+    best = max(ways, key=lambda w: sum(score for _, score in w.values()))      # one way for the page: upside down, "000" still reads well
+    for n, l in enumerate(todo):
+        if n in best and best[n][1] >= 0.75 and best[n][1] > l["score"]:
+            l.update(text=best[n][0], score=best[n][1], words=[{"text": best[n][0], "box": l["box"]}], sideways=True)
+    return 2
+
+
 def text_in(lines, box):
     return " ".join(l["text"] for l in sorted((l for l in lines if T.inside(l["box"], box)), key=lambda l: (l["box"][1], l["box"][0])))
 
@@ -181,6 +221,7 @@ def process(page_no, run, pdf, pipe, clf, vs, base):
         str(up_png), return_word_box=True, use_doc_orientation_classify=False, use_doc_unwarping=False,
         use_textline_orientation=False))[0]; calls += 1
     lines = lines_from_ocr(ocr)
+    calls += read_sideways(pipe, up, lines)
     if regions is not None and fix is None:
         lines = merge_text_layer(lines, regions, C.read_json(pdir / "text_layer.json"))
     tm["ocr_s"] = round(time.perf_counter() - t, 3)
@@ -207,8 +248,14 @@ def process(page_no, run, pdf, pipe, clf, vs, base):
                 pred = tr.get("pred_html"); break
         # title-like regions just above the table (for the unit), nearest first
         above = sorted([x for x in layout if x["label"] in TITLE_LABELS and x["coordinate"][3] <= box[1] + 4
-                        and box[1] - x["coordinate"][3] < 0.2 * H], key=lambda x: box[1] - x["coordinate"][3])
+                        and box[1] - x["coordinate"][3] < 0.2 * H and not any(       # the title of a table further up is not this one's
+                            x["coordinate"][3] <= o["coordinate"][1] and o["coordinate"][3] <= box[1] + 4 for o in tboxes)], key=lambda x: box[1] - x["coordinate"][3])
         texts = [(f"layout:{x['label']}", text_in(lines, x["coordinate"])) for x in above[:3]]
+        if not any(x[0] != "layout:text" for x in texts):    # a short line right above, which the layout model took for nothing
+            near = [l for l in lines if 0 <= box[1] - l["box"][3] + 8 <= 2 * (l["box"][3] - l["box"][1]) and abs(l["box"][0] - box[0]) < 40
+                    and len(l["text"].split()) <= 12 and l["text"].strip()[-1:] not in (".", "") and any(ch.isalpha() for ch in l["text"])]
+            if near:
+                texts.append(("line_above", max(near, key=lambda l: l["box"][3])["text"]))
         word_ext = None
         tl = [l for l in lines if T.inside(l["box"], box)]
         if tl:

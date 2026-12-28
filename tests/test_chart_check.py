@@ -79,3 +79,24 @@ def test_bars_without_numbers_are_measured_and_a_wrong_estimate_is_none():
 def test_a_chart_without_a_legend_for_its_series_is_none():
     img, lines = _bars(A, B)
     assert K.check(_read(A, B), BOX, [l for l in lines if l["text"] != "Trams"], img) is None
+
+
+def test_period_names_printed_sideways_are_an_axis():
+    import chart_check as K
+    names = ["2020-21", "2021-22", "2022-23", "2023-24"]
+    lines = [[(n, [100 + 30 * i, 300, 131 + 30 * i, 393])] for i, n in enumerate(names)]
+    k, at, step, _ = K._axis(names, lines)
+    assert k == 0 and round(step) == 30
+
+
+def test_bars_in_another_shade_than_the_legend_are_measured_not_taken_as_no_bar():
+    import numpy as np
+    import chart_check as K
+    img = np.full((300, 400, 3), 255, np.uint8)
+    at, step = [100, 160, 220, 280], 60
+    for x, h in zip(at, (40, 80, 120, 60)):
+        img[250 - h:250, x - 15:x + 15] = (157, 157, 157)
+    edge = [("0", [10, 244, 30, 256], 0.0), ("200", [10, 44, 30, 56], 200.0)]
+    colours = [(180, 30, 30), (208, 208, 208)]
+    assert K._shade(img, at, step, colours, 1, edge) == (157, 157, 157)
+    assert K._shade(np.full_like(img, 255), at, step, colours, 1, edge) is None

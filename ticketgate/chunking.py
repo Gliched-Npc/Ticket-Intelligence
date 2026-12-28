@@ -549,10 +549,13 @@ def chart_values_chunk(ticket_id, part_id, part_sha, doc, page, block, chart: Ch
     m = block.chart["checked"] if block.chart and "checked" in block.chart else None
     if m is None:
         return None
-    title = block.chart["caption"] or next((l["text"] for l in block.chart["ocr_lines"] if re.search(r"[^\W\d_]{3}", l["text"])), "")
+    own = {D.search_norm(t) for t in m["series"] + [r["name"] for r in m["rows"]]}
+    head = [l["text"] for l in block.chart["ocr_lines"][:3] if len(re.findall(r"[^\W\d_]{2,}", l["text"])) > 1 and D.search_norm(l["text"]) not in own]
+    near = block.chart["caption"] or ""
+    title = near if near and len(near.split()) <= 20 else head[0] if head else ""
     several = len(m["series"]) > 1
     lines = [f"Chart values on {_page_ref(page)} ({MEASURED_NOTE if m['how'] == 'measured' else CHART_NOTE}).",
-             f"Chart: {' '.join(title.split())}"]
+             f"Chart: {' '.join(title.split()) or 'no title read'}"]
     for r in m["rows"]:
         # one name that the colours do not confirm is settled by the others; two are not
         open_ = [s for s, v in zip(m["series"], r["values"]) if v is not None and not v["sure"]]

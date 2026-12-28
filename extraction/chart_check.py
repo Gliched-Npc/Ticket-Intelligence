@@ -72,7 +72,7 @@ def _axis(names, lines):
     best = None
     for k in (0, 1):
         for anchor in (b for s in spots for b in s):
-            tall = anchor[3] - anchor[1]
+            tall = min(anchor[3] - anchor[1], anchor[2] - anchor[0])      # the height of the letters, also of a name printed sideways
             # names in one row are level at the top line; names in one column end or start at one edge
             level = [[b for b in s if (abs(b[1] - anchor[1]) <= 0.7 * tall if k == 0 else
                                        min(abs(b[2] - anchor[2]), abs(b[0] - anchor[0])) <= 0.7 * tall)] for s in spots]
@@ -82,7 +82,7 @@ def _axis(names, lines):
             if len(at) < 3 or len(at) < MIN_FOUND * len(names) or not order:
                 continue
             step = statistics.median(abs(b - a) for a, b in zip(at, at[1:]))
-            if any(abs(b - a) > 2.6 * step for a, b in zip(at, at[1:])) or step < 1.2 * tall:
+            if any(abs(b - a) > 2.6 * step for a, b in zip(at, at[1:])) or step < (0.8 if tall < anchor[3] - anchor[1] else 1.2) * tall:
                 continue
             if best is None or len(at) > best[0]:
                 best = (len(at), k, got, step)
@@ -263,6 +263,28 @@ def _measure(img, at, step, scale, colours, thin, edge):
     return out
 
 
+def _shade(img, at, step, colours, j, edge):
+    """The colour of the bars of series j when the legend prints it in another shade: the one solid colour of the plot that
+    no series has, of the same tint. None if there is none."""
+    import numpy as np
+    top, bottom = _span(edge)
+    part = img[top:bottom, int(min(at) - 0.5 * step):int(max(at) + 0.5 * step)].astype(int)
+    solid = np.abs(part[4:] - part[:-4]).max(axis=2) < 6       # grid lines are thinner than this
+    left = part[4:][solid]
+    ground = np.median(part.reshape(-1, 3), axis=0)
+    others = [c for i, c in enumerate(colours) if i != j]
+    keep = np.abs(left - ground).max(axis=1) > 30
+    for c in others:
+        keep &= np.abs(left - np.array(c)).max(axis=1) >= NEAR
+    tint = np.array(colours[j]) - np.mean(colours[j])
+    keep &= np.abs(left - left.mean(axis=1, keepdims=True) - tint).max(axis=1) < 25
+    left = left[keep]
+    if len(left) < step * step:
+        return None
+    mid = np.median(left, axis=0)
+    return tuple(int(v) for v in mid) if (np.abs(left - mid).max(axis=1) < 12).mean() > 0.7 else None
+
+
 def check(rows, box, lines, img):
     if not rows or len(rows) < 3 or len({len(r) for r in rows}) != 1 or len(rows[0]) < 2:
         return None
@@ -334,6 +356,13 @@ def check(rows, box, lines, img):
         if found_n or k or scale is None or not colours:
             return None
         got = _measure(img, at, step, scale, colours, thin, edge)
+        # a series whose colour is nowhere in the plot was not measured: "no bar seen" says nothing about it
+        unseen = [j for j in range(len(series)) if not any(g[j] for g in got) and any(v[j] for v in values)]
+        shade = _shade(img, at, step, colours, unseen[0], edge) if len(unseen) == 1 and not thin[unseen[0]] else None
+        if shade:
+            got = _measure(img, at, step, scale, [shade if j == unseen[0] else c for j, c in enumerate(colours)], thin, edge)
+        elif unseen:
+            got = [[None if j in unseen else g for j, g in enumerate(row)] for row in got]
         span = max(t[2] for t in edge) - min(t[2] for t in edge)
         close = sum(v is not None and m is not None and abs(v - m) <= ABOUT * span for a, b in zip(values, got) for v, m in zip(a, b))
         if close < MIN_FOUND * total:
