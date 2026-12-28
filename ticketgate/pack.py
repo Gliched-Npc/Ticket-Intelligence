@@ -319,6 +319,8 @@ def write(out_dir: str, result: dict, meta: dict, *, conn, user_id: str, ticket_
     for q in earlier:
         limitations.append(f"Not answered separately: {q['qid']} from {q['message']} (\"{q['quote'][:160]}\"), "
                            f"{q['not_answered_because']}.")
+    for s in result["extraction"]["unlisted_requests"] if "unlisted_requests" in result["extraction"] else []:
+        limitations.append(f"Asked in the latest message but not answered: \"{s[:160]}\".")
     if result["extraction"]["dropped"]:
         limitations.append(f"{len(result['extraction']['dropped'])} extracted items failed validation and were "
                            "dropped (see extraction.dropped).")
