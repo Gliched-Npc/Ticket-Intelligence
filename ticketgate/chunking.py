@@ -383,14 +383,16 @@ def visual_chunks(ticket_id, part_id, part_sha, doc, page, charts: list[Chunk]) 
     ref = _page_ref(page)
     out = []
 
-    def add(what: str, n: int, lines: list[str], bbox):
+    def add(what: str, n: int, lines: list[str], bbox, **more):
+        # a value row names its own measure; the page's first heading may stand below it
+        lead, hc, note = ([], [], G.KPI_NOTE) if what == "kpi" else (top, [head] if head else [], VISUAL_NOTE)
         src = max((c for c in charts if c.bbox and _shared(c.bbox, bbox) > 0),
                   key=lambda c: _shared(c.bbox, bbox), default=None)
         out.append(_mk(ticket_id, part_id, part_sha, f"p{page.physical:04d}:visual:{what}{n}", kind=K_FIGURE_TEXT,
-                       text="\n".join(top + lines), provenance=D.PROV_OCR, document_key=doc.document_key, page=page,
+                       text="\n".join(lead + lines), provenance=D.PROV_OCR, document_key=doc.document_key, page=page,
                        bbox=[float(x) for x in bbox], quality_class=None, flags=["geometry_grouped", "approximate"],
-                       meta={"label": "visual reading", "note": VISUAL_NOTE, "mode": what,
-                             "heading_chain": [head] if head else [],
+                       meta={"label": "visual reading", "note": note, "mode": what,
+                             "heading_chain": hc, **more,
                              **({"source_chunk_id": src.chunk_id} if src is not None else {})}))
     if "colour_matrix" in v:
         m = v["colour_matrix"]
@@ -407,6 +409,13 @@ def visual_chunks(ticket_id, part_id, part_sha, doc, page, charts: list[Chunk]) 
     if "blocks" in v:
         add("blocks", 0, [f"Block chart on {ref} ({VISUAL_NOTE})."] + [
             f"{b['name']}: {b['value']} ({b['colour']} block)" for b in v["blocks"]["items"]], v["blocks"]["bbox"])
+    for i, r in enumerate(v["kpis"] if "kpis" in v else []):
+        lines = [f"Values under their periods on {ref} ({G.KPI_NOTE}).",
+                 f"{r['label']}: " + ", ".join(f"{p} = {x}" for p, x in r["values"])]
+        for s in dict.fromkeys(s for b in page.blocks if b.kind == D.KIND_PARAGRAPH
+                               for s in G.other_figures(r, split_sentences(" ".join(b.text.split())))):
+            lines.append(f"Note: a sentence on the same page gives a different figure: \"{s}\"")
+        add("kpi", i, lines, r["bbox"], measure=r["label"])
     return out
 
 

@@ -310,3 +310,158 @@ def render(result: dict, page_ref: str, region_name: str) -> str | None:
     if "axis_ticks" in result and result["axis_ticks"]:
         lines.append("Axis scale labels (not values): " + " | ".join(result["axis_ticks"]))
     return "\n".join(lines)
+
+
+# --- big values under period headings -----------------------------------------------------
+
+KPI_NOTE = "read from the positions of the printed words, no model; approximate"
+_PERIOD = (r"(?:(?:(?:FY|Q[1-4]|H[12]|(?:\d{1,2}\s+)?" + _MONTH + r")[\s,]*)?(?:19|20)\d\d"
+           r"(?:\s*[-/]\s*(?:(?:19|20)\d\d|\d\d))?(?:\s*(?:Q[1-4]|H[12]))?|FY\s*\d\d(?:\s*[-/]\s*\d\d)?|Q[1-4])")
+_PERIOD_FULL = re.compile(_PERIOD, re.I)
+_PERIOD_IN = re.compile(r"(?<![\w-])" + _PERIOD + r"(?!\w)", re.I)
+
+
+def _yov(a, b) -> float:
+    return min(a[3], b[3]) - max(a[1], b[1])
+
+
+def _union(ls: list[dict]) -> list[float]:
+    return [f(l["box"][k] for l in ls) for k, f in enumerate((min, min, max, max))]
+
+
+def _split_wide(ls: list[dict]) -> list[dict]:
+    """A line of only values or only periods ("2.9%   1.6%" read as one line) becomes one line per word group."""
+    out = []
+    for l in ls:
+        ws = [w for w in (l["words"] if "words" in l else []) if w["text"].strip()]
+        runs: list[list[dict]] = []
+        for w in ws:
+            if runs and w["box"][0] - runs[-1][-1]["box"][2] <= _h(l):
+                runs[-1].append(w)
+            else:
+                runs.append([w])
+        parts = [dict(l, text=" ".join(w["text"] for w in r), box=_union(r)) for r in runs]
+        same = len(parts) > 1 and any(all(test(p["text"]) for p in parts) for test in (is_numeric, _is_period))
+        out += parts if same else [l]
+    return out
+
+
+def _is_period(text: str) -> bool:
+    return bool(_PERIOD_FULL.fullmatch(_clean(text)))
+
+
+def kpi_rows(lines: list[dict], tables: list[list[float]] | tuple = (), cfg: GeometryConfig | None = None) -> list[dict]:
+    """Big values printed under period headings, with the measure's name at the left of the row:
+    [{"label", "values": [[period, value]], "bbox"}]. Every value of a row needs its own period directly above it,
+    and the row exactly one name; any doubt (a value without a period, a second name, other text in the row or
+    right above or below a value, a period also below) gives no reading. Lines inside `tables` are left alone."""
+    cfg = cfg or GeometryConfig()
+    ls = _norm_lines(_split_wide([l for l in lines if not any(
+        t[0] <= _cx(l) <= t[2] and t[1] <= _cy(l) <= t[3] for t in tables)]))
+    ticks = {l["i"] for l in _axis_ticks(ls, cfg)}
+    periods = [l for l in ls if _is_period(l["text"])]
+    pids = {l["i"] for l in periods}
+    nums = [l for l in ls if l["i"] not in pids and is_numeric(l["text"])]
+    nids = {l["i"] for l in nums}
+    texts = [l for l in ls if l["i"] not in pids | nids]
+    blocks = [_union(b) for b in _boxes(texts, cfg)]
+    out, done = [], set()
+
+    def period_over(v: dict) -> dict | None:
+        col = [l for l in ls if l is not v and _xov(l["box"], v["box"]) > 0]
+        above = max((l for l in col if _cy(l) < v["box"][1]), key=lambda l: l["box"][3], default=None)
+        if above is None or above["i"] not in pids:
+            return None
+        gap = v["box"][1] - above["box"][3]
+        if gap > 2.5 * _h(v) or abs(_cx(above) - _cx(v)) > 0.5 * _h(v):
+            return None
+        for l in col:
+            under = l["box"][1] - v["box"][3]
+            if _cy(l) > v["box"][3] and under <= (2 * max(gap, _h(v)) if l["i"] in pids else _h(v)):
+                return None              # the period, or a qualifier, may be the text printed below
+        if any(_xov(b, above["box"]) > 0 and b[2] - b[0] <= 2 * _w(above)
+               and -0.5 * _h(above) <= above["box"][1] - b[3] <= _h(above) for b in blocks):
+            return None                  # a second heading on top of the period ("Target")
+        return above
+
+    for seed in sorted(nums, key=lambda l: l["box"][0]):
+        row = [n for n in nums if _yov(n["box"], seed["box"]) > 0.5 * min(_h(n), _h(seed))]
+        if seed["i"] in done:
+            continue
+        done.update(n["i"] for n in row)
+        row.sort(key=_cx)
+        heads = [period_over(v) for v in row]
+        if any(h is None for h in heads) or any(v["i"] in ticks or (v["score"] is not None and
+                                                v["score"] < cfg.value_min_score) for v in row):
+            continue
+        band, hband = _union(row), _union(heads)
+        if len({period_key(h["text"]) for h in heads}) < len(row) or max(_h(h) for h in heads) < 0.5 * (hband[3] - hband[1]) \
+                or sum(1 for p in periods if _yov(p["box"], hband) > 0) != len(row):
+            continue                     # the same period twice, headings not on one line, or a heading without a value
+        names = [b for b in _boxes([t for t in texts if t["box"][2] <= band[0] and t["box"][1] >= hband[1]], cfg)
+                 if _yov(_union(b), band) > 0]
+        if len(names) != 1 or any(_yov(t["box"], band) > 0 and band[0] < _cx(t) < band[2] for t in texts):
+            continue
+        name = names[0]
+        nb, label = _union(name), " ".join(l["text"] for l in name)
+        beside = nb[1] <= (band[1] + band[3]) / 2 <= nb[3] or band[1] <= (nb[1] + nb[3]) / 2 <= band[3]
+        if not beside or len(name) > 5 or label.endswith((".", ",", ";", ":")) \
+                or not re.search(r"[^\W\d_]{2}", label):
+            continue
+        if statistics.median(_h(v) for v in row) < cfg.value_height_ratio * statistics.median(_h(l) for l in name):
+            continue                     # values in the size of the text: a table or a list, not a figure
+        out.append({"label": label, "values": [[h["text"], v["text"]] for h, v in zip(heads, row)],
+                    "bbox": _union(heads + row + name)})
+    return sorted(out, key=lambda r: r["bbox"][1])
+
+
+# --- a sentence that gives another figure -------------------------------------------------
+
+_FIGURE = re.compile(r"(?<![\w.,])([£$€]?)\s?(\d[\d,]*(?:\.\d+)?)\s*(%|(?:bn|m|k|billion|million|trillion)\b)?", re.I)
+_NOT_ACTUAL = re.compile(r"\b(?:forecast|expect|predict|project|target|plan|estimate|revis|previously|than in|compared)", re.I)
+
+
+def period_key(text: str) -> str:
+    """'2024/25', '2024-2025' and '2024-25' are one period."""
+    return re.sub(r"(\d{4})\s*[-/]\s*(?:\d\d)?(\d\d)\b", r"\1-\2", _clean(text)).lower()
+
+
+def _stated(sentence: str) -> tuple[str, tuple] | None:
+    """(period, figure) of a sentence that has exactly one of each."""
+    s = _clean(sentence)
+    ps = _PERIOD_IN.findall(s)
+    fs = _FIGURE.findall(_PERIOD_IN.sub(" ", s))
+    return (period_key(ps[0]), _figure(fs[0])) if len(ps) == len(fs) == 1 else None
+
+
+def _figure(m: tuple) -> tuple:
+    return m[0], (m[2] or "").lower(), float(m[1].replace(",", ""))
+
+
+def other_figures(row: dict, sentences: list[str]) -> list[str]:
+    """Sentences of one paragraph that give another figure for a measure and period of `row` (kpi_rows). Only when
+    the paragraph is plainly about this measure: it names it, gives the row's own figure for another of its
+    periods, and the differing sentence names the measure too or carries on with "it"."""
+    words = re.findall(r"\w+", re.sub(r"\([^)]*\)", " ", row["label"]).lower())
+
+    def names(s: str) -> bool:           # at least three words in a row, and most of the name
+        t = " " + " ".join(re.findall(r"\w+", s.lower())) + " "
+        n = max(3, len(words) // 2 + 1)
+        return any(" " + " ".join(words[i:i + n]) + " " in t for i in range(len(words) - n + 1))
+    mine = {}
+    for p, v in row["values"]:
+        m = _FIGURE.search(_clean(v))
+        mine[period_key(p)] = _figure(m.groups()) if m else None
+    agreed, other, named = False, [], False
+    for s in sentences:
+        said = _stated(s)
+        about = names(s) or named and bool(re.search(r"\bit\b", s, re.I))
+        named = about
+        if not about or said is None or said[0] not in mine or mine[said[0]] is None or _NOT_ACTUAL.search(s):
+            continue
+        own = mine[said[0]]
+        if said[1] == own:               # sign aside: "fell by 0.9%" is -0.9%
+            agreed = True
+        elif said[1][:2] == own[:2]:
+            other.append(s)
+    return other if agreed else []

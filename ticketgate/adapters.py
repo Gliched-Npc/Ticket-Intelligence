@@ -23,6 +23,7 @@ from collections import Counter
 from dataclasses import dataclass, replace
 
 from ticketgate import docmodel as D
+from ticketgate import figure_geometry as G
 
 NATIVE_VERSION = "native-text/10"   # 2: XY-cut reading order, embedded figures; 3: sideways pages read as displayed
 MANY_SEGMENTS = 40                  # a low-text page drawing more line segments than this gets a note
@@ -1208,6 +1209,9 @@ class FrozenRunAdapter:
                        for t in (res["tables"] if "tables" in res else [])]
         chart_boxes = [(c, [float(v) for v in c["box_upright_150"]])
                        for c in (res["charts"] if "charts" in res else [])]
+        kpis = G.kpi_rows(all_lines, [tb for _, tb in table_boxes])
+        if kpis:
+            page.visual = dict(page.visual or {}, kpis=kpis)
         tables_meta = {}
         if tables_file is not None:
             for t in tables_file["tables"]:

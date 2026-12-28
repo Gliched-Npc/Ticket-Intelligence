@@ -1919,6 +1919,9 @@ def unreported_conflicts(a: dict, ctx: _Ctx) -> list[str]:
                 if (src_ch is not None and src_ch["kind"] in ("table", "table_row") and other_ch["kind"] in ("table", "table_row")
                         and D.covers_group(src_ch, ctx.group_tables) != D.covers_group(other_ch, ctx.group_tables)):
                     continue             # the group's figure beside the organisation's own: both are right
+                if (src_ch is not None and "measure" in src_ch["meta"] and "measure" in other_ch["meta"]
+                        and norm_label(src_ch["meta"]["measure"]) != norm_label(other_ch["meta"]["measure"])):
+                    continue             # two figures printed under their own names: two measures
                 src_chart_root = _chart_root_id(src_ch)
                 if src_chart_root is not None and src_chart_root == _chart_root_id(other_ch):
                     continue
