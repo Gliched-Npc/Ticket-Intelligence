@@ -492,8 +492,10 @@ def visual_chunks(ticket_id, part_id, part_sha, doc, page, charts: list[Chunk]) 
                 lines.append(f"{meaning}: first {cols[0]}, last {cols[-1]}; coloured columns: " + ", ".join(cols))
             add("colour_matrix", i, lines + [key], m["bbox"])
     if "timeline" in v:
+        m = v["timeline"]                # an unclear line has no ': ', so completeness does not take it for an event of a label
         add("timeline", 0, [f"Timeline on {ref} ({VISUAL_NOTE})."] + [
-            f"{t['label']}: {e}" for t in v["timeline"]["labels"] for e in t["events"]], v["timeline"]["bbox"])
+            f"{t['label']}: {e}" for t in m["labels"] for e in t["events"]] + [
+            f'Unclear when "{e}" is, its line meets the time line {where}.' for e, where in (m["unclear"] if "unclear" in m else [])], m["bbox"])
     if "blocks" in v:
         add("blocks", 0, [f"Block chart on {ref} ({VISUAL_NOTE})."] + [
             f"{b['name']}: {b['value']} ({b['colour']} block)" for b in v["blocks"]["items"]], v["blocks"]["bbox"])

@@ -1,18 +1,21 @@
 """What colours, boxes and drawn lines mean on a page image. Geometry only: no model, nothing sent anywhere.
 Runs in .venv-paddle (needs OpenCV), called by stage1_worker with the upright page and its OCR lines. Five layouts:
   colour_matrix  coloured empty table cells, matched to a colour key printed on the page
-  timeline       events hanging on one vertical line of labels: which label each event belongs to
+  timeline       events hanging on one vertical line of labels, or on one strip that holds all labels (strips): which
+                 label each event belongs to, or that it is unclear
   blocks         a chart of touching coloured blocks whose size follows the printed value
-  diagram        boxes joined by drawn lines: which box is above, beside or leads to which
+  diagram        boxes joined by drawn lines, solid or dashed (line_trace): which box is above, beside or leads to which
   values         bubbles, tiles or rings with a value each, and the name of each value (figure_values)
 A layout that does not clearly fit is left out, never guessed."""
 import colorsys, re
 import cv2
 import numpy as np
+import line_trace as L
 
 EDGE = 24          # a colour step above this bounds a box
 SAME = 14          # two colours are the same when no channel differs by more
 PAD = 6            # px around a box that belong to its outline
+SHORT = 16         # px, a tenth of an inch at 150 dpi: a line or arrowhead that stops this close to a box is meant to reach it
 
 
 def find_boxes(img, lines):
@@ -300,24 +303,6 @@ def _sits_on(b, f):
         y and min(abs(b["x1"] - f["x0"]), abs(b["x0"] - f["x1"])) <= PAD
 
 
-def _arrow(ink, b, side, at):
-    """True when the line widens into a filled or open arrowhead that points at this side of the box."""
-    y0, y1, x0, x1 = {"top": (b["y0"] - 30, b["y0"] - 3, at - 14, at + 15), "bottom": (b["y1"] + 3, b["y1"] + 30, at - 14, at + 15),
-                      "left": (at - 14, at + 15, b["x0"] - 30, b["x0"] - 3), "right": (at - 14, at + 15, b["x1"] + 3, b["x1"] + 30)}[side]
-    if min(y0, x0) < 0 or y1 > ink.shape[0] or x1 > ink.shape[1]:
-        return False
-    c = ink[y0:y1, x0:x1]
-    c = {"top": c[::-1], "bottom": c, "left": c.T[::-1], "right": c.T}[side]     # row 0 is next to the box
-    wide = [int(np.ptp(np.flatnonzero(r))) + 1 if r.any() else 0 for r in c]
-    wide = wide[max([i + 1 for i, v in enumerate(wide[:8]) if v > 26], default=0):]       # without the box's own outline
-    for k in range(3, min(21, len(wide) - 3)):       # wider and wider away from the box, then at once a thin line
-        line = min((w for w in wide[k + 1:] if w), default=0)
-        if line and wide[k] == max(wide[:k + 4]) and wide[k] >= max(2 * line, line + 4) \
-                and min(wide[k + 1:k + 4]) <= max(line + 2, 0.5 * wide[k]):
-            return min(wide[:3]) <= 0.6 * wide[k] and wide[k - 2] >= 0.4 * wide[k]
-    return False
-
-
 def _where(x, y, shape):
     v = ("upper", "middle", "lower")[min(2, int(3 * y / shape[0]))]
     h = ("left", "centre", "right")[min(2, int(3 * x / shape[1]))]
@@ -327,13 +312,16 @@ def _where(x, y, shape):
 def _nets(img, lines, nodes, frames):
     """Drawn lines left when boxes, frames and text are taken away: (ink, [net]); a net is connected ink with the boxes
     it touches {box index: {side: place}}, its loose ends, whether lines cross in it, whether it is dashed, its middle."""
-    ink = (cv2.absdiff(img, cv2.medianBlur(img, 31)).max(axis=2) > 40).astype(np.uint8)
+    plain = img.copy()                               # without the boxes: beside a filled box its colour is no background
+    for b in nodes:
+        x0, y0, x1, y1 = b["x0"], b["y0"], b["x1"], b["y1"]
+        far = [img[max(0, y0 - 14):max(0, y0 - 9), x0:x1], img[y1 + 9:y1 + 14, x0:x1], img[y0:y1, max(0, x0 - 14):max(0, x0 - 9)], img[y0:y1, x1 + 9:x1 + 14]]
+        plain[y0:y1, x0:x1] = np.median(np.concatenate([f.reshape(-1, 3) for f in far] or [img[:1, :1].reshape(-1, 3)]), axis=0)
+    ink = (cv2.absdiff(plain, cv2.medianBlur(plain, 31)).max(axis=2) > 40).astype(np.uint8)
     solid = np.zeros_like(ink)
     for b in nodes:
         solid[max(0, b["y0"] - PAD):b["y1"] + PAD, max(0, b["x0"] - PAD):b["x1"] + PAD] = 1
-    for l in lines:
-        x0, y0, x1, y1 = (max(0, int(v)) for v in l["box"])
-        ink[y0:y1, x0:x1] = 0
+    ink = L.without_text(ink, lines)
     raw = ink.copy()
     ring = np.zeros_like(ink)
     cv2.drawContours(ring, [c for c, _ in frames], -1, 1, 2 * PAD + 1)
@@ -343,8 +331,9 @@ def _nets(img, lines, nodes, frames):
     for k in (np.ones((17, 1), np.uint8), np.ones((1, 17), np.uint8)):    # a line goes on straight through a frame's edge
         lost |= cv2.morphologyEx(ink | solid, cv2.MORPH_CLOSE, k) & (1 - cv2.morphologyEx(solid, cv2.MORPH_CLOSE, k))
     ink |= lost & (ring > 0) & (1 - solid)
-    dash = np.zeros_like(ink)
-    for k in (np.ones((9, 1), np.uint8), np.ones((1, 9), np.uint8)):      # the gaps of a dashed line
+    dash = L.join_dashes(ink, solid)
+    ink |= dash
+    for k in (np.ones((9, 1), np.uint8), np.ones((1, 9), np.uint8)):      # short gaps in a line
         dash |= cv2.morphologyEx(ink, cv2.MORPH_CLOSE, k) & (1 - ink) & (1 - solid)
     ink |= dash
     thick = cv2.distanceTransform(raw, cv2.DIST_L2, 3)
@@ -358,39 +347,53 @@ def _nets(img, lines, nodes, frames):
                                  ("right", lab[y0:y1, x1 + PAD:x1 + PAD + 3], y0, 1)):
             for i in np.unique(a[a > 0]):
                 touch.setdefault(int(i), {}).setdefault(j, {})[side] = o + int(np.mean(np.nonzero(a == i)[1 - down]))
+        far = PAD + SHORT                            # a line that stops just before the box: its last row there is a tip
+        for side, a, o in (("top", lab[max(0, y0 - far):max(0, y0 - PAD), x0:x1][::-1], x0), ("bottom", lab[y1 + PAD:y1 + far, x0:x1], x0),
+                           ("left", lab[y0:y1, max(0, x0 - far):max(0, x0 - PAD)].T[::-1], y0), ("right", lab[y0:y1, x1 + PAD:x1 + far].T, y0)):
+            for i in np.unique(a[a > 0]):
+                if max(st[i][2], st[i][3]) >= 20 and not (int(i) in touch and j in touch[int(i)]):
+                    tip = np.flatnonzero(next(r for r in a == i if r.any()))
+                    if np.ptp(tip) <= 2 * PAD:
+                        touch.setdefault(int(i), {})[j] = {side: o + int(tip.mean())}
     out = []
     for i, boxes in touch.items():
         x, y, w, h = (int(v) for v in st[i][:4])
-        if max(w, h) < 4:
+        if max(w, h) < 4 or len(boxes) == 1 and max(w, h) < 12:           # the sharp corner of a diamond's outline
             continue
         m = np.pad((lab[y:y + h, x:x + w] == i).astype(np.uint8), 1)
         sk = (cv2.ximgproc.thinning(m * 255) > 0).astype(np.uint8)
         ps = np.argwhere(sk) + (y - 1, x - 1)
+        if not len(ps):
+            continue
         if np.median(thick[ps[:, 0], ps[:, 1]]) > 4:                      # the gap between two areas, not a line
             continue
+        own = thick[ps[:, 0], ps[:, 1]]
         near = cv2.filter2D(sk, -1, np.ones((3, 3), np.uint8), borderType=cv2.BORDER_CONSTANT) * sk - sk
         at = [(p, nodes[j]["y0"] if s == "top" else nodes[j]["y1"]) if s in ("top", "bottom") else
               (nodes[j]["x0"] if s == "left" else nodes[j]["x1"], p) for j, ss in boxes.items() for s, p in ss.items()]
 
-        def away(ps):                                # not the head or square where the line meets a box
+        def away(ps, r):                             # not the head or square where the line meets a box
             return [(int(px) + x - 1, int(py) + y - 1) for py, px in ps
-                    if all(max(abs(px + x - 1 - ax), abs(py + y - 1 - ay)) > 24 for ax, ay in at)]
-        free = away(np.argwhere(near == 1))
+                    if all(max(abs(px + x - 1 - ax), abs(py + y - 1 - ay)) > r for ax, ay in at)]
+        free = away(np.argwhere(near == 1), 20 + SHORT)       # a head of 20 px that stops short
         cross = False
-        for px, py in away(np.argwhere(near >= 3)):
+        for px, py in away(np.argwhere(near >= 3), 24):
             cy, cx = py - y + 1, px - x + 1
             c = sk[max(0, cy - 7):cy + 8, max(0, cx - 7):cx + 8].copy()
             c[max(0, min(cy, 7) - 4):min(cy, 7) + 5, max(0, min(cx, 7) - 4):min(cx, 7) + 5] = 0
             cross |= cv2.connectedComponents(c, connectivity=8)[0] > 4
-        out.append({"boxes": boxes, "free": free, "cross": cross, "mid": (x + w / 2, y + h / 2), "behind": [],
-                    "box": [x, y, x + w, y + h],
-                    "dashed": cv2.connectedComponents((1 - dash[y:y + h, x:x + w]) & m[1:-1, 1:-1])[0] > 3})
+        dashed = L.is_dashed(m[1:-1, 1:-1], dash[y:y + h, x:x + w])
+        out.append({"boxes": boxes, "free": free, "cross": cross, "at": ps, "ids": [i], "lab": lab, "dashed": dashed,
+                    "rings": L.rings_text(m[1:-1, 1:-1], x, y, lines),
+                    # dots are as wide as their middle; a short solid line is thin where it is not the arrowhead
+                    "width": max(1.0, 2 * float(np.percentile(own[own > 0], 80 if dashed else 30)) - 1) if (own > 0).any() else 1.0, "mid": (x + w / 2, y + h / 2), "behind": [],
+                    "box": [x, y, x + w, y + h]})
     return raw, out
 
 
 def _words_on_lines(nets, lines, nodes):
-    """Words that stand on or right beside one drawn line: [(text, net)]. A line cut in two by its own words ("Yes") is
-    joined again in `nets`."""
+    """Words that stand on or right beside one drawn line: [(text, net, box or None)]. A line cut in two by its own words
+    ("Yes") is joined again in `nets`. On a line that joins more than two boxes the words belong to the end they stand at."""
     texts = []                                       # loose text, lines right under each other as one
     for l in sorted(lines, key=lambda l: l["box"][1]):
         x0, y0, x1, y1 = l["box"]
@@ -410,7 +413,8 @@ def _words_on_lines(nets, lines, nodes):
                     and not set(one[0][0]["boxes"]) & set(two[0][0]["boxes"]):
                 m, n = one[0][0], two[0][0]
                 nets[:] = [k for k in nets if k is not m and k is not n] + [
-                    dict(m, boxes={**m["boxes"], **n["boxes"]}, free=[], cross=m["cross"] or n["cross"], dashed=m["dashed"] or n["dashed"],
+                    dict(m, boxes={**m["boxes"], **n["boxes"]}, free=[], at=np.concatenate([m["at"], n["at"]]), ids=m["ids"] + n["ids"], cross=m["cross"] or n["cross"], dashed=m["dashed"] or n["dashed"],
+                         rings=m["rings"] or n["rings"],
                          box=[f(m["box"][q], n["box"][q]) for q, f in enumerate((min, min, max, max))])]
                 break
     found = []
@@ -422,21 +426,36 @@ def _words_on_lines(nets, lines, nodes):
             if along is not None and b[along] >= n["box"][along] - PAD and b[along + 2] <= n["box"][along + 2] + PAD \
                     and max(b[across] - n["box"][across + 2], n["box"][across] - b[across + 2]) <= h / 2:
                 near.append(n)
-        if len(near) == 1:
-            found.append((t, near[0]))
-    return [(t, n) for t, n in found if sum(m is n for _, m in found) == 1]
+        if not near and len(t.split()) <= 3 and (n := L.word_at(b, h, nets)):       # beside a line with corners
+            near = [n]
+        if len(near) != 1:
+            continue
+        if len(near[0]["boxes"]) <= 2:
+            found.append((t, near[0], None))
+            continue
+        ends = sorted((np.hypot((b[0] + b[2]) / 2 - x, (b[1] + b[3]) / 2 - y), j) for j, x, y in _ends(near[0], nodes))
+        if ends[0][0] < 0.5 * ends[1][0]:
+            found.append((t, near[0], ends[0][1]))
+    return [f for f in found if sum(m is f[1] and j == f[2] for _, m, j in found) == 1]
+
+
+def _ends(net, nodes):
+    """Where a net meets its boxes: [(box, x, y)]."""
+    return [(j, *{"top": (p, nodes[j]["y0"]), "bottom": (p, nodes[j]["y1"]), "left": (nodes[j]["x0"], p), "right": (nodes[j]["x1"], p)}[s])
+            for j, ss in net["boxes"].items() for s, p in ss.items()]
 
 
 def _line_key(img, lines):
     """{dashed: meaning} from a key that shows a dashed and a solid line, one under the other and equally long, each
     with its words at the right. Empty when there is no such pair, or more than one."""
     ink = (cv2.absdiff(img, cv2.medianBlur(img, 31)).max(axis=2) > 40).astype(np.uint8)
+    ink = L.without_text(ink, lines)
     ink &= 1 - cv2.morphologyEx(ink, cv2.MORPH_OPEN, np.ones((15, 1), np.uint8))       # not the frame around the key
-    whole = cv2.morphologyEx(ink, cv2.MORPH_CLOSE, np.ones((1, 9), np.uint8))
+    whole = cv2.morphologyEx(ink, cv2.MORPH_CLOSE, np.ones((1, 9), np.uint8)) | L.join_dashes(ink, np.zeros_like(ink))
     st = cv2.connectedComponentsWithStats(whole, connectivity=8)[2]
     rows = []
     for x, y, w, h, _ in st[1:]:
-        if h > 5 or w < 25:
+        if h > 8 or w < 25:
             continue
         for l in lines:
             x0, y0, x1, y1 = l["box"]
@@ -445,7 +464,8 @@ def _line_key(img, lines):
                 parts = cv2.connectedComponents(ink[y:y + h, x:x + w], connectivity=8)[0] - 1
                 rows.append((int(x), int(x + w), parts >= 3, l["text"].strip()))
     dashed, solid = ([r for r in rows if r[2] == d] for d in (True, False))
-    if len(dashed) != 1 or len(solid) != 1 or max(abs(dashed[0][k] - solid[0][k]) for k in (0, 1)) > 8:
+    if len(dashed) != 1 or len(solid) != 1 or abs(dashed[0][0] - solid[0][0]) > 8 \
+            or abs(dashed[0][1] - solid[0][1]) > 20:                      # the dashed one may end in a gap
         return {}
     return {True: dashed[0][3], False: solid[0][3]}
 
@@ -467,14 +487,21 @@ def _tree(net, nodes):
 def diagram(img, bs, lines):
     """Boxes joined by drawn lines (organisation charts, simple flows). Links [from, to, kind, how it is drawn]:
     'arrow' from leads to to; 'above' from stands above to; 'beside' no direction (arrows at both ends give none). A line that does not clearly join
-    boxes is listed as unclear, never read as a link. shortcut: slanted dashed lines and block arrows are not
-    followed, they end as unclear or as a box without a line; follow them when a real chart needs it."""
+    boxes is listed as unclear, never read as a link. shortcut: block arrows are not followed, their boxes end as
+    boxes without a line; follow them when a real chart needs it."""
+    import strips                        # it uses the helpers of this file
     text = _names(bs, lines)
     if len(text) < 2:
         return None
     nodes = [dict(bs[i], text=t) for i, t in text.items()]
     nodes = [_grow(img, b) for b in nodes if not any(o is not b and o["x0"] >= b["x0"] and o["x1"] <= b["x1"] and o["y0"] >= b["y0"]
                                          and o["y1"] <= b["y1"] for o in nodes)]
+    # the area that lines and boxes close in, with a word on a line in it, is no box: a box stands into it whose text is
+    # nearer to its middle than that word is
+    paper = np.median(img[::4, ::4].reshape(-1, 3), axis=0)
+    nodes = [b for b in nodes if not (_near(b["rgb"], paper) and any(
+        o is not b and _off_middle(o, b, lines) < _off_middle(b, o, lines) and min(b["x1"], o["x1"]) - max(b["x0"], o["x0"]) > PAD and min(b["y1"], o["y1"]) - max(b["y0"], o["y0"]) > PAD
+        for o in nodes))]
     frames = _frames(img, nodes)
     raw, nets = _nets(img, lines, nodes, frames)
     said = _words_on_lines(nets, lines, nodes)
@@ -491,32 +518,45 @@ def diagram(img, bs, lines):
         nets = [n for n in nets if n not in up and n not in down]
         a, b = up[0], down[0]
         if len(up) == len(down) == 1 and a is not b and abs(a["boxes"][t]["top"] - b["boxes"][t]["bottom"]) <= 3:
-            nets.append({"boxes": {j: s for n in (a, b) for j, s in n["boxes"].items() if j != t}, "free": a["free"] + b["free"],
-                         "cross": a["cross"] or b["cross"], "dashed": a["dashed"] or b["dashed"], "mid": a["mid"], "box": a["box"],
-                         "behind": [t] + a["behind"] + b["behind"]})
+            nets.append(dict(a, boxes={j: s for n in (a, b) for j, s in n["boxes"].items() if j != t}, free=a["free"] + b["free"],
+                             cross=a["cross"] or b["cross"], dashed=a["dashed"] or b["dashed"], rings=a["rings"] or b["rings"],
+                             at=np.concatenate([a["at"], b["at"]]), ids=a["ids"] + b["ids"], behind=[t] + a["behind"] + b["behind"]))
         else:
             for n in up + down:
                 doubt(n, "passes behind another box")
     links, both = [], set()
     for n in nets:
         js = list(n["boxes"])
+        if any(strips.several(nodes[j]["text"]) for j in js):
+            doubt(n, "meets a strip of several labels, not one of them")
+            continue
         if any(len(s) != 1 for s in n["boxes"].values()):
             doubt(n, "touches a box on more than one side")
+            continue
+        if n["rings"]:
+            doubt(n, "runs round a text that was not read as a box")
             continue
         if n["free"]:
             doubt(n, "has an end that reaches no box")
             continue
-        root = min(js, key=lambda j: (nodes[j]["y0"], nodes[j]["x0"])) if len(js) == 2 else _tree(n, nodes)
-        if root is None or len(js) < 2:
-            doubt(n, "crosses or joins other lines" if len(js) > 2 else "is broken off or could not be followed")
+        if len(js) < 2:
+            doubt(n, "is broken off or could not be followed")
             continue
-        head = {j: _arrow(raw, nodes[j], *next(iter(s.items()))) for j, s in n["boxes"].items()}
+        head = {j: L.head(n, raw, nodes[j], *next(iter(s.items())), PAD) for j, s in n["boxes"].items()}
+        root = min(js, key=lambda j: (nodes[j]["y0"], nodes[j]["x0"])) if len(js) == 2 else _tree(n, nodes)
+        if len(js) > 2 and any(h is not False for h in head.values()):       # lines that join: all lead to the one arrowhead, or one to all
+            to, start = ([j for j in js if head[j] is v] for v in (True, False))
+            one = to if len(to) == 1 else start if len(start) == 1 else [None]
+            root = one[0] if len(to) + len(start) == len(js) and (not n["cross"] or one[0] == root) else None
+        if root is None:
+            doubt(n, "crosses or joins other lines")
+            continue
         for j in js:
             if j == root:
                 continue
             a, b = sorted((root, j), key=lambda k: nodes[k]["y0"])
             upright = nodes[a]["y1"] <= nodes[b]["y0"] and ("bottom" in n["boxes"][a] or "top" in n["boxes"][b])
-            if head[root] != head[j]:
+            if bool(head[root]) != bool(head[j]):
                 links.append((j, root, "arrow", n) if head[root] else (root, j, "arrow", n))
             elif upright:
                 links.append((a, b, "above", n))
@@ -532,7 +572,8 @@ def diagram(img, bs, lines):
                   for n in nets if n["free"] for j, ss in n["boxes"].items() for s, at in ss.items())
     pairs = [x[:2] for x in links]
     if not links or sum(len(n["free"]) > 0 for n in nets) > len(links) or through > 1 or max(map(pairs.count, pairs)) > 2 \
-            or any(sum(ch.isalpha() for ch in nodes[a]["text"] + nodes[b]["text"]) < 3 for a, b in pairs):
+            or any(sum(ch.isalpha() for ch in nodes[a]["text"] + nodes[b]["text"]) < 3 for a, b in pairs) \
+            or all(min(sum(ch.isalpha() for ch in nodes[j]["text"]) for j in p) < 2 for p in pairs):      # amounts and their names
         return None
     on = {j for a, b, *_ in links for j in (a, b)}
     # the diagram also holds the boxes without a link: those in a row with a linked box and as high, or in between
@@ -578,16 +619,27 @@ def diagram(img, bs, lines):
     seen = []
     for a, b, k, n in sorted(links, key=lambda l: (order[l[0]], order[l[1]])):
         drawn = [f"the line passes behind {name[t]}" for t in n["behind"]]
-        if style:
+        if n["dashed"] is None:
+            drawn.append("not clear whether the line is dashed")
+        elif style:
             drawn.append(f'{"dashed" if n["dashed"] else "solid"} line, in the key: {style[n["dashed"]]}')
         elif n["dashed"]:
             drawn.append("dashed line")
-        drawn += [f"the words '{t}' stand at the line" for t, m in said if m is n] + ["arrows at both ends"] * ((a, b) in both)
+        drawn += [f"the words '{t}' stand at the line" for t, m, j in said if m is n and j in (None, a, b)] + ["arrows at both ends"] * ((a, b) in both)
         if [label[a], label[b], k, drawn] not in seen:
             seen.append([label[a], label[b], k, drawn])
     return {"links": seen,
             "unclear": [dict(u, boxes=[label[j] for j in u["boxes"]]) for u in unclear],
             "no_link": [label[j] for j in alone], "areas": areas, "bbox": _extent([nodes[j] for j in part])}
+
+
+def _off_middle(b, o, lines):
+    """How far the text of b (not that of o) stands from the middle of b, as a part of its size."""
+    at = [l["box"] for l in lines if _holds(b, dict(zip(("x0", "y0", "x1", "y1"), l["box"]))) and not _holds(o, dict(zip(("x0", "y0", "x1", "y1"), l["box"])))]
+    if not at:
+        return 1.0
+    x, y = ((min(t[k] for t in at) + max(t[k + 2] for t in at)) / 2 for k in (0, 1))
+    return max(abs(x - (b["x0"] + b["x1"]) / 2) / (b["x1"] - b["x0"]), abs(y - (b["y0"] + b["y1"]) / 2) / (b["y1"] - b["y0"]))
 
 
 def _holds(f, b):
@@ -596,10 +648,15 @@ def _holds(f, b):
 
 def read(img, lines):
     """img: RGB array of the upright page; lines: its OCR lines. Only the layouts that were found."""
+    import strips                        # it uses the helpers above
     bs = find_boxes(img, lines)
-    found = {"colour_matrix": colour_matrix(bs, lines), "timeline": timeline(img, bs, lines), "blocks": blocks(bs)}
+    areas = bs + L.shapes(img, bs, EDGE)
+    names = _names(bs, lines)            # by word: one OCR line can run over a label and its event
+    found = {"colour_matrix": colour_matrix(bs, lines), "blocks": blocks(bs),
+             "timeline": timeline(img, [dict(b, text=names[i] if i in names else "") for i, b in enumerate(bs)], lines)
+             or strips.strip(img, areas, lines)}
     if not any(found.values()):
-        found["diagram"] = diagram(img, bs, lines)
+        found["diagram"] = diagram(img, areas, lines)
     if not any(found.values()):
         import figure_values             # it uses the helpers above
         found["values"] = figure_values.values(img, bs, lines)

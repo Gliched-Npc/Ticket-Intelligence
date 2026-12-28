@@ -401,6 +401,199 @@ def test_shapes_that_hold_no_values_of_a_figure():
     assert not p.read()
 
 
+def print_line(p, y, words, one=True):
+    """words: [(middle x, text)] printed on one row, read by OCR as one line, or as one line each."""
+    ws = [{"text": t, "box": [x - 5 * len(t), y - 9, x + 5 * len(t), y + 9]} for x, t in words]
+    if one:
+        p.lines.append({"text": " ".join(t for _, t in words), "box": [ws[0]["box"][0], y - 9, ws[-1]["box"][2], y + 9], "words": ws})
+    else:
+        p.lines += [dict(w, words=[w]) for w in ws]
+
+
+def shift(names=("April", "May", "June", "July"), fill=(225, 235, 250), edge=None, one=True):
+    """A strip of labels 250 px apart, one box with one OCR line over all of it."""
+    p = Page()
+    p.box(75, 480, 1050, 40, "", fill, edge)
+    print_line(p, 500, [(200 + 250 * i, t) for i, t in enumerate(names)], one)
+    return p
+
+
+def hang(p, x, y, text):
+    p.line(x, 520 if y > 500 else 480, x, y)
+    p.box(x - 90, y if y > 500 else y - 50, 180, 50)
+    word(p, x, y + (25 if y > 500 else -25), text)
+
+
+def when(p):
+    t = p.read()["timeline"]
+    return {x["label"]: x["events"] for x in t["labels"]}, t["unclear"]
+
+
+def test_events_on_one_strip_go_to_the_label_their_line_meets():
+    for look in (dict(), dict(fill=NAVY), dict(edge=(0, 0, 0)), dict(one=False)):
+        p = shift(**look)
+        hang(p, 200, 700, "Nets mended")
+        hang(p, 455, 300, "Crew hired")
+        hang(p, 825, 700, "Harbour closed")                     # halfway between June and July
+        hang(p, 950, 300, "First catch")
+        assert when(p) == ({"April": ["Nets mended"], "May": ["Crew hired"], "July": ["First catch"]},
+                           [["Harbour closed", "between June and July"]]), look
+
+
+def test_strip_labels_without_word_places_give_no_date():
+    p = shift()
+    p.lines[0].pop("words")
+    hang(p, 200, 700, "Nets mended")
+    got, unclear = when(p)
+    assert not got and unclear == [["Nets mended", "on the strip from April to July, the place of the single labels is not known"]]
+
+
+def test_labels_beside_a_bare_line_and_events_without_a_box():
+    p = Page()
+    p.line(600, 100, 600, 900)
+    for i, t in enumerate(("Week 1", "Week 2", "Week 3", "Week 4")):
+        word(p, 650, 200 + 200 * i, t)
+    for y, t in ((200, "Seeds sown"), (500, "First shoots"), (800, "Harvest")):
+        p.line(300, y, 600, y)
+        word(p, 290 - 5 * len(t), y, t)
+    assert when(p) == ({"Week 1": ["Seeds sown"], "Week 4": ["Harvest"]}, [["First shoots", "between Week 2 and Week 3"]])
+
+
+def test_periods_under_a_chart_are_no_timeline():
+    p = Page()
+    for y in range(200, 701, 100):
+        p.line(100, y, 1100, y)
+    print_line(p, 720, [(200 + 250 * i, str(2021 + i)) for i in range(4)])
+    for (x0, y0), (x1, y1) in zip([(200, 600), (450, 400), (700, 520)], [(450, 400), (700, 520), (950, 250)]):
+        p.line(x0, y0, x1, y1)
+    word(p, 1020, 240, "Visitors")
+    assert not p.read()
+
+
+def diamond(p, cx, cy, text, w=200, h=110):
+    q = np.array([(cx, cy - h // 2), (cx + w // 2, cy), (cx, cy + h // 2), (cx - w // 2, cy)], np.int32)
+    cv2.fillPoly(p.img, [q], (255, 255, 255))
+    cv2.polylines(p.img, [q], True, (0, 0, 0), 2, cv2.LINE_AA)
+    word(p, cx, cy, text)
+
+
+def arrow(p, *pts):
+    for (x0, y0), (x1, y1) in zip(pts, pts[1:]):
+        p.line(x0, y0, x1, y1)
+    (x0, y0), (x1, y1) = pts[-2:]
+    dx, dy = np.sign(x1 - x0), np.sign(y1 - y0)
+    head(p, x1, y1, int(dx), int(dy))
+
+
+def decision():
+    p = Page()
+    for x, y, t in ((500, 100, "Weigh patient"), (500, 500, "Give dose"), (850, 275, "Call doctor")):
+        p.box(x, y, 200, 50)
+        word(p, x + 100, y + 25, t)
+    diamond(p, 600, 300, "Fever?")
+    arrow(p, (600, 152), (600, 243))
+    arrow(p, (600, 357), (600, 497))
+    arrow(p, (702, 300), (847, 300))
+    word(p, 618, 400, "No")
+    word(p, 760, 282, "Yes")
+    return p
+
+
+def test_a_decision_with_two_answers():
+    d = decision().read()["diagram"]
+    assert sorted(d["links"]) == [["Fever?", "Call doctor", "arrow", ["the words 'Yes' stand at the line"]],
+                                  ["Fever?", "Give dose", "arrow", ["the words 'No' stand at the line"]],
+                                  ["Weigh patient", "Fever?", "arrow", []]] and not d["unclear"]
+
+
+def test_an_arrow_back_and_lines_that_join_into_one_arrow():
+    p = decision()
+    arrow(p, (498, 525), (350, 525), (350, 125), (497, 125))    # back to the first step
+    got, d = links(p)
+    assert ("Give dose", "arrow", "Weigh patient") in got and len(got) == 4 and not d["unclear"]
+    p = decision()
+    p.line(950, 327, 950, 440)                                  # into the line below the decision
+    p.line(950, 440, 602, 440)
+    got, d = links(p)
+    assert ("Call doctor", "arrow", "Give dose") in got and ("Fever?", "arrow", "Give dose") in got and len(got) == 4
+    assert all(how != ["the words 'Yes' stand at the line"] for a, b, _, how in d["links"] if a == "Call doctor")
+
+
+def test_a_box_whose_outline_is_not_found_is_not_passed_over():
+    p = chart({"Dock": (100, 100), "Yard": (900, 100)}, [(260, 125, 500, 125), (700, 125, 900, 125)])
+    cv2.ellipse(p.img, (600, 125), (100, 9), 0, 0, 360, (60, 60, 60), 2)          # too flat to be a box
+    word(p, 600, 125, "Customs")
+    d = p.read()
+    assert "diagram" not in d or not any({a, b} == {"Dock", "Yard"} for a, b, *_ in d["diagram"]["links"])
+
+
+def pieces(p, a, b, on, off, thick=2):
+    """A dashed line from a to b, in any direction."""
+    a, b = np.array(a, float), np.array(b, float)
+    n = np.linalg.norm(b - a)
+    for s in np.arange(0, n, on + off):
+        q, r = a + (b - a) * s / n, a + (b - a) * min(s + on, n) / n
+        cv2.line(p.img, tuple(int(v) for v in q.round()), tuple(int(v) for v in r.round()), (60, 60, 60), thick)
+
+
+def test_dashed_and_dotted_lines_are_links():
+    for on, off in ((12, 10), (16, 12), (1, 8), (22, 14)):
+        p = chart({"Ward": (100, 100), "Theatre": (700, 100), "Clinic": (100, 500), "Home": (700, 700)}, [(180, 150, 180, 500)])
+        pieces(p, (260, 125), (700, 125), on, off)
+        pieces(p, (260, 525), (760, 525), on, off)               # round a corner
+        pieces(p, (760, 525), (760, 700), on, off)
+        got = {(a, b): how for a, b, _, how in p.read()["diagram"]["links"]}
+        assert got == {("Ward", "Theatre"): ["dashed line"], ("Ward", "Clinic"): [], ("Clinic", "Home"): ["dashed line"]}, (on, off)
+
+
+def test_dot_leaders_and_dashed_rules_are_no_links():
+    p = Page()
+    for i, t in enumerate(("Boats", "Harbour", "Crew", "Weather")):
+        word(p, 150, 200 + 60 * i, t)
+        pieces(p, (220, 205 + 60 * i), (950, 205 + 60 * i), 1, 9)
+        word(p, 1000, 200 + 60 * i, str(4 + i))
+    assert not p.read()
+    p = Page()
+    for i, t in enumerate(("Boats", "Harbour", "Crew")):
+        p.box(200, 100 + 200 * i, 700, 90, t)
+        pieces(p, (150, 245 + 200 * i), (950, 245 + 200 * i), 14, 10)
+    assert not p.read()
+
+
+def test_drawn_at_random_nothing_is_wrong():
+    """Fixed seed. Unclear is allowed, a link or a date that is not drawn is not."""
+    r = np.random.default_rng(7)
+    names = ["Dock", "Yard", "Rail", "Ward", "Clinic", "Farm", "Barn", "Mill", "Kiln"]
+    right = 0
+    for _ in range(12):
+        p, drawn = Page(), {}
+        ink, thick = tuple(int(v) for v in r.integers(0, 120, 3)), int(r.integers(1, 4))
+        fill = tuple(int(v) for v in r.choice([(255, 255, 255), (225, 240, 225), NAVY, GOLD]))
+        for i in range(9):
+            for j in (i + 1, i + 3):
+                if j > 8 or j == i + 1 and j % 3 == 0 or r.random() < 0.5:
+                    continue
+                a, b = ((180 + 400 * (k % 3), 125 + 300 * (k // 3)) for k in (i, j))
+                dash = r.random() < 0.5
+                ends = ((a[0] + 82, a[1]), (b[0] - 82, b[1])) if j == i + 1 else ((a[0], a[1] + 27), (b[0], b[1] - 27))
+                if dash:
+                    pieces(p, *ends, int(r.integers(8, 20)), int(r.integers(8, 14)), thick)
+                else:
+                    cv2.line(p.img, *ends, ink, thick)
+                drawn[names[i], names[j]] = dash
+        for i, t in enumerate(names):
+            x, y = 100 + 400 * (i % 3), 100 + 300 * (i // 3)
+            p.box(x, y, 160, 50, "", fill, ink)
+            word(p, x + 80, y + 25, t)
+        p.img = np.clip(p.img + r.normal(0, r.choice([0, 4]), p.img.shape), 0, 255).astype(np.uint8)
+        d = p.read()
+        for a, b, kind, how in d["diagram"]["links"] if "diagram" in d else []:
+            assert kind != "arrow" and (a, b) in drawn
+            assert how in (["dashed line"] if drawn[a, b] else [], ["not clear whether the line is dashed"])
+            right += 1
+    assert right >= 40
+
+
 if __name__ == "__main__":
     tests = [f for n, f in list(globals().items()) if n.startswith("test_")]
     for f in tests:
