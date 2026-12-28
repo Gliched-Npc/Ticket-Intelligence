@@ -213,6 +213,15 @@ def test_arrowheads_give_the_direction():
     assert next(x[3] for x in d["links"] if x[0] == "File") == ["arrows at both ends"]
 
 
+def test_an_arrow_with_a_tip_as_thin_as_its_line_is_an_arrow_at_both_ends():
+    p = chart({"Board": (500, 60), "Panel": (500, 300)}, [(580, 112, 580, 298)])
+    for y, d in ((112, 1), (298, -1)):                       # 4 px of thin tip, then the head widens to 10 px and stops
+        for i, w in enumerate((3, 4, 5, 6, 8, 10)):
+            cv2.line(p.img, (580 - w // 2, y + d * (4 + i)), (580 + (w - 1) // 2, y + d * (4 + i)), (0, 0, 0), 1)
+    got, d = links(p)
+    assert got == [("Board", "above", "Panel")] and d["links"][0][3] == ["arrows at both ends"]
+
+
 def test_side_link_and_two_boxes_of_one_name():
     got, _ = links(chart({"Board": (400, 60), "Panel": (800, 60), "Panel#2": (400, 300)}, [(560, 85, 800, 85), (480, 100, 480, 300)]))
     assert got == [("Board", "beside", "Panel (the box beside Board)"), ("Board", "above", "Panel (the box below Board)")]

@@ -557,7 +557,7 @@ def diagram(img, bs, lines):
                 continue
             a, b = sorted((root, j), key=lambda k: nodes[k]["y0"])
             upright = nodes[a]["y1"] <= nodes[b]["y0"] and ("bottom" in n["boxes"][a] or "top" in n["boxes"][b])
-            if bool(head[root]) != bool(head[j]):
+            if {head[root], head[j]} == {True, False}:                     # not when one end is unsure (None)
                 links.append((j, root, "arrow", n) if head[root] else (root, j, "arrow", n))
             elif upright:
                 links.append((a, b, "above", n))

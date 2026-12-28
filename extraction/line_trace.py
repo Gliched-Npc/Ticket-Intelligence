@@ -242,6 +242,8 @@ def head(net, raw, b, side, at, pad):
     tip, thin = int(drawn[0]), width + 2
     while tip + 1 < pad + 4 and 0 < wide[tip + 1] < wide[tip]:           # the sharp corner of a diamond's outline
         tip += 1
+    while tip + 1 < pad + 4 and 0 < wide[tip + 1] <= width:              # a blunt tip: the head begins where it widens
+        tip += 1
     for k in range(tip + 3, min(len(wide) - 6, tip + 2 * HEAD)):
         if wide[k] < max(2 * width, width + 4) or wide[k] < wide[tip:k + 4].max() or wide[k] >= 2 * HEAD:
             continue
