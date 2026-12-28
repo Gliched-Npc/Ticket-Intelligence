@@ -44,6 +44,7 @@ import re
 from decimal import Decimal, InvalidOperation, ROUND_HALF_EVEN, ROUND_HALF_UP, localcontext
 
 from ticketgate import answer as A
+from ticketgate import completeness as CP
 from ticketgate import docmodel as D
 from ticketgate import ragstore as R
 from ticketgate.lanes import FLAG_PREFIX as AMBER_FLAG_PREFIX
@@ -63,6 +64,7 @@ WRONG_CURRENCY = "wrong currency"
 FLAG_NO_CLAIM = "no claim could be verified against its quote: downgraded to abstain"
 FLAG_DASH = "a cell printed as a dash or left empty is stated as a number or zero"
 FLAG_CONFLICT = "source conflict reported"
+FLAG_LIST = "a list in the answer is not the list in the evidence"
 FLAG_UNREPORTED_CONFLICT = "possible source conflict not reported by the model"
 WITHHELD = "[withheld: it contained internal system details]"
 KIND_CHART_READING = "chart_reading"
@@ -2330,6 +2332,12 @@ def verify_answers(obj: dict, pack: A.Pack, prompt: str, *, reduced: set, fallba
         a["asks"], ask_flags = check_asks(a, q, ctx, computed_exact, cited_chunks,
                                           [f for f in flags if "(sign differs)" in f], calcs=calcs)
         flags += ask_flags
+        # 3d. a list whose members are all real may still hold a wrong one or miss one
+        for aid, wrong in CP.list_problems(a["asks"], a["answer"], q["quote"], ctx) if a["status"] != "abstain" else []:
+            flags.append(f"{FLAG_LIST}: {aid}: {wrong}")
+            k = next(k for k in a["asks"] if k["ask_id"] == aid)
+            if k["status"] == "supported":
+                k["status"] = "partly"
         a["conflicts"], conf_flags, _ = check_conflicts(a, ctx)
         flags += conf_flags
         unreported = unreported_conflicts(a, ctx)
@@ -2653,6 +2661,9 @@ def _build_repair_candidates(a: dict, calcs: list[dict], dv: list[str], flags: l
         if f.startswith(FLAG_UNREPORTED_CONFLICT) and f.endswith(CONFIRMED_CONFLICT):
             cands.append({"category": "unreported_conflict", "ask_id": None, "citation": None, "detail": f,
                           "hint": "report both values with their citations in conflicts, or explain why they differ"})
+        if f.startswith(FLAG_LIST):
+            cands.append({"category": "incomplete_list", "ask_id": None, "citation": None, "detail": f,
+                          "hint": "give every item of the stored list and no other, each with its claim"})
         if f in (FLAG_UNCITED, FLAG_NO_CLAIM):
             cands.append({"category": "status_downgrade", "ask_id": None, "citation": None, "detail": f, "hint": None})
     return cands
