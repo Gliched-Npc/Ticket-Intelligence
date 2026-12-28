@@ -15,6 +15,7 @@ from collections import Counter
 
 from ticketgate import docmodel as D
 from ticketgate.db import PROJECT_ROOT
+from ticketgate.group_heads import repeating
 
 DEFAULT_PYTHON = os.path.join(PROJECT_ROOT, "work", ".venv-docling", "Scripts", "python.exe")
 DEFAULT_MODEL_DIR = os.path.join(PROJECT_ROOT, "work", "models", "docling")
@@ -283,12 +284,19 @@ def period_columns(table: dict, n_head: int, value_cols: list[int], words: list,
 
     ys = [max(w.bottom for w in ws) for ws in heads]
     names: dict[int, str] = {}
+    printed: dict[int, str] = {}         # also a name that is only a unit
     for k in span:
         own = below(k, max(ys))
         name = D.clean_text(" ".join(own)) if own else ""
-        if own and not _REFERENCE.search(name) and any(D.find_unit([t])[0] is None and any(ch.isalpha() for ch in t)
+        if own and not _REFERENCE.search(name):
+            printed[k] = name.lower()
+        if k in printed and any(D.find_unit([t])[0] is None and any(ch.isalpha() for ch in t)
                                                        for t in own):
             names[k] = name.lower()
+    everything = sorted(printed, key=lambda k: span[k][0])
+    blocks = repeating([printed[k] for k in everything], len(heads)) if len(heads) > 1 else None
+    if blocks and blocks == (0, len(everything) // len(heads)):
+        names = printed                  # 'Number | %' under each heading: here the unit tells the columns apart
     cols = sorted(names, key=lambda k: span[k][0])
     mids = [(ws[0].x0 + ws[-1].x1) / 2 for ws in heads]
     texts = [D.clean_text(" ".join(w.text for w in ws)) for ws in heads]
@@ -330,8 +338,18 @@ def period_columns(table: dict, n_head: int, value_cols: list[int], words: list,
         ways = shaded or (ways if len(ways) > 1 else [])
     if len(ways) != 1:
         return {}, texts, cols
+    groups, bare = ways[0], []
+    blocks = repeating([names[k] for k in cols], len(heads)) if len(heads) > 1 else None
+    if blocks and blocks[0] == 0 and blocks[1] * len(heads) < len(cols) and len(set(head_colour)) == 1:
+        # a last column whose name does not repeat ('Change') is the last heading's only if that heading is printed further
+        # to the right over its columns than the others are over theirs
+        same = [cols[i * blocks[1]:(i + 1) * blocks[1]] for i in range(len(heads))]
+        aside = [m - (span[g[0]][0] + span[g[-1]][1]) / 2 for m, g in zip(mids, same)]
+        step = min(b - a for a, b in zip((centre[k] for k in cols), (centre[k] for k in cols[1:])))
+        if max(aside) - min(aside) <= step / 4:      # one more column would move the middle by half a step
+            groups, bare = same, cols[blocks[1] * len(heads):]
     # a column between two of one heading's columns is that heading's too, whatever its own name or values
-    return {k: texts[i] for i, g in enumerate(ways[0]) for k in value_cols if g[0] <= k <= g[-1]}, texts, []
+    return {**{k: texts[i] for i, g in enumerate(groups) for k in value_cols if g[0] <= k <= g[-1]}, **{k: "" for k in bare}}, texts, []
 
 
 def heading_problems(table: dict, n_head: int, names: dict[int, str | None], words: list,

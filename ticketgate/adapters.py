@@ -15,7 +15,6 @@ from __future__ import annotations
 
 import ctypes
 import hashlib
-import itertools
 import json
 import os
 import re
@@ -28,8 +27,9 @@ from ticketgate import figure_geometry as G
 
 NATIVE_VERSION = "native-text/10"   # 2: XY-cut reading order, embedded figures; 3: sideways pages read as displayed
 MANY_SEGMENTS = 40                  # a low-text page drawing more line segments than this gets a note
-FROZEN_VERSION = "frozen-run/5"   # 2: figure OCR lines kept with boxes (B1); no header promotion (B3); 3: visual.json;
+FROZEN_VERSION = "frozen-run/6"   # 2: figure OCR lines kept with boxes (B1); no header promotion (B3); 3: visual.json;
                                   # 4: tables split at a repeated heading and joined over a page break; 5: row names from the print
+                                  # 6: group headings by repeated names, column names carried to the next page
 
 
 class AdapterError(Exception):
@@ -1343,6 +1343,7 @@ class FrozenRunAdapter:
 
     def _table(self, phys, t, meta, sel_entry, sum_entry, sel, lines=(), matrix=None) -> D.TableData:
         """matrix: the colour reading of this table (visual.json), if it has one."""
+        from ticketgate import group_heads as H
         from ticketgate import row_names as N
         readings: dict[str, D.Reading] = {}
         flags: list[str] = []
@@ -1363,11 +1364,21 @@ class FrozenRunAdapter:
         if named:
             s1_rows, cols, label_header = named["rows"], cols[named["cut"]:], named["header"]
             n_cols = len(cols)
+        ranges = rb["column_x_ranges"] if rb is not None and "column_x_ranges" in rb else []
+        ranges1 = ranges[named["cut"]:] if named else ranges
+        put = H.between(cols, ranges1, s1_rows, list(lines))
+        if put:
+            keep, cols = put
+            s1_rows = [{**r, "reading_by_x": [r["reading_by_x"][k] if k < len(r["reading_by_x"]) else None for k in keep]}
+                       for r in s1_rows]
+            ranges1, n_cols = [ranges1[k] for k in keep], len(cols)
         r1 = D.Reading(name="stage1", reader=s1["reader"], provenance=D.PROV_STAGE1, columns=cols,
                        label_header=label_header,
                        headers_complete=n_cols > 0 and all(bool(c) for c in cols),
                        rows=[_row(r, n_cols, stage=1) for r in s1_rows],
-                       arithmetic=s1_arith)
+                       arithmetic=s1_arith, column_x=ranges1 if len(ranges1) == n_cols else None)
+        if put:
+            r1.flags.append("stage1: headings printed between two columns put over both")
         if s1["rows"] is None:
             r1.flags.append("stage1_no_rows: structure not read")
         if named:
@@ -1406,31 +1417,22 @@ class FrozenRunAdapter:
             if head and 0 < body_w < n2:
                 head = _fit_header_to_body(head, body_w)
                 n2 = body_w              # the cut columns hold no body value
-            head, off, said = _groups_over_columns(head, lines, rb["column_x_ranges"] if rb and "column_x_ranges" in rb else [])
+            ranges2 = next((x for x in (ranges1, ranges) if len(x) == n2), None) or H.printed_columns(rows2[head_n:], list(lines), n2)
+            head, off, said = H.over_columns(head, list(lines), ranges2)
             body, moved = _names_beside_their_rows(rows2[head_n:], lines)
             flags += said + moved + N.names_elsewhere(body, list(lines))
             cols2: list[str | None] = [None] * n2
-            starts: set[int] = set()    # columns where a row above starts a cell
-            for k, cells in enumerate(head):
-                filled = sum(1 for c in cells if c is not None and c["raw"])
-                left = None
-                for i, c in enumerate(cells[:n2]):
-                    text = c["raw"] if c is not None and c["raw"] else None
-                    if text is None and i in starts:
-                        left = None          # a span never crosses a group boundary above
-                    if text is None and left is not None and filled < n2:
-                        text = left          # spanning header: empty cell right of a filled one
-                    if text is not None:
-                        left = text
+            for k, texts in enumerate(H.spread(head)):
+                for i, text in enumerate(texts):
                     if text is not None and (k, i) not in off:
                         cols2[i] = text if cols2[i] is None else cols2[i] + " " + text
-                starts |= {i for i, c in enumerate(cells) if c is not None and c["raw"]}
             lh = " ".join(r["label"] for r in rows2[:head_n] if r["label"]) or None
             r2 = D.Reading(name="stage2", reader=s2["reader"], provenance=D.PROV_STAGE2,
                            columns=cols2, label_header=lh,
-                           headers_complete=n2 > 0 and all(bool(c) for c in cols2),
+                           headers_complete=n2 > 0 and all(bool(c) for c in cols2) and not any(H.NOT_CERTAIN in x for x in said),
                            rows=[_row(r, n2, stage=2) for r in body],
-                           arithmetic=s2["arithmetic"]["status"])
+                           arithmetic=s2["arithmetic"]["status"],
+                           column_x=ranges2 or None)
             if "stage2" in sel_entry:
                 r2.passes = sel_entry["stage2"]["passes"]
                 if sel_entry["stage2"]["row_flags"]:
@@ -1440,8 +1442,15 @@ class FrozenRunAdapter:
             if s2["row_check"]:
                 r2.flags.append(f"row_check:{len(s2['row_check'])}")
             readings["stage2"] = r2
+            if r2.headers_complete and len(cols) == n2 and all(cols) and len(set(cols)) < n2 \
+                    and all(set(_tokens(x)) <= set(_tokens(y)) for x, y in zip(cols, cols2)):
+                r1.columns = list(cols2)     # stage 1 did not place the headings above names that repeat
+                r1.flags.append("stage1: column names completed from the other reading, which has the same ones and the headings above them")
         elif isinstance(s2, str):
             flags.append("stage2: " + s2)
+        twice = sorted({c for c in r1.columns if c and r1.columns.count(c) > 1})
+        if twice:
+            r1.flags.append(f"several columns are named {', '.join(map(repr, twice))}: it is not certain what sets them apart")
         q = quality_class(sel_entry)
         selected = sel_entry["selected"]
         if selected is not None and selected not in readings:
@@ -1662,68 +1671,6 @@ def _names_beside_their_rows(rows: list[dict], lines: list[dict]) -> tuple[list[
             r["label"] = r["reading_by_x"][k]["raw"]
             r["reading_by_x"] = [None if j == k else c for j, c in enumerate(r["reading_by_x"])]
     return rows, flags
-
-
-def _groups_over_columns(head: list[list], lines: list[dict], ranges: list) -> tuple[list[list], set[tuple[int, int]], list[str]]:
-    """Neighbouring group headings against where they are printed. Where the columns the reader gave them do not fit and
-    exactly one other division does (every heading over the middle of its columns), that one is taken; where none does, a
-    heading stays only on the columns it is printed over. Returns the header rows, the (row, column) left off, the flags."""
-    head, off, flags = [list(r) for r in head], set(), []
-    width = len(head[0]) if head else 0
-    if len(head) < 2 or len(ranges) != width or width < 3:
-        return head, off, flags
-    right = [r[1] for r in ranges]
-    steps = [b - a for a, b in zip(right, right[1:])]
-    tol = 0.15 * statistics.median(steps)
-    border = [min(right[0] - max(steps), ranges[0][0]), *right[:-1]]      # a column begins somewhere between this and its first print
-    above: set[int] = set()
-    for k, row in enumerate(head[:-1]):
-        starts = [i for i, c in enumerate(row) if c is not None and c["raw"]]
-        cuts = [i for i in starts if i in above]
-        for run in ([i for i in starts if a <= i < z] for a, z in zip([-1, *cuts], [*cuts, width])):
-            end = next((c for c in cuts if run and c > run[0]), width)
-            if len(run) < 2 or len(run) == end - run[0]:
-                continue
-            for line in _printed_lines(lines):   # all on one printed line, over these columns: the same words can stand over others
-                words = [w for w in _printed_words(line) if border[run[0]] <= (w[1][0] + w[1][2]) / 2 <= right[end - 1]]
-                at, boxes = 0, []
-                for i in run:
-                    hit = _found(_tokens(row[i]["raw"]), words, at)
-                    if hit is None:
-                        break
-                    at = hit[0]
-                    boxes.append(hit[1])
-                if len(boxes) == len(run):
-                    break
-            else:
-                continue                 # not found in the print: nothing to check with
-
-            def spans(first: list[int]) -> list[tuple[int, int]]:
-                return list(zip(first, [i - 1 for i in first[1:]] + [end - 1]))
-
-            def middle(first: list[int]) -> bool:
-                return all((border[a] + right[b]) / 2 - tol <= (x[0] + x[2]) / 2 <= (ranges[a][0] + right[b]) / 2 + tol
-                           for (a, b), x in zip(spans(first), boxes))
-            edges = [[x[0] - ranges[a][0] for (a, _), x in zip(spans(run), boxes)], [right[b] - x[2] for (_, b), x in zip(spans(run), boxes)]]
-            if middle(run) or any(max(e) <= tol and max(e) - min(e) <= tol for e in edges):
-                continue                 # in the middle of their columns, or all alike at the left or right edge
-            # shortcut: over more than 16 columns no other division is tried; search only near each heading if such tables appear
-            fits = [[run[0], *cut] for cut in itertools.combinations(range(run[0] + 1, end), len(run) - 1)
-                    if middle([run[0], *cut])] if end - run[0] <= 16 else []
-            names = " | ".join(row[i]["raw"] for i in run)
-            if len(fits) == 1:
-                cells = [row[i] for i in run]
-                for i in run:
-                    row[i] = None
-                for i, c in zip(fits[0], cells):
-                    row[i] = c
-                flags.append(f"group headings {names}: columns corrected to where they are printed")
-            else:
-                off |= {(k, i) for (a, b), x in zip(spans(run), boxes) for i in range(a, b + 1)
-                        if min(x[2], right[i]) <= max(x[0], border[i])}
-                flags.append(f"group headings {names}: it is not certain which columns they cover; left off where they are not printed above")
-        above |= {i for i, c in enumerate(row) if c is not None and c["raw"]}
-    return head, off, flags
 
 
 def _heading_line_again(lines: list[dict]) -> bool:
@@ -1966,6 +1913,7 @@ def _join_over_pages(doc: D.Document) -> None:
     """The last table of a page and the first of the next are one table when the same headings are printed, only page
     furniture stands between them, the lower part has no title of its own, and its total (if any) is the sum of both.
     Sets continuation_of and joined; what is not certain stays a hint or is not linked, with a flag."""
+    from ticketgate import group_heads as H
     from ticketgate.chunking import page_titles
     titles = page_titles(doc)
     chain: list[D.TableData] = []       # the table so far, first page first
@@ -1995,6 +1943,10 @@ def _join_over_pages(doc: D.Document) -> None:
         if any(o.label != "no_layout_region" for o in gap) or title and t.title != a.title and "continued" not in title:
             unlink(t, None)              # something else is printed between them, or a title of its own
             return False
+
+        def rows(parts: list[D.TableData]) -> list[D.Row]:
+            return [r for x in parts for r in x.readings[x.primary].rows]
+        ended = bool(ra.rows) and D.clean_text(ra.rows[-1].label).lower().startswith("total")
         wa, wb = _heading_words([ra.label_header, *ra.columns]), _heading_words([rb.label_header, *rb.columns])
         cols = [(x, y, _heading_words([x]), _heading_words([y])) for x, y in zip(ra.columns, rb.columns)]
         if gap or not (ra.headers_complete and rb.headers_complete and wa == wb and a.unit == t.unit
@@ -2010,10 +1962,10 @@ def _join_over_pages(doc: D.Document) -> None:
             if t.continuation_of:
                 t.flags.append("not joined: " + ("other text is printed between the two" if gap else
                                                  "the headings of the two were not read the same"))
+            if not gap and t.continuation_of == a.table_key and len(ra.columns) == len(rb.columns) and not ended \
+                    and _total_over_pages(rows(chain), rb)[0] in ("both", "none"):
+                H.carry(a, t, last[0].physical)
             return False
-
-        def rows(parts: list[D.TableData]) -> list[D.Row]:
-            return [r for x in parts for r in x.readings[x.primary].rows]
         said, n = _total_over_pages(rows(chain), rb)
         cut = next((k for k in range(1, len(chain)) if _total_over_pages(rows(chain[k:]), rb)[0] == "both"), 0) \
             if said == "differs" else 0
@@ -2021,7 +1973,6 @@ def _join_over_pages(doc: D.Document) -> None:
             unlink(chain[cut], f"not joined with {chain[cut - 1].table_key}: the total on a later page leaves its rows out")
             chain = chain[cut:]
             said, n = _total_over_pages(rows(chain), rb)
-        ended = bool(ra.rows) and D.clean_text(ra.rows[-1].label).lower().startswith("total")
         why = {"differs": "a total row does not equal the rows of both", "own": "its total covers its own rows only",
                "none": "the table before ends with its total" if ended else ""}[said] if said != "both" else ""
         if why:

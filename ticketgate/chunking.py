@@ -209,6 +209,11 @@ def table_chunks(ticket_id, part_id, part_sha, doc: D.Document, page: D.Page,
                  "headers_complete": prim.headers_complete, "heading_chain": list(heading_chain or [])}
     section = ("Section: " + " > ".join(heading_chain)) if heading_chain else None
     unit_txt = t.unit_raw or t.unit or "not stated"
+    if t.names_from and (t.unit_source or "").startswith("carried over"):
+        unit_txt += f" ({t.unit_source}, not printed here)"
+    # what is known of the column names besides the names themselves
+    about = [f[0].upper() + f[1:] for f in flags if f.startswith("column names carried over")
+             or f.startswith(("group headings ", "several columns are named")) and "not certain" in f]
     cols = [_col_name(prim, i) for i in range(len(prim.columns))]
     sel_txt = (f"selected reading: {t.selected}" if t.selected else
                "no reading selected (readings disagree or both fail); "
@@ -224,6 +229,7 @@ def table_chunks(ticket_id, part_id, part_sha, doc: D.Document, page: D.Page,
         head.append(f"Continues table {t.continuation_of} ({t.joined})" if t.joined else
                     f"Possibly continues table {t.continuation_of}")
     head += [f[0].upper() + f[1:] for f in t.flags if f.startswith(("possibly continued by ", "not joined with "))]
+    head += about
     lines = list(head)
     lines.append(f"Rows ({t.primary} reading):")
     diffs = []
@@ -269,6 +275,7 @@ def table_chunks(ticket_id, part_id, part_sha, doc: D.Document, page: D.Page,
               f"Unit: {unit_txt}"]
         if section:
             rl.insert(2, section)
+        rl += about
         for c, cell in enumerate(r.cells):
             rl.append(f"{_col_name(prim, c)}: {_cell_text(cell)}")
         alt_vals = None
