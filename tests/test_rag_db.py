@@ -98,6 +98,11 @@ def test_rebuild_reuses_identical_document_and_seals_new_build(rag, worker_conn)
     assert str(latest) == rep["m6_store"]["build_id"]
 
 
+def test_chunks_carry_the_stored_page_count_of_their_attachment(rag, worker_conn):
+    got = {(c["kind"] == "email_message", c["document_pages"]) for c in _retriever(worker_conn, rag, "synthetic").chunks().values()}
+    assert got == {(True, None), (False, 3)}
+
+
 # --- access ------------------------------------------------------------------------
 
 @pytest.mark.parametrize("table", RAG_TABLES)

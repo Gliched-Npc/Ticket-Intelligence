@@ -59,6 +59,7 @@ FLAG_ASKS = "not every ask is supported: status downgraded from answered to part
 NOTE_REPEATED_COLUMN = "the extracted table repeats the column name"
 PROBLEM_NO_EVIDENCE = "the answer gives no cited evidence for this part of the question"
 FLAG_WRONG_SIZE = "the answer gives a table's number in another unit: status downgraded from answered to partly"
+WRONG_CURRENCY = "wrong currency"
 FLAG_NO_CLAIM = "no claim could be verified against its quote: downgraded to abstain"
 FLAG_DASH = "a cell printed as a dash or left empty is stated as a number or zero"
 FLAG_CONFLICT = "source conflict reported"
@@ -361,9 +362,9 @@ def _cell_readings(chunk: dict, value: Decimal) -> list[dict]:
 
 # --- calculations (rule 4) ------------------------------------------------------
 
-def compute_spec(calc: dict, cites: list[str], cited_chunks: dict) -> dict:
+def compute_spec(calc: dict, cites: list[str], cited_chunks: dict, amounts: dict | None = None) -> dict:
     """One canonical calculation. Returns a record with problems, the exact
-    result, the rendered text and the unit used."""
+    result, the rendered text and the unit used. amounts: label -> _Ctx.amounts."""
     op = calc["operation"]
     rec = {"description": calc["description"], "operation": op, "operands": [],
            "model_result": calc["result"], "python_result": None, "python_result_exact": None,
@@ -379,7 +380,7 @@ def compute_spec(calc: dict, cites: list[str], cited_chunks: dict) -> dict:
     elif sorted(got) != sorted(roles):
         rec["problems"].append(f"{op} needs exactly the roles {list(roles)}, got {got}")
     vals: dict[str, list] = {}
-    scales = []
+    scales, money = [], []                   # money: the currencies the evidence gives each operand
     for o in calc["operands"]:
         v = parse_operand(o["value"])
         entry = {"role": o["role"], "value": o["value"], "chunk": o["chunk"],
@@ -408,6 +409,14 @@ def compute_spec(calc: dict, cites: list[str], cited_chunks: dict) -> dict:
                                            f"table says {cu!r}; the table's unit is used")
             elif mu:
                 entry["unit"], entry["unit_source"] = mu, "model (chunk states none)"
+            if v is not None and amounts is not None:
+                n = next(x for x in numbers_in(join_spaced(o["value"].strip())) if x["value"] is not None)
+                money.append(_stated_currencies(n, None, amounts[o["chunk"]]))
+                said = {_amount_currency(n, join_spaced(o["value"].strip()))} | ({None} if cu else _currencies_in(mu))
+                for x in sorted(said - {None}):
+                    if _contradicts(x, money[-1]):
+                        rec["problems"].append(f"{WRONG_CURRENCY}: operand {o['value']!r} is given in {x}, but "
+                                               f"{o['chunk']} gives it in {' and '.join(sorted(money[-1] - {None}))}")
         if v is None:
             rec["problems"].append(f"operand {o['value']!r} is not a single number")
         vals.setdefault(o["role"], []).append(v)
@@ -429,6 +438,10 @@ def compute_spec(calc: dict, cites: list[str], cited_chunks: dict) -> dict:
         target = min(known, key=lambda s: s[1])
         if len(known) < len(scales) and op in ("sum", "difference", "percentage_change"):
             rec["problems"].append("an operand has no unit while others do: units assumed equal")
+    sure = {next(iter(m)) for m in money if len(m) == 1} - {None, UNCLEAR}
+    if len(sure) > 1 and op != "ratio":
+        rec["problems"].append(f"mixed currencies {sorted(sure)}: not computed")
+        return rec
     factors = []
     for o, sc in zip(rec["operands"], scales):
         if sc is not None and target is not None and sc[0] == target[0] and sc[1] != target[1]:
@@ -476,6 +489,8 @@ def compute_spec(calc: dict, cites: list[str], cited_chunks: dict) -> dict:
     rec["python_result_exact"] = str(r)
     rec["python_result"] = fmt(r, places)
     rec["unit"] = unit
+    if op in ("sum", "difference") and len(sure) == 1:
+        rec["currency"] = next(iter(sure))
     rec["rendered"] = (f"{rec['description']}: {rec['python_result']}"
                        + ("%" if unit == "%" else (f" {unit}" if unit else ""))
                        + (f" (operands converted: {'; '.join(rec['conversions'])})" if rec["conversions"] else ""))
@@ -769,6 +784,8 @@ class _Ctx:
             pr = m["parent_message_ref"] if "parent_message_ref" in m else None
             self.parent[m["id"]] = ref_to_id[pr] if pr in ref_to_id else None
         self.group_tables = D.group_tables(pack.chunks)
+        self._amounts: dict[str, list[tuple]] = {}
+        self.computed: list[tuple] = []          # the results of the calculations, in the same form
         self.rows_by_table: dict[str, list[dict]] = {}
         for ch in pack.chunks.values():
             if ch["kind"] == "table_row" and "table_chunk_id" in ch["meta"]:
@@ -809,6 +826,19 @@ class _Ctx:
         if ch["kind"] == "table_row":
             return [ch]
         return list(self.rows_by_table[ch["chunk_id"]]) if ch["chunk_id"] in self.rows_by_table else []
+
+    def amounts(self, label: str) -> list[tuple]:
+        """Every number of a cited item with the size and the currency it is printed in (see _text_amounts)."""
+        if label not in self._amounts:
+            ch = self.chunk_of(label)
+            out = _text_amounts(self.text_of(label))
+            if ch is not None and ch["kind"] in ("table", "table_row"):       # a bare number of a table is read as its cell
+                out = [x for x in out if x[2]]
+                for row in self.table_rows(ch):
+                    for cell in _cells(row):
+                        out += _cell_amounts(cell["raw"], cell["column"], row)
+            self._amounts[label] = out
+        return self._amounts[label]
 
 
 _SUPERSCRIPT_TR = str.maketrans("¹²³⁴⁵⁶⁷⁸⁹⁰", "1234567890")
@@ -1032,7 +1062,7 @@ def _check_cell(cl: dict, ch: dict, ctx: _Ctx, value_raw: str, rec: dict) -> Non
         p.append(f"value {value_raw!r} is not the stored cell value {cell['raw']!r}")
 
 
-_PAGE_VALUE = re.compile(r"^(?:(printed|physical|pdf)\s+)?(?:page\s+|p\.\s*)?([0-9]+|[ivxlcdm]+)\.?$", re.I)
+_PAGE_VALUE = re.compile(r"^(?:(printed|physical|pdf)\s+)?(?:page\s+|p\.\s*)?([0-9]+|[ivxlcdm]+)(?:\s*(?:of|/)\s*([0-9]+))?\.?$", re.I)
 
 
 def _check_page(cl: dict, c: str, ctx: _Ctx, rec: dict) -> None:
@@ -1052,6 +1082,9 @@ def _check_page(cl: dict, c: str, ctx: _Ctx, rec: dict) -> None:
     m = _PAGE_VALUE.match(norm_quote(value))
     if not m:
         p.append(f"page {value!r} is not a page number")
+        return
+    if m.group(3) and int(m.group(3)) != A.page_count(ch):
+        p.append(f"page {value!r}: the attachment has {A.page_count(ch) or 'no known number of'} pages")
         return
     which, num = (m.group(1) or "").casefold(), m.group(2).casefold()
     if "joined_from" in ch["meta"]:      # a table over several pages is on each of them
@@ -1180,6 +1213,112 @@ def _said_in(n: dict, text: str, unit: tuple[str, Decimal, str]) -> str:
                       and unit_scale(elsewhere)[1] == unit[1]) else "none"
 
 
+# --- currencies ---------------------------------------------------------------------
+
+UNCLEAR = "unclear"
+_CUR_SIGN = re.compile(r"[£$€¥₹]|\b(?:gbp|usd|eur|jpy|chf|inr)\b", re.I)
+# "59 billion pounds", "59bn US dollars", "3,922 £m"; a sign before the next number is that number's own ("59 £60").
+_CUR_AFTER = re.compile(r"[\s-]?(?:(?:bn|mn|m|k|tn|thousand|million|billion|trillion)\b[\s-]?)?(?:us[\s-]?)?"
+                        r"([£$€¥₹]|(?:gbp|usd|eur|jpy|chf|inr|pounds?|dollars?|euros?|yen|rupees?)\b)(?!\s?(?!000)\d)", re.I)
+
+
+def _currencies_in(text: str | None) -> set[str]:
+    t = norm_quote(text or "").lower()
+    return {name for name, rx in _CURRENCY_PATTERNS if rx.search(t)}
+
+
+def _signs_in(text: str | None) -> set[str]:
+    """Currencies written as a sign or a code; "Euro area" and "pounds lost" are words in a name."""
+    return _currencies_in(" ".join(_CUR_SIGN.findall(norm_quote(text or ""))))
+
+
+def _amount_currency(n: dict, text: str) -> str | None:
+    """The currency written with this very amount, before or after it; None when there is none or two."""
+    if n["suffix"] == "%":
+        return None
+    before = _CUR_SIGN.search(n["raw"]) or _UNIT_PREFIX_CUR.search(text[max(0, n["start"] - 6):n["start"]])
+    after = _CUR_AFTER.match(text, n["end"])
+    found = _currencies_in(before.group(0) if before else "") | _currencies_in(after.group(1) if after else "")
+    return found.pop() if len(found) == 1 else None
+
+
+def _text_amounts(text: str) -> list[tuple]:
+    """(value, size or None if not known, currency, None or UNCLEAR) of every number in a text."""
+    t = norm_quote(text)
+    out = []
+    for n in numbers_in(t):
+        if n["value"] is not None:
+            u = _token_unit_scale(t, n)
+            out.append((n["value"], u[1] if u else Decimal(1), _amount_currency(n, t)))
+    return out
+
+
+def _cell_currency(column: str, row: dict) -> str | None:
+    """The currency a table states for the bare numbers of a column: the column's own, else the table's.
+    UNCLEAR when another column has its own, or the row or column names another currency ("US dollar loans" in £m)."""
+    label = row["meta"]["row_label"] or ""
+    if _OWN_MEASURE.search(label) or _OWN_MEASURE.search(column):
+        return None
+    own = _signs_in(column)
+    if not own:
+        own = _currencies_in(_unit_of(row)) or _signs_in(row["meta"]["title"] if "title" in row["meta"] else "")
+        if own and any(_signs_in(x["column"]) for x in _cells(row)):
+            return UNCLEAR
+    if not own:
+        return None
+    named = own | _currencies_in(f"{column} {label}")
+    return named.pop() if len(named) == 1 else UNCLEAR
+
+
+def _cell_amounts(raw: str | None, column: str, row: dict) -> list[tuple]:
+    """_text_amounts of a table cell; a cell that is only a number takes the size and currency of its table."""
+    out = _text_amounts(raw or "")
+    if re.search(r"[%A-Za-z]", raw or ""):
+        return out
+    unit = _cell_unit({"column": column, "stored": raw or "", "row_label": row["meta"]["row_label"]}, row)
+    return [(v, unit[1] if unit else None, cur or _cell_currency(column, row)) for v, _, cur in out]
+
+
+def _stated_currencies(n: dict, size: Decimal | None, amounts: list[tuple]) -> set:
+    """The currencies (None: not stated) of the amounts that n, written at a size, repeats or rounds.
+    A size of None on either side fits any; an amount written with no size fits the same digits."""
+    exact, rounded = set(), set()
+    for v, f, cur in amounts:
+        if size is None or f is None or f == size or (size == 1 and v == n["value"]):
+            scaled = v
+        else:
+            scaled = v * f / size
+        if scaled == n["value"]:
+            exact.add(cur)
+        elif _rounds_to(n, scaled):
+            rounded.add(cur)
+    return exact or rounded
+
+
+def _contradicts(said: str, stated: set) -> bool:
+    return bool(stated - {None}) and not stated & {said, UNCLEAR}
+
+
+def _currency_check(n: dict, text: str, *pools: list[tuple]) -> tuple[str | None, set]:
+    """(currency stated with n, the currencies of the first evidence that has this amount)."""
+    said = _amount_currency(n, text)
+    if said is None:
+        return None, set()
+    u = _token_unit_scale(text, n)
+    return said, next((s for p in pools if (s := _stated_currencies(n, u[1] if u else Decimal(1), p))), set())
+
+
+def _currency_problem(n: dict, text: str, stated: set) -> str:
+    return f"{_with_unit(text, n)}, but the evidence gives this amount in {' and '.join(sorted(stated - {None}))}"
+
+
+def _is_page_count(n: dict, text: str, chunks: list[dict]) -> bool:
+    """n is written as the page count of one of these chunks' attachment ("page 12 of 12", "a 12-page report")."""
+    return any(A.page_count(ch) == n["value"] for ch in chunks) and (
+        re.match(r"[\s-]*(?:(?:physical|pdf)\s+)?pages?\b", text[n["end"]:], re.I) is not None
+        or re.search(r"\bpages?\s*\(?\d+\)?\s*(?:of|/)\s*$", text[:n["start"]], re.I) is not None)
+
+
 def check_claim(cl: dict, ctx: _Ctx, computed: list) -> dict:
     """One claim: its citation, its verbatim quote (holding the claimed value
     or label), its numbers, its table cell and, for an email message, the
@@ -1294,8 +1433,23 @@ def check_claim(cl: dict, ctx: _Ctx, computed: list) -> dict:
         if unit is not None and n["value"] in stored and _said_in(n, stated, unit) == "other":
             p.append(f"the claim states {_with_unit(stated, n)}, but the cell {rec['cell']['stored']} is in {unit[2]}")
             continue
-        if not _number_supported(n, qkeys, qvals, computed):
+        if not _number_supported(n, qkeys, qvals, computed) and not _is_page_count(n, stated, [ch] if ch else []):
             p.append(f"the claim states {n['raw']}, which is not in its quote")
+    # a stated currency against the one its evidence states: the checked cell, else the quote, else the cited item
+    cell_pool = _cell_amounts(rec["cell"]["stored"], rec["cell"]["column"], ctx.pack.chunks[rec["cell"]["chunk_id"]]) \
+        if cell_ok else []
+    quote_pool = [x for x in _text_amounts(q) if x[2]] if not qp else []
+    done = set()
+    for t in (norm_quote(join_spaced(value)) if vt != "page" else "", stated):
+        for n in _quantities(t):
+            said, found = _currency_check(n, t, cell_pool, quote_pool, ctx.amounts(c), ctx.computed)
+            if said is None or (n["value"], said) in done:
+                continue
+            done.add((n["value"], said))
+            if _contradicts(said, found):
+                p.append(f"{WRONG_CURRENCY}: the claim states {_currency_problem(n, t, found)}")
+            elif found - {None} != {said}:
+                rec["notes"].append(f"currency of {n['raw']} not checked: the evidence does not state one for sure")
     # attribution of email text (A5)
     if c in ctx.msgs:
         m = ctx.msgs[c]
@@ -1391,7 +1545,7 @@ def _claim_matches_clean_calc(r: dict, clean_calcs: list[dict]) -> dict | None:
     if not clean_calcs:
         return None
     for pr in r["problems"]:
-        if ("not an id in the prompt" in pr or "attributed to the message" in pr
+        if ("not an id in the prompt" in pr or pr.startswith(WRONG_CURRENCY) or "attributed to the message" in pr
                 or "sender" in pr or "date" in pr or FLAG_DASH in pr):
             return None
     cl = r["claim"]
@@ -1549,6 +1703,10 @@ def check_conflicts(a: dict, ctx: _Ctx) -> tuple[list[dict], list[str], list[str
             vals[side] = vq[0]
             if ("num", vq[0]["value"]) not in {("num", n["value"]) for n in _quantities(q)}:
                 probs.append(f"side {side}: value {v!r} is not in its quote")
+            t = norm_quote(join_spaced(v))
+            said, found = _currency_check(vq[0], t, [x for x in _text_amounts(q) if x[2]], ctx.amounts(c))
+            if said is not None and _contradicts(said, found):
+                probs.append(f"side {side}: {WRONG_CURRENCY}: {_currency_problem(vq[0], t, found)}")
             if ("num", vq[0]["value"]) not in ans_keys:
                 probs.append(f"side {side}: value {v!r} is not reported in the answer text")
             if c not in cites:
@@ -2136,14 +2294,18 @@ def verify_answers(obj: dict, pack: A.Pack, prompt: str, *, reduced: set, fallba
         # 4. calculations
         calcs = []
         computed_exact: list[Decimal] = []
+        amounts = {c: ctx.amounts(c) for c in cites}
         for k, calc in enumerate(a["calculations"]):
-            rec = compute_spec(calc, cites, cited_chunks)
+            rec = compute_spec(calc, cites, cited_chunks, amounts)
             rec["sign_differs"] = False
             for p in rec["problems"]:
                 flags.append(f"calculation {k + 1}: {p}")
             if rec["python_result_exact"] is not None:
                 r = Decimal(rec["python_result_exact"])
                 computed_exact.append(r)
+                cu = unit_scale(rec["unit"])
+                ctx.computed.append((abs(r), cu[1] if cu else None, rec["currency"] if "currency" in rec else
+                                     next(iter(s)) if len(s := _currencies_in(rec["unit"])) == 1 else None))
                 if rec["matches_model"] is False:
                     flags.append(f"calculation {k + 1}: model result {calc['result']!r} differs from "
                                  f"Python {rec['python_result']}; Python's result is shown")
@@ -2244,9 +2406,17 @@ def verify_answers(obj: dict, pack: A.Pack, prompt: str, *, reduced: set, fallba
         plain |= {v for v, _, u in computed_with_units if u is not None
                   and any(cu is not None and u[1] != cu[1] for us in (cell_units, row_units) if v in us for cu in us[v])}
         plain |= {v * u[1] for v, us in cell_units.items() for u in us if u[1] != 1}
-        no_unit, wrong_size, sizes = {}, False, []
+        no_unit, wrong_size, wrong_currency, sizes = {}, False, False, []
+        printed = [x for c in cites for x in amounts[c]] + ctx.computed
+        asked = _text_amounts(q["quote"])
         for n in numbers_in(masked):
             if n["value"] is None:
+                continue
+            said, found = _currency_check(n, a["answer"], printed)
+            if said is not None and _contradicts(said, found) and (n["value"], said) not in {(v, cur) for v, _, cur in asked}:
+                flags.append(f"{WRONG_CURRENCY}: the answer states {_currency_problem(n, a['answer'], found)}")
+                unsupported.append(_with_unit(a["answer"], n))
+                wrong_currency = True
                 continue
             if n["value"] in cell_units:
                 said = {_said_in(n, a["answer"], u): u for u in cell_units[n["value"]]}
@@ -2264,7 +2434,8 @@ def verify_answers(obj: dict, pack: A.Pack, prompt: str, *, reduced: set, fallba
                     and _missing_size(n, a["answer"], row_units[n["value"]]):
                 no_unit[n["num_raw"]] = row_units[n["value"]][0][2]
             key = ("num", n["value"])
-            if key in cited_keys or key in q_keys or key in computed_keys:
+            if key in cited_keys or key in q_keys or key in computed_keys \
+                    or _is_page_count(n, a["answer"], list(cited_chunks.values())):
                 continue
             src = next((raw for v, raw, _ in cited_nums if _rounds_to(n, v)), None)
             if src is None:
@@ -2298,6 +2469,9 @@ def verify_answers(obj: dict, pack: A.Pack, prompt: str, *, reduced: set, fallba
             flags.append(f"number not in any cited chunk: {u}")
         if wrong_size and a["status"] == "answered":
             flags.append(FLAG_WRONG_SIZE)
+            a["status"] = "partly"
+        if wrong_currency and a["status"] == "answered":
+            flags.append(f"{WRONG_CURRENCY}: status downgraded from answered to partly")
             a["status"] = "partly"
         a["numbers_unsupported"] = unsupported
         a["numbers_rounded"] = rounded
