@@ -163,6 +163,32 @@ def read_sideways(pipe, up, lines):
     return 2
 
 
+def read_swallowed(pipe, up, lines):
+    """The word finder sometimes takes a whole chart or picture for one giant word and loses the words in it. Such a box is
+    cut out and read again on its own, enlarged; what is found there that no other line has is added, the giant dropped."""
+    import numpy as np
+    if not lines:
+        return 0
+    high, calls = float(np.median([l["box"][3] - l["box"][1] for l in lines])), 0
+    for big in [l for l in lines if l["score"] < 0.8 and min(l["box"][3] - l["box"][1], l["box"][2] - l["box"][0]) > 4 * high]:
+        x, y = max(0, int(big["box"][0]) - 10), max(0, int(big["box"][1]) - 10)
+        cut = up.crop([x, y, int(big["box"][2]) + 10, int(big["box"][3]) + 10])
+        got = lines_from_ocr(list(pipe.paddlex_pipeline.general_ocr_pipeline.predict(
+            np.asarray(cut.resize((2 * cut.width, 2 * cut.height)))[:, :, ::-1].copy(), return_word_box=True, use_doc_orientation_classify=False,
+            use_doc_unwarping=False, use_textline_orientation=False))[0]); calls += 1
+        def back(b):
+            return [b[0] / 2 + x, b[1] / 2 + y, b[2] / 2 + x, b[3] / 2 + y]
+        others = [l for l in lines if l is not big]
+        new = [dict(g, box=back(g["box"]), words=[dict(w, box=back(w["box"])) for w in g["words"]]) for g in got
+               if g["score"] >= 0.8 and g["text"].strip() and g["box"][3] - g["box"][1] < 8 * high]
+        new = [g for g in new if not any(T.inside([*g["box"]], o["box"], slack=4) or T.inside([*o["box"]], g["box"], slack=4) for o in others)]
+        if new or big["score"] < 0.5:
+            lines[:] = others + new
+    for i, l in enumerate(lines):
+        l["id"] = i
+    return calls
+
+
 def text_in(lines, box):
     return " ".join(l["text"] for l in sorted((l for l in lines if T.inside(l["box"], box)), key=lambda l: (l["box"][1], l["box"][0])))
 
@@ -221,6 +247,7 @@ def process(page_no, run, pdf, pipe, clf, vs, base):
         str(up_png), return_word_box=True, use_doc_orientation_classify=False, use_doc_unwarping=False,
         use_textline_orientation=False))[0]; calls += 1
     lines = lines_from_ocr(ocr)
+    calls += read_swallowed(pipe, up, lines)
     calls += read_sideways(pipe, up, lines)
     if regions is not None and fix is None:
         lines = merge_text_layer(lines, regions, C.read_json(pdir / "text_layer.json"))

@@ -75,3 +75,21 @@ def test_bracketed_counts_are_values_and_a_unit_is_none():
 def test_values_in_the_column_names_fail_a_reading():
     assert T.values_in_headings(["55–60 (75-80)", "2024-25", "Within 1 year", "31 March 2025", None]) == ["55–60 (75-80)"]
     assert "no value stands in its column names" in audit.RULE
+
+
+def test_the_line_under_a_heading_gives_its_columns():
+    import numpy as np
+    import tables_rebuild as T
+    from ticketgate import group_heads as H
+    gray = np.full((200, 700), 255, np.uint8)
+    gray[40:42, 150:390] = 30                    # under "Company", over three columns
+    gray[40:42, 440:690] = 30
+    gray[70:72, 0:700] = 30                      # as wide as the table: no heading's line
+    rules = T.head_rules(gray, [0, 0, 700, 200], 90)
+    assert [[r[0], r[2]] for r in rules] == [[150, 390], [440, 690]]
+    c = lambda t: {"raw": t, "kinds": ["text"]} if t else None
+    head = [[c("Company"), None, None, c("Group"), None, None], [c(x) for x in ("Pipes", "Works", "Offices", "Labs", "Ventures", "Total")]]
+    line = [{"text": t, "box": [x, 15, x + 70, 33], "words": [{"text": t, "box": [x, 15, x + 70, 33]}]} for t, x in (("Company", 285), ("Group", 585))]
+    ranges = [[160, 200], [240, 290], [330, 380], [450, 500], [550, 590], [640, 685]]
+    out, off, said = H.over_columns(head, line, ranges, rules)
+    assert H.spread(out)[0] == ["Company"] * 3 + ["Group"] * 3 and not off and not said

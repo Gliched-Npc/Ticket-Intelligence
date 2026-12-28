@@ -72,7 +72,7 @@ def test_a_reading_the_page_contradicts_is_none(a, b):
 def test_bars_without_numbers_are_measured_and_a_wrong_estimate_is_none():
     img, lines = _bars(A, B, printed=False)
     got = K.check(_read([125, 85, 140, 165], [65, 110, 95, 40]), BOX, lines, img)
-    assert got["how"] == "measured" and _texts(got)[0] == ["about 125", "about 65"]
+    assert got["how"] == "measured" and _texts(got) == [["about 124", "about 64"], ["about 88", "about 112"], ["about 140", "about 96"], ["about 166", "about 38"]]      # what the page shows, not the guess
     assert K.check(_read([60, 85, 200, 165], [65, 160, 95, 90]), BOX, lines, img) is None
 
 
@@ -100,3 +100,10 @@ def test_bars_in_another_shade_than_the_legend_are_measured_not_taken_as_no_bar(
     colours = [(180, 30, 30), (208, 208, 208)]
     assert K._shade(img, at, step, colours, 1, edge) == (157, 157, 157)
     assert K._shade(np.full_like(img, 255), at, step, colours, 1, edge) is None
+
+
+def test_the_colour_of_a_blurred_legend_mark_is_its_body():
+    img = np.full((60, 200, 3), 255, np.uint8)
+    img[17:43, 37:63] = (228, 245, 244)          # the rim a scan leaves around the mark
+    img[20:40, 40:60] = (47, 127, 121)
+    assert K._swatch(img, [70, 18, 120, 42]) == ((47, 127, 121), False)

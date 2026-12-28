@@ -58,7 +58,7 @@ def test_sideways_words_that_are_not_beside_the_names_are_left_alone():
 def test_a_unit_in_the_name_column_goes_behind_the_name():
     cols, rows = [None, "2023-24", "2024-25"], [_row("m³", "Water consumption", "11", "12"), _row("", "Water per person", "9", "2")]
     assert S.outer_names(cols, None, rows)
-    assert cols == ["2023-24", "2024-25"] and [r["label"] for r in rows] == ["Water consumption (m³)", "Water per person"]
+    assert cols == ["2023-24", "2024-25"] and [r["label"] for r in rows] == ["Water consumption (m³)", "Water per person (m³)"]
 
 
 def test_real_row_names_with_a_text_column_stay():
@@ -82,3 +82,10 @@ def test_tables_with_a_blank_row_and_headings_of_their_own_are_split():
 def test_a_blank_row_inside_one_table_does_not_split_it():
     rows = [_row("", "2024", "2023"), _row("Salary", "10", "9", y=50), _row("", None, None), _row("Bonus", "5", "3", y=110)]
     assert len(S.blank_row_parts(_region(rows), [], [0, 0, 300, 130])) == 1
+
+
+def test_an_outer_name_over_several_rows_holds_until_the_next_and_for_its_total():
+    cols = [None, "2025"]
+    rows = [_row("Tonnes of carbon", "Gas boilers", "11"), _row("", "Vans", "9"), _row("Total emissions", None, "20"), _row("£ thousand", "Bills", "7")]
+    assert S.outer_names(cols, None, rows)
+    assert [r["label"] for r in rows] == ["Gas boilers (Tonnes of carbon)", "Vans (Tonnes of carbon)", "Total emissions (Tonnes of carbon)", "Bills (£ thousand)"]

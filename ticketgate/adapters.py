@@ -1430,7 +1430,7 @@ class FrozenRunAdapter:
                 head = _fit_header_to_body(head, body_w)
                 n2 = body_w              # the cut columns hold no body value
             ranges2 = next((x for x in (ranges1, ranges) if len(x) == n2), None) or H.printed_columns(rows2[head_n:], list(lines), n2)
-            head, off, said = H.over_columns(head, list(lines), ranges2)
+            head, off, said = H.over_columns(head, list(lines), ranges2, t["stage1"]["head_rules"] if "head_rules" in t["stage1"] else [])
             body, moved = _names_beside_their_rows(rows2[head_n:], lines)
             flags += said + moved + N.names_elsewhere(body, list(lines))
             cols2: list[str | None] = [None] * n2
@@ -1444,7 +1444,7 @@ class FrozenRunAdapter:
                 if len(own) > 2 and _tokens(own[-1]) == ["total", *_tokens(own[0])]:
                     cols2[i] = own[-1]
             lh = " ".join(r["label"] for r in rows2[:head_n] if r["label"]) or None
-            if SN.outer_names(cols2, lh, body):
+            if SN.outer_names(cols2, lh, body, list(lines)):
                 n2, ranges2 = n2 - 1, ranges2[1:] if ranges2 else ranges2
             else:
                 flags += SN.sideways(body, list(lines))

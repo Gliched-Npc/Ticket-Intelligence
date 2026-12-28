@@ -19,22 +19,31 @@ def _named(name: str, more: str) -> str:
     return f"{name} ({more})" if more and more.lower() not in name.lower() else name
 
 
-def outer_names(columns: list[str | None], label_header: str | None, rows: list[dict]) -> bool:
-    """Rows named "m³ | Water consumption | 11,603": the name goes to the name column, the outer one behind it."""
+_TOTAL = re.compile(r"\W*(?:sub-?|grand |gross |net )?total\b", re.I)
+
+
+def outer_names(columns: list[str | None], label_header: str | None, rows: list[dict], lines: list[dict] = ()) -> bool:
+    """Rows named "m³ | Water consumption | 11,603" or "Tonnes | Gas boilers", then "| Vans": the name goes to the name
+    column, the outer one, which holds until the next, behind it. A total names itself in the outer column."""
     if len(columns) < 2 or columns[0] or label_header or not rows:
         return False
     names = [r["reading_by_x"][0] if r["reading_by_x"] else None for r in rows]
     labels = [(r["label"] or "").strip() for r in rows]
-    if any(c is None or "text" not in c["kinds"] or not re.search(r"[^\W\d_]{3}", c["raw"]) for c in names) \
-            or not any(labels) or max(map(len, labels)) > 12:
+    if any(not c and not label for c, label in zip(names, labels)) \
+            or any(c is not None and ("text" not in c["kinds"] or not re.search(r"[^\W\d_]{3}", c["raw"])) for c in names) \
+            or any(c is None and not _TOTAL.match(label) for c, label in zip(names, labels)):
         return False
+    outer = [label for c, label in zip(names, labels) if c is not None and label]
+    printed = {" ".join(l["text"].split()).lower() for l in lines if "sideways" in l}
+    spans_rows = any(c is not None and not label for c, label in zip(names, labels)) and names[0] is not None and labels[0]
+    if not outer or not (max(map(len, outer)) <= 12 or spans_rows or all(x.lower() in printed for x in outer)):
+        return False
+    now = ""
     for r, c, label in zip(rows, names, labels):
-        r["label"], r["reading_by_x"] = _named(c["raw"], label), r["reading_by_x"][1:]
+        now = label if c is not None and label else now if c is None or spans_rows else ""
+        r["label"], r["reading_by_x"] = _named(c["raw"] if c is not None else label, now), r["reading_by_x"][1:]
     del columns[0]
     return True
-
-
-_TOTAL = re.compile(r"\W*(?:sub-?|grand |gross |net )?total\b", re.I)
 
 
 def sideways(rows: list[dict], lines: list[dict]) -> list[str]:

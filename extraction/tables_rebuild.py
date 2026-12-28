@@ -154,6 +154,30 @@ def _split_glued(tok):
     return out
 
 
+def head_rules(gray, box, bottom):
+    """[[x0, y, x1]] of the short level lines printed between the headings of a table: the line under a heading shows which
+    columns it stands over. Lines as wide as the table say nothing. bottom: where the values begin."""
+    import numpy as np
+    x0, y0, x1, y1 = int(box[0]), int(box[1]), int(box[2]), int(min(bottom, box[3]))
+    part = gray[y0:y1, x0:x1].astype(int)
+    if part.shape[0] < 8 or part.shape[1] < 100:
+        return []
+    ink = part < np.percentile(part, 90, axis=1, keepdims=True) - 50
+    ink[1:-1] |= ink[:-2] | ink[2:]              # a line a little askew
+    out = []
+    for y in range(len(ink)):
+        at = np.flatnonzero(np.diff(np.concatenate([[0], ink[y].view(np.int8), [0]])))
+        for a, b in zip(at[::2], at[1::2]):
+            if b - a < 50 or b - a > 0.9 * (x1 - x0):
+                continue
+            same = next((r for r in out if y - r[3] <= 2 and min(b, r[2]) > max(a, r[0])), None)
+            if same:
+                same[0], same[2], same[3] = min(a, same[0]), max(b, same[2]), y
+            else:
+                out.append([a, y, b, y])
+    return [[int(a + x0), int((t + u) / 2 + y0), int(b + x0)] for a, t, b, u in out if u - t <= 8]
+
+
 def rebuild(table_box, lines, pred_html=None, gray=None):
     """gray: optional upright 150-DPI greyscale page (numpy uint8) for the empty-slot ink probe."""
     tlines = [l for l in lines if inside(l["box"], table_box)]

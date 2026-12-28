@@ -9,7 +9,7 @@ value the measurement confirms is given, as "about". What fails is not a reading
 
 check(rows, box, lines, img) -> {"axis", "series", "rows", "how", "left_over"} or None.
 """
-import re, statistics
+import math, re, statistics
 
 import tables_rebuild as T
 
@@ -132,9 +132,26 @@ def _swatch(img, name_box):
             good.append((max(r[2] for r in m), wide, tall, m))
     if not good:
         return None
-    _, wide, tall, m = max(good, key=lambda g: g[0])
+    end, wide, tall, m = max(good, key=lambda g: g[0])
+    # a scan blurs the edge of a mark into a paler rim of its own: of the marks that touch, a block is the largest one, a
+    # line the one furthest from the ground
+    def edges(q):
+        return min(r[1] for r in q), max(r[2] for r in q), q[0][0], q[-1][0]
+    a0, a1, b0, b1 = edges(m)
+    touch = [q for q in marks for c0, c1, d0, d1 in [edges(q)] if c0 <= a1 + 3 and c1 >= a0 - 3 and d0 <= b1 + 2 and d1 >= b0 - 2]
+    left, right = min(edges(q)[0] for q in touch), max(edges(q)[1] for q in touch)
+    high = max(edges(q)[3] for q in touch) - min(edges(q)[2] for q in touch) + 1
+    if right - left >= 1.2 * h and high < 0.4 * (right - left):
+        wide, tall = right - left, high
+        m = [max((r for q in touch for r in q if r[2] - r[1] >= 0.5 * wide), default=max(m, key=lambda r: r[2] - r[1]),
+                 key=lambda r: np.abs(np.median(part[r[0], r[1]:r[2]], axis=0) - ground).max())]
+    else:
+        m = max(touch, key=lambda q: sum(r[2] - r[1] for r in q))
+        wide, tall = max(r[2] for r in m) - min(r[1] for r in m), len(m)
     y, a, b = max(m, key=lambda r: r[2] - r[1])
-    return tuple(int(v) for v in np.median(part[y, a:b], axis=0)), bool(wide >= 1.2 * h and tall < 0.4 * wide)
+    line = bool(wide >= 1.2 * h and tall < 0.4 * wide)
+    seen = part[y, a:b] if line else np.concatenate([part[r[0], r[1]:r[2]] for r in m])
+    return tuple(int(v) for v in np.median(seen, axis=0)), line
 
 
 def _same(rgb, colours):
@@ -314,13 +331,14 @@ def check(rows, box, lines, img):
                 return None
             colours.append(marks[-1][0])
             thin.append(marks[-1][1])
+    legend = [b for x in series for b in find(x, words)] if len(series) > 1 else []
     tokens, prose = [], set()            # prose: a number among words ("as at 31 March 2025") is no value of the chart
     for l in inside:
         worded = len(re.findall(r"[^\W\d_]{3,}", l["text"])) > 1
         for t in T.line_tokens(l):
             for q in (T._split_glued(t) if t["kind"] == "text" else [t]):
                 v = number(q["text"])
-                if v is not None and not any(T.inside([*q["box"]], p, slack=0) for p in places):
+                if v is not None and not any(T.inside([*q["box"]], p, slack=0) for p in places + legend):
                     tokens.append((q["text"], q["box"], v))
                     if worded:
                         prose.add(id(tokens[-1]))
@@ -364,11 +382,14 @@ def check(rows, box, lines, img):
         elif unseen:
             got = [[None if j in unseen else g for j, g in enumerate(row)] for row in got]
         span = max(t[2] for t in edge) - min(t[2] for t in edge)
-        close = sum(v is not None and m is not None and abs(v - m) <= ABOUT * span for a, b in zip(values, got) for v, m in zip(a, b))
-        if close < MIN_FOUND * total:
+        apart = [abs(v - m) / span for a, b in zip(values, got) for v, m in zip(a, b) if v is not None and m is not None]
+        # the model guesses by eye: near enough shows that both speak of the same bars, and then the measured value counts
+        if sum(d <= 3 * ABOUT for d in apart) < MIN_FOUND * total or statistics.median(apart) > ABOUT:
             return None
-        cells = [[{"text": f"about {grid[i + 1][j + 1]}", "how": "measured", "sure": True}
-                  if v is not None and got[i][j] is not None and abs(v - got[i][j]) <= ABOUT * span else None
+        ten = 10 ** math.floor(math.log10(span / 80))                # said in steps of 1, 2 or 5, about 1% of the scale: no finer than it is seen
+        unit = max(u for u in (ten, 2 * ten, 5 * ten) if u <= span / 80)
+        cells = [[{"text": f"about {round(got[i][j] / unit) * unit + 0.0:.{max(0, -math.floor(math.log10(unit)))}f}", "how": "measured", "sure": True}
+                  if v is not None and got[i][j] is not None and abs(v - got[i][j]) <= 3 * ABOUT * span else None
                   for j, v in enumerate(r)] for i, r in enumerate(values)]
         how = "measured"
     elif wrong > 0.1 * total:            # the page's own colours say the series are swapped

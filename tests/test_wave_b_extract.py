@@ -316,7 +316,7 @@ def test_finalise_uses_stage2_header_rows_and_counts_columns(tmp_path):
     import tables_rebuild as T
     run = _fake_page(tmp_path, [], _grouped_table())
     tb = T.rebuild([0, 0, 460, 100], _grouped_table())
-    entry = {"table_id": 0, "box_upright_150": [0, 0, 460, 100], "word_extent_150": None, "layout_score": 0.9,
+    entry = {"head_rules": [], "table_id": 0, "box_upright_150": [0, 0, 460, 100], "word_extent_150": None, "layout_score": 0.9,
              "title": None, "unit": T.find_unit([]), "source": "ocr", "rebuild": tb,
              "decision": T.escalation(tb, C.LOW_CONF)}
     pd = C.page_dir(run, 1)

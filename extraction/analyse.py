@@ -36,7 +36,9 @@ def analyse_page(run, p):
         texts = title_like + [("table_header", hdr)] + other
         unit = T.find_unit(texts)
         dec = T.escalation(tb, C.LOW_CONF)
-        tables.append({"table_id": t["table_id"], "box_upright_150": t["box_upright_150"],
+        ys = [r["y"] for r in tb["rows"] if r["n_value_cells"]] if "rows" in tb and tb["rows"] else []
+        rules = T.head_rules(gray, t["box_upright_150"], min(ys) - 12) if ys else []
+        tables.append({"head_rules": rules, "table_id": t["table_id"], "box_upright_150": t["box_upright_150"],
                        "word_extent_150": t["word_extent_150"], "layout_score": t["layout_score"],
                        "title": title_of(title_like, regions, t["box_upright_150"]),
                        "unit": unit, "source": "ocr", "rebuild": tb, "decision": dec})
@@ -147,6 +149,7 @@ def finalise_page(run, p, stage2_all=False):
                      "stage1": {"reader": "PP-OCRv5 word boxes, columns by x-position", "rows": tb.get("rows"),
                                 "arithmetic": tb.get("arithmetic"),
                                 "header_columns_total": tb.get("header_columns_total"),
+                                "head_rules": t["head_rules"],
                                 "values_in_headings": T.values_in_headings(tb["column_header_labels"] if "column_header_labels" in tb else []),
                                 "columns_from_x_total": tb.get("columns_from_x_total"),
                                 "table_model_columns": tb.get("table_model_columns")},

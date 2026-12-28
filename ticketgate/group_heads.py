@@ -79,11 +79,12 @@ def printed_columns(rows: list[dict], lines: list[dict], width: int) -> list[lis
     return out if all(a[1] <= b[0] for a, b in zip(out, out[1:])) else []
 
 
-def over_columns(head: list[list], lines: list[dict], ranges: list) -> tuple[list[list], set[tuple[int, int]], list[str]]:
+def over_columns(head: list[list], lines: list[dict], ranges: list, rules: list = ()) -> tuple[list[list], set[tuple[int, int]], list[str]]:
     """Neighbouring group headings against where they are printed. Where the columns the reader gave them do not fit and
     exactly one other division does (every heading over the middle of its columns), that one is taken; where none does, a
     heading stays only on the columns it is printed over. Before
     that: names that repeat once per heading say it alone. ranges: the x-range of every column, or [] when not known.
+    rules: the lines printed under headings; where every heading has its own, its columns are those above the line.
     Returns the header rows, the (row, column) left off, the flags."""
     head, off, flags = [list(r) for r in head], set(), []
     width = len(head[0]) if head else 0
@@ -156,6 +157,17 @@ def over_columns(head: list[list], lines: list[dict], ranges: list) -> tuple[lis
                 for i, c in zip(where, cells):
                     row[i] = c
             read = spans(heads)
+            under = [[r for r in rules if r[0] <= (x[0] + x[2]) / 2 <= r[2] and 0 <= r[1] - x[3] + 6 <= 1.5 * (x[3] - x[1])] for x in boxes]
+            if boxes and all(len(u) == 1 for u in under):
+                mine = [[i for i in range(lo, end) if min(ranges[i][1], u[0][2]) - max(ranges[i][0], u[0][0]) > 0.5 * (ranges[i][1] - ranges[i][0])] for u in under]
+                flat = [i for m in mine for i in m]
+                if all(mine) and len(set(flat)) == len(flat) and flat == sorted(flat):
+                    before = spread(head)[k][lo:end]
+                    put([m[0] for m in mine])
+                    off |= {(k, i) for i in range(lo, end) if i not in flat}
+                    if before != [None if (k, i) in off else x for i, x in enumerate(spread(head)[k])][lo:end]:
+                        flags.append(f"group headings {names}: columns corrected to the lines printed under the headings")
+                    continue
             blocks = [(a, a + block[1] - 1) for a in first]
             group_boxes = [x for i, x in zip(heads, boxes) if i in groups]
             if first and all(border[a] <= (x[0] + x[2]) / 2 <= right[b] for (a, b), x in zip(blocks, group_boxes)):
