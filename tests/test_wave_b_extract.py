@@ -255,7 +255,7 @@ def test_one_value_column_table_is_read_not_unreadable():
     tb = T.rebuild([0, 0, 460, 100], lines)
     assert [r["label"] for r in tb["rows"]] == ["a", "b", "Total"]
     assert tb["column_header_labels"] == ["Value"] and tb["arithmetic"]["status"] == "PASS"
-    assert T.escalation(tb, 0.9)["stage2"] is False
+    assert T.escalation(tb, 0.9)["triggered"] == []
 
 
 @pytest.mark.parametrize("lines", [
@@ -349,13 +349,16 @@ def _audit_run(tmp_path, tables, lines):
 def test_audit_reading_with_no_rows_does_not_pass(tmp_path):
     import audit
     unread = {"table_id": 0, "box_upright_150": [0, 0, 10, 10], "stage2": "skipped",
-              "stage1": {"rows": None, "arithmetic": None}}
+              "stage1": {"rows": None, "arithmetic": None, "values_in_headings": []}}
     rows = _arith_rows([("a", ["1"]), ("b", ["2"])])
     read = {"table_id": 1, "box_upright_150": [0, 0, 10, 10], "stage2": "skipped",
             "stage1": {"rows": [dict(r, row=i) for i, r in enumerate(rows)],
-                       "arithmetic": {"status": "NOT_CHECKABLE"}}}
+                       "arithmetic": {"status": "NOT_CHECKABLE"}, "values_in_headings": []}}
     _, out = audit.select(_audit_run(tmp_path, [unread, read], []), False)
     assert [e["stage1"]["passes"] for e in out] == [False, True]
+    read["stage1"]["values_in_headings"] = ["55-60 (75-80)"]          # the first rows were read as the heading
+    _, out = audit.select(_audit_run(tmp_path / "b", [read], []), False)
+    assert not out[0]["stage1"]["passes"]
 
 
 def test_audit_dense_numbers_outside_a_found_table_are_reported(tmp_path):
@@ -513,3 +516,15 @@ def test_stage2_lower_header_span_stops_at_group_above():
                     "<ecel><ched>Base<ched>Extra<ecel><nl>"
                     "<fcel>Staff<fcel>8<fcel>3<fcel>9<nl>")[0]
     assert T.grid_header_labels(T.grid_reading(g))[1] == ["Plan Base", "Plan Extra", "Prior"]
+
+
+def test_a_heading_with_text_of_its_own_is_not_the_title_of_the_table_below():
+    import analyse as A
+    box = [100, 700, 900, 1000]
+    regions = [{"label": "paragraph_title", "coordinate": [100, 400, 450, 440], "text": "Whips in office"}, {"label": "text", "coordinate": [100, 450, 450, 650], "text": "Two people"}]
+    assert A.title_of([("layout:paragraph_title", "Whips in office")], regions, box) is None
+    assert A.title_of([("layout:paragraph_title", "Whips in office")], regions[:1], box) == "Whips in office"
+    wide = [regions[0], dict(regions[1], coordinate=[100, 450, 900, 650])]          # text as wide as the table: an introduction
+    assert A.title_of([("layout:paragraph_title", "Whips in office")], wide, box) == "Whips in office"
+    lead = [("layout:table_title", "The department also pays these:"), ("layout:table_title", "Additional pay (audited)")]
+    assert A.title_of(lead, [], box) == "Additional pay (audited)"

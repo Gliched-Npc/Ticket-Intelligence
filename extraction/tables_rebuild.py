@@ -8,6 +8,7 @@ Token rules (step 4). Every token keeps its raw text; nothing is turned into 0.
   number           "1,234", "1.1", "12%": value as printed
   range            "195-200" (not summable), value None
   range_bracketed  "(160-165)", value None
+  number_bracketed "5(3)", "-(1)" (two numbers, not summable), value None
   year             "2024-25", "2025": header text, never a value
   text             anything else
 A dash and digits are "attached" only when the OCR word boxes have no space
@@ -38,11 +39,12 @@ RX = {
     "year": re.compile(rf"^(?:19|20)\d\d(?:[{DASHES}/]\d{{2,4}})?$"),
     "printed_minus": re.compile(rf"^[{DASHES}]({NUM})%?$"),
     "bracket_negative": re.compile(rf"^\(({NUM})\)%?$"),
-    "number": re.compile(rf"^£?({NUM})%?$"),
+    "number": re.compile(rf"^(?!£0+$)£?({NUM})%?$"),              # "£000" is a unit
     "range": re.compile(rf"^({NUM})[{DASHES}]({NUM})$"),
     "range_bracketed": re.compile(rf"^\(({NUM})[{DASHES}]({NUM})\)$"),
+    "number_bracketed": re.compile(rf"^(?:\d{{1,3}}|[{DASHES}])\((?:\d{{1,3}}|[{DASHES}])\)$"),   # this year (last year): "5(3)", "-(1)"
 }
-VALUE_KINDS = {"dash_empty", "printed_minus", "bracket_negative", "number", "range", "range_bracketed"}
+VALUE_KINDS = {"dash_empty", "printed_minus", "bracket_negative", "number", "range", "range_bracketed", "number_bracketed"}
 NUMERIC_KINDS = {"printed_minus", "bracket_negative", "number"}
 ROW_TOL = 0.5        # value tokens within 0.5 x median token height share a row
 STACK_GAP = 0.8      # a stacked second line sits < 0.8 line heights from its row centre
@@ -52,7 +54,7 @@ LABEL_ATTACH = 1.2   # a label line within 1.2 heights of a value row belongs to
 
 def classify(text: str):
     t = text.strip()
-    for kind in ("dash_empty", "year", "printed_minus", "bracket_negative", "number", "range", "range_bracketed"):
+    for kind in ("dash_empty", "year", "printed_minus", "bracket_negative", "number", "range", "range_bracketed", "number_bracketed"):
         m = RX[kind].match(t)
         if m:
             if kind in NUMERIC_KINDS:
@@ -625,7 +627,7 @@ def grid_header_labels(rows):
     head_n = 0
     for r in rows:
         cells = [c for c in r["reading_by_x"] if c is not None]
-        if not cells or any(k in VALUE_KINDS for c in cells for k in c["kinds"]):
+        if not cells or any(all(k in VALUE_KINDS for k in c["kinds"]) for c in cells):    # "Level 1" is a name
             break
         head_n += 1
     if head_n == len(rows):       # nothing but text: no header/body split to make
@@ -683,7 +685,7 @@ def numeric_multiset(rows):
 
 
 # ---------------------------------------------------------------- unit + escalation
-UNIT_RX = re.compile(r"£\s*['’]?\s*0{3}['’]?s?|£\s*thousands?|£\s*m(?:illion)?\b|£\s*bn|£\s*billion", re.I)
+UNIT_RX = re.compile(r"\(fm\)|£\s*['’]\s*m\b|£\s*['’]?\s*0{3}['’]?s?|£\s*thousands?|£\s*m(?:illion)?\b|£\s*bn|£\s*billion", re.I)
 
 
 def find_unit(texts):
@@ -729,8 +731,17 @@ def escalation(tb, low_conf):
         span = tb["header_spanning_labels"] if "header_spanning_labels" in tb else []
         rule("header_hierarchy", span or dup, {"spanning": span[:6], "repeated_column_labels": dup[:6]})
     hit = [r["rule"] for r in rules if r["triggered"]]
-    return {"stage2": bool(hit), "rules": rules, "triggered": hit,
-            "decision": ("escalate: " + ", ".join(hit)) if hit else "stage 1 accepted, rules passed"}
+    # every table is read twice: the rules above see broken counts, not a heading or a name that was read wrongly
+    return {"stage2": True, "rules": rules, "triggered": hit,
+            "decision": ("escalate: " + ", ".join(hit)) if hit else "stage 1 rules passed, read again to compare"}
+
+
+def values_in_headings(labels):
+    """Column names that hold values: the first rows were taken for the heading. A plain number can be part of a name."""
+    def value(w):
+        k = classify(w)[0]
+        return k in VALUE_KINDS and (k not in ("number", "dash_empty") or "," in w)
+    return [x for x in labels if x and any(value(w) for w in x.split())]
 
 
 

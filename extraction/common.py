@@ -75,7 +75,7 @@ def stage1_hash() -> str:
 
 
 def analysis_hash() -> str:
-    return _hash(("tables_rebuild.py", "analyse.py", "chart_check.py"), ("LOW_CONF",))
+    return _hash(("tables_rebuild.py", "analyse.py", "chart_check.py", "grid_place.py"), ("LOW_CONF",))
 
 
 def stage2_hash() -> str:
