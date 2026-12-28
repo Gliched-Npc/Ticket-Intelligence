@@ -1,4 +1,4 @@
-"""Colours, timelines and block charts: the reader (own venv), and how its result is stored."""
+"""Colours, timelines, block charts and diagrams: the reader (own venv), and how its result is stored."""
 
 from __future__ import annotations
 
@@ -63,6 +63,32 @@ def test_visual_reading_is_stored_as_text(tmp_path):
     tl = next(c for c in got if c.meta["mode"] == "timeline")
     assert tl.meta["source_chunk_id"] == chart.chunk_id          # one figure, not two sources that disagree
     assert all("approximate" in c.quality_flags and c.page_physical == 1 for c in got)
+
+
+def test_diagram_is_stored_as_one_line_per_parent(tmp_path):
+    note = "Note (the box below Board)"
+    d = {"links": [["Board", "Fleet", "above", []], ["Board", note, "above", ["the line passes behind Reports"]],
+                   ["Audit", note, "above", []], ["Fleet", "Harbour", "arrow", []], ["Audit", "Board", "beside", []]],
+         "unclear": [{"where": "upper left of the page", "boxes": ["Nets"], "why": "has an end that reaches no box"}],
+         "no_link": ["Ropes"], "areas": {"Reports": [note]}, "bbox": [100, 400, 600, 900]}
+    got, chart = _build(tmp_path, {"diagram": d})
+    c = next(c for c in got if c.meta["mode"] == "diagram")
+    assert c.text.split("\n")[1:] == [
+        'Directly below "Board": "Fleet"; "Note (the box below Board)" (the line passes behind Reports).',
+        'Directly below "Audit": "Note (the box below Board)".',
+        'Directly above "Note (the box below Board)": "Board" (the line passes behind Reports); "Audit".',
+        '"Fleet" leads by an arrow to: "Harbour".',
+        '"Audit" is linked by a line, side by side, with: "Board".',
+        'Unclear on page 1 (printed none), upper left of the page: a line at "Nets" has an end that reaches no box; not read as a link.',
+        'No link shown (no line found at the box): "Ropes".',
+        'Under the title "Reports" stand: "Note (the box below Board)".']
+    assert c.meta["source_chunk_id"] == chart.chunk_id and "Boat sold" in chart.text      # the words as read stay stored
+
+
+def test_a_large_diagram_is_stored_in_parts():
+    lines = [f"line {i} " + "x" * 90 for i in range(60)]
+    parts = C._parts(lines)
+    assert len(parts) == 3 and sum(parts, []) == lines and all(sum(map(len, p)) <= 2800 for p in parts)
 
 
 def test_runs_without_a_visual_reading_still_load(tmp_path):
