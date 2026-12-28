@@ -1,9 +1,10 @@
 """What colours, boxes and drawn lines mean on a page image. Geometry only: no model, nothing sent anywhere.
-Runs in .venv-paddle (needs OpenCV), called by stage1_worker with the upright page and its OCR lines. Four layouts:
+Runs in .venv-paddle (needs OpenCV), called by stage1_worker with the upright page and its OCR lines. Five layouts:
   colour_matrix  coloured empty table cells, matched to a colour key printed on the page
   timeline       events hanging on one vertical line of labels: which label each event belongs to
   blocks         a chart of touching coloured blocks whose size follows the printed value
   diagram        boxes joined by drawn lines: which box is above, beside or leads to which
+  values         bubbles, tiles or rings with a value each, and the name of each value (figure_values)
 A layout that does not clearly fit is left out, never guessed."""
 import colorsys, re
 import cv2
@@ -382,8 +383,71 @@ def _nets(img, lines, nodes, frames):
             c[max(0, min(cy, 7) - 4):min(cy, 7) + 5, max(0, min(cx, 7) - 4):min(cx, 7) + 5] = 0
             cross |= cv2.connectedComponents(c, connectivity=8)[0] > 4
         out.append({"boxes": boxes, "free": free, "cross": cross, "mid": (x + w / 2, y + h / 2), "behind": [],
+                    "box": [x, y, x + w, y + h],
                     "dashed": cv2.connectedComponents((1 - dash[y:y + h, x:x + w]) & m[1:-1, 1:-1])[0] > 3})
     return raw, out
+
+
+def _words_on_lines(nets, lines, nodes):
+    """Words that stand on or right beside one drawn line: [(text, net)]. A line cut in two by its own words ("Yes") is
+    joined again in `nets`."""
+    texts = []                                       # loose text, lines right under each other as one
+    for l in sorted(lines, key=lambda l: l["box"][1]):
+        x0, y0, x1, y1 = l["box"]
+        if not any(ch.isalnum() for ch in l["text"]) or any(b["x0"] < x1 and b["x1"] > x0 and b["y0"] < y1 and b["y1"] > y0 for b in nodes):
+            continue
+        over = [t for t in texts if min(t[1][2], x1) > max(t[1][0], x0) and abs(y0 - t[1][3]) <= 0.6 * (y1 - y0)]
+        if over:
+            t, b = over[0][0], over[0][1]
+            over[0][:2] = [f"{t} {l['text'].strip()}", [min(b[0], x0), b[1], max(b[2], x1), y1]]
+        else:
+            texts.append([l["text"].strip(), [x0, y0, x1, y1], y1 - y0])
+    for t, (x0, y0, x1, y1), h in texts:             # an end on each side of the words, in one straight line
+        ends = [(n, *n["free"][0]) for n in nets if len(n["free"]) == 1]
+        for lo, hi, a, mid in ((x0, x1, 1, (y0, y1)), (y0, y1, 2, (x0, x1))):
+            one, two = ([e for e in ends if abs(e[a] - edge) <= h / 2 and mid[0] <= e[3 - a] <= mid[1]] for edge in (lo, hi))
+            if len(one) == len(two) == 1 and one[0][0] is not two[0][0] and abs(one[0][3 - a] - two[0][3 - a]) <= 3 \
+                    and not set(one[0][0]["boxes"]) & set(two[0][0]["boxes"]):
+                m, n = one[0][0], two[0][0]
+                nets[:] = [k for k in nets if k is not m and k is not n] + [
+                    dict(m, boxes={**m["boxes"], **n["boxes"]}, free=[], cross=m["cross"] or n["cross"], dashed=m["dashed"] or n["dashed"],
+                         box=[f(m["box"][q], n["box"][q]) for q, f in enumerate((min, min, max, max))])]
+                break
+    found = []
+    for t, b, h in texts:
+        near = []
+        for n in nets:                               # beside a straight line and within its length
+            (x0, y0, x1, y1), w = n["box"], 2 * PAD + 2
+            along, across = (0, 1) if y1 - y0 <= w else (1, 0) if x1 - x0 <= w else (None, None)
+            if along is not None and b[along] >= n["box"][along] - PAD and b[along + 2] <= n["box"][along + 2] + PAD \
+                    and max(b[across] - n["box"][across + 2], n["box"][across] - b[across + 2]) <= h / 2:
+                near.append(n)
+        if len(near) == 1:
+            found.append((t, near[0]))
+    return [(t, n) for t, n in found if sum(m is n for _, m in found) == 1]
+
+
+def _line_key(img, lines):
+    """{dashed: meaning} from a key that shows a dashed and a solid line, one under the other and equally long, each
+    with its words at the right. Empty when there is no such pair, or more than one."""
+    ink = (cv2.absdiff(img, cv2.medianBlur(img, 31)).max(axis=2) > 40).astype(np.uint8)
+    ink &= 1 - cv2.morphologyEx(ink, cv2.MORPH_OPEN, np.ones((15, 1), np.uint8))       # not the frame around the key
+    whole = cv2.morphologyEx(ink, cv2.MORPH_CLOSE, np.ones((1, 9), np.uint8))
+    st = cv2.connectedComponentsWithStats(whole, connectivity=8)[2]
+    rows = []
+    for x, y, w, h, _ in st[1:]:
+        if h > 5 or w < 25:
+            continue
+        for l in lines:
+            x0, y0, x1, y1 = l["box"]
+            if 0 <= x0 - x - w <= 1.5 * (y1 - y0) and abs(y + h / 2 - (y0 + y1) / 2) <= (y1 - y0) / 4 and w <= 6 * (y1 - y0) \
+                    and sum(ch.isalpha() for ch in l["text"]) >= 3:
+                parts = cv2.connectedComponents(ink[y:y + h, x:x + w], connectivity=8)[0] - 1
+                rows.append((int(x), int(x + w), parts >= 3, l["text"].strip()))
+    dashed, solid = ([r for r in rows if r[2] == d] for d in (True, False))
+    if len(dashed) != 1 or len(solid) != 1 or max(abs(dashed[0][k] - solid[0][k]) for k in (0, 1)) > 8:
+        return {}
+    return {True: dashed[0][3], False: solid[0][3]}
 
 
 def _tree(net, nodes):
@@ -413,6 +477,8 @@ def diagram(img, bs, lines):
                                          and o["y1"] <= b["y1"] for o in nodes)]
     frames = _frames(img, nodes)
     raw, nets = _nets(img, lines, nodes, frames)
+    said = _words_on_lines(nets, lines, nodes)
+    style = _line_key(img, lines)
     title = {j: f for j, b in enumerate(nodes) for _, f in frames if _sits_on(b, f) and b["y0"] < f["y0"]}
     unclear = []
 
@@ -426,7 +492,8 @@ def diagram(img, bs, lines):
         a, b = up[0], down[0]
         if len(up) == len(down) == 1 and a is not b and abs(a["boxes"][t]["top"] - b["boxes"][t]["bottom"]) <= 3:
             nets.append({"boxes": {j: s for n in (a, b) for j, s in n["boxes"].items() if j != t}, "free": a["free"] + b["free"],
-                         "cross": a["cross"] or b["cross"], "dashed": a["dashed"] or b["dashed"], "mid": a["mid"], "behind": [t] + a["behind"] + b["behind"]})
+                         "cross": a["cross"] or b["cross"], "dashed": a["dashed"] or b["dashed"], "mid": a["mid"], "box": a["box"],
+                         "behind": [t] + a["behind"] + b["behind"]})
         else:
             for n in up + down:
                 doubt(n, "passes behind another box")
@@ -510,8 +577,12 @@ def diagram(img, bs, lines):
     order = {j: i for i, j in enumerate(label)}
     seen = []
     for a, b, k, n in sorted(links, key=lambda l: (order[l[0]], order[l[1]])):
-        drawn = [f"the line passes behind {name[t]}" for t in n["behind"]] + ["dashed line"] * n["dashed"] \
-            + ["arrows at both ends"] * ((a, b) in both)
+        drawn = [f"the line passes behind {name[t]}" for t in n["behind"]]
+        if style:
+            drawn.append(f'{"dashed" if n["dashed"] else "solid"} line, in the key: {style[n["dashed"]]}')
+        elif n["dashed"]:
+            drawn.append("dashed line")
+        drawn += [f"the words '{t}' stand at the line" for t, m in said if m is n] + ["arrows at both ends"] * ((a, b) in both)
         if [label[a], label[b], k, drawn] not in seen:
             seen.append([label[a], label[b], k, drawn])
     return {"links": seen,
@@ -529,4 +600,7 @@ def read(img, lines):
     found = {"colour_matrix": colour_matrix(bs, lines), "timeline": timeline(img, bs, lines), "blocks": blocks(bs)}
     if not any(found.values()):
         found["diagram"] = diagram(img, bs, lines)
+    if not any(found.values()):
+        import figure_values             # it uses the helpers above
+        found["values"] = figure_values.values(img, bs, lines)
     return {k: v for k, v in found.items() if v}

@@ -23,6 +23,7 @@ from __future__ import annotations
 import difflib
 import re
 import uuid
+from collections import Counter
 from dataclasses import asdict, dataclass, field
 
 import numpy as np
@@ -369,15 +370,15 @@ def _shared(a, b) -> float:
 
 
 def _read_by_lines(page: D.Page, block: D.Block) -> bool:
-    """True when the visual reading of the page (timeline or block chart) covers at least half of this figure region."""
+    """True when the visual reading of the page (timeline, block chart or named values) covers at least half of this figure region."""
     b = block.bbox
     return bool(page.visual and b) and any(
         k in page.visual and _shared(page.visual[k]["bbox"], b) >= 0.5 * (b[2] - b[0]) * (b[3] - b[1])
-        for k in ("timeline", "blocks"))
+        for k in ("timeline", "blocks", "values") if k != "values" or ("values" in page.visual and page.visual[k]["items"]))
 
 
 def _parts(lines: list[str], limit: int = 2800) -> list[list[str]]:
-    """Whole lines in groups of at most `limit` characters: the reranker reads 1024 tokens of a chunk."""
+    """Whole entries (a line, or the lines of one box) in groups of at most `limit` characters: the reranker reads 1024 tokens of a chunk."""
     out: list[list[str]] = [[]]
     for ln in lines:
         if out[-1] and sum(map(len, out[-1])) + len(ln) > limit:
@@ -386,23 +387,42 @@ def _parts(lines: list[str], limit: int = 2800) -> list[list[str]]:
     return out
 
 
+DIAGRAM_NOTE = ("The lines of one box stand together; the boxes with most links come first. "
+                "A box with one link stands only in the line of the box it is linked to.")
+# (link as read, the box is its second end, line, short name). completeness.stored_link reads these lines: one quoted box
+# before the colon, the boxes linked to it after it, and no quotes in the notes
+DIAGRAM_SAY = (("above", True, 'Directly above "{}": ', "above"), ("arrow", True, '"{}" is reached by an arrow from: ', "with an arrow to it"),
+               ("beside", None, '"{}" is linked by a line, side by side, with: ', "side by side"),
+               ("above", False, 'Directly below "{}": ', "below"), ("arrow", False, '"{}" leads by an arrow to: ', "with an arrow from it"))
+
+
 def diagram_lines(d: dict, ref: str) -> list[str]:
-    """An organisation chart or flow as text: one line per box with all boxes on it, then what is not certain."""
+    """An organisation chart or flow as text. The lines of a box are one entry and say how many other links it has, the
+    boxes with most links come first: a reader who stops early still knows what is missing. Then what is not certain."""
     def names(pairs) -> str:
         return "; ".join(f'"{t}"' + (f" ({', '.join(how)})" if how else "") for t, how in pairs)
+    boxes = dict.fromkeys(t for x in d["links"] for t in x[:2])
+    around = {box: [(say, short, got) for kind, second, say, short in DIAGRAM_SAY if (got := [
+        (x[0] if x[1] == box else x[1], x[3]) for x in d["links"]
+        if x[2] == kind and box in (x[:2] if second is None else x[1:2] if second else x[:1])])] for box in boxes}
+    total = {box: sum(len(got) for *_, got in by) for box, by in around.items()}
     out = []
-    for kind, say in (("above", 'Directly below "{}": '), ("arrow", '"{}" leads by an arrow to: '),
-                      ("beside", '"{}" is linked by a line, side by side, with: ')):
-        of = [x for x in d["links"] if x[2] == kind]
-        if kind == "beside":                         # no direction: said at both boxes, so each names all its neighbours
-            of += [[x[1], x[0], *x[2:]] for x in of]
-        for a in dict.fromkeys(x[0] for x in of):
-            out.append(say.format(a) + names((x[1], x[3]) for x in of if x[0] == a) + ".")
-        if kind == "above":
-            for b in dict.fromkeys(x[1] for x in d["links"] if x[2] == kind):
-                over = [(x[0], x[3]) for x in d["links"] if x[2] == kind and x[1] == b]
-                if len(over) > 1:
-                    out.append(f'Directly above "{b}": {names(over)}.')
+    for box in sorted(boxes, key=lambda b: -total[b]):
+        doubt = any(box in u["boxes"] for u in d["unclear"])
+        if total[box] == 1 and not doubt and total[around[box][0][2][0][0]] > 1:
+            continue                             # said in the longer line of the other box; a short line first would hide the rest
+        lines = []
+        for say, short, got in around[box]:
+            ln = say.format(box) + names(got) + "."
+            if len(got) > 1:
+                ln += f" {len(got)} boxes in all."
+            rest = [f"{len(g)} {s}" for _, s, g in around[box] if s != short]
+            if rest:
+                ln += f" This box also has links to {', '.join(rest)}, see the lines next to this one."
+            if doubt:
+                ln += " Another line at this box is unclear, see below."
+            lines.append(ln)
+        out.append("\n".join(lines))
     for u in d["unclear"]:
         out.append(f"Unclear on {ref}, {u['where']}: a line at {names((t, []) for t in u['boxes'])} {u['why']}; "
                    "not read as a link.")
@@ -411,6 +431,30 @@ def diagram_lines(d: dict, ref: str) -> list[str]:
     for t, boxes in d["areas"].items():
         out.append(f'Under the title "{t}" stand: {names((x, []) for x in boxes)}.')
     return out
+
+
+def misread(lines: list[str], doc: D.Document, page: D.Page) -> list[tuple[str, str]]:
+    """Words of a figure whose first sign OCR may have lost or misread (white letters at a box edge), each with the form
+    read elsewhere. Only said, never replaced. The word must stand on no other page, and either lack the first letter of
+    a word that other pages have at least twice before the same next word ("arbour Office", "Harbour Office"), or have
+    a letter where the same word is printed with a currency sign. A sign before digits is not judged: A100 is no £100."""
+    def split(t: str) -> list[str]:
+        return [w for w in (x.strip("()[]{}\"'.,:;*|") for x in t.split()) if w]
+    texts = [(p is page, split(b.text or " ".join(b.words))) for p, b in doc.blocks()]
+    here = {w for same, t in texts if same for w in t}
+    other = Counter(w for same, t in texts if not same for w in t)
+    pairs = Counter(p for same, t in texts if not same for p in zip(t, t[1:]))
+    out = {}
+    for t in lines:
+        ws = split(t)
+        for w, after in zip(ws, ws[1:] + [""]):
+            if w in other or len(w) < 3 or not w.isalpha():
+                continue
+            full = [a for a, b in pairs if b == after and a[1:] == w and a[0].isalpha() and pairs[a, b] >= 2] if w[0].islower() else []
+            full += [c + w[1:] for c in "£$€" if c + w[1:] in other or c + w[1:] in here]
+            if len(full) == 1:
+                out[w] = full[0]
+    return list(out.items())
 
 
 def visual_chunks(ticket_id, part_id, part_sha, doc, page, charts: list[Chunk]) -> list[Chunk]:
@@ -426,11 +470,15 @@ def visual_chunks(ticket_id, part_id, part_sha, doc, page, charts: list[Chunk]) 
     def add(what: str, n: int, lines: list[str], bbox, **more):
         # a value row names its own measure; the page's first heading may stand below it
         lead, hc, note = ([], [], G.KPI_NOTE) if what == "kpi" else (top, [head] if head else [], VISUAL_NOTE)
+        odd = misread(lines, doc, page)
+        if odd:
+            lines = lines + ["Possibly misread: " + "; ".join(f"'{w}' (elsewhere in this document: '{o}')" for w, o in odd)]
         src = max((c for c in charts if c.bbox and _shared(c.bbox, bbox) > 0),
                   key=lambda c: _shared(c.bbox, bbox), default=None)
         out.append(_mk(ticket_id, part_id, part_sha, f"p{page.physical:04d}:visual:{what}{n}", kind=K_FIGURE_TEXT,
                        text="\n".join(lead + lines), provenance=D.PROV_OCR, document_key=doc.document_key, page=page,
-                       bbox=[float(x) for x in bbox], quality_class=None, flags=["geometry_grouped", "approximate"],
+                       bbox=[float(x) for x in bbox], quality_class=None,
+                       flags=["geometry_grouped", "approximate"] + ["possibly_misread"] * bool(odd),
                        meta={"label": "visual reading", "note": note, "mode": what,
                              "heading_chain": hc, **more,
                              **({"source_chunk_id": src.chunk_id} if src is not None else {})}))
@@ -451,7 +499,15 @@ def visual_chunks(ticket_id, part_id, part_sha, doc, page, charts: list[Chunk]) 
             f"{b['name']}: {b['value']} ({b['colour']} block)" for b in v["blocks"]["items"]], v["blocks"]["bbox"])
     if "diagram" in v:
         for i, part in enumerate(_parts(diagram_lines(v["diagram"], ref))):
-            add("diagram", i, [f"Boxes and lines on {ref} ({VISUAL_NOTE})."] + part, v["diagram"]["bbox"])
+            add("diagram", i, [f"Boxes and lines on {ref} ({VISUAL_NOTE}).", DIAGRAM_NOTE] + part, v["diagram"]["bbox"])
+    if "values" in v:
+        m = v["values"]
+        says = "; the figure says: " + " | ".join(f'"{t}"' for t in m["says"]) if m["says"] else ""
+        given = {x for r in v["kpis"] for _, x in r["values"]} if "kpis" in v else set()
+        lines = [f"{i['name']}{' (' + i['key'] + ', by the colour key)' if i['key'] else ''}: {i['value']} ({i['how']}{says})"
+                 for i in m["items"]] + [f"Value without a sure name, {where}: {x}{says}" for x, where in m["unsure"] if x not in given]
+        for i, part in enumerate(_parts(lines) if lines else []):
+            add("values", i, [f"Values of a figure on {ref} ({VISUAL_NOTE})."] + part, m["bbox"])
     for i, r in enumerate(v["kpis"] if "kpis" in v else []):
         lines = [f"Values under their periods on {ref} ({G.KPI_NOTE}).",
                  f"{r['label']}: " + ", ".join(f"{p} = {x}" for p, x in r["values"])]
