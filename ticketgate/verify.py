@@ -1125,17 +1125,56 @@ def _with_unit(text: str, n: dict) -> str:
     return n["raw"] + (m.group(0).rstrip() if m else "")
 
 
+SIZE_WORDS = {10 ** 3: "thousand", 10 ** 6: "million", 10 ** 9: "billion"}
+_MONEY_AFTER = re.compile(r"\s?(?:us\s+)?([£$€¥₹](?!\s?\d)|(?:gbp|usd|eur|jpy|chf|inr|pounds?|dollars?|euros?|yen|rupees?)\b)", re.I)
+# A size right after the amount, past brackets, emphasis or "stated in": "£3,922 (in thousands)", "**£3,922** million".
+_SIZE_AFTER = re.compile(
+    r"[\s*_`,(\[\-–—]*(?:(?:all|figures?|amounts?|are|is|stated|shown|expressed|presented|reported|in)\s+)*"
+    r"((?:[£$€¥₹]|(?:gbp|usd|eur|jpy|chf|inr|pounds?|dollars?|euros?)\b)?\s?['’]?"
+    r"(?:000(?:['’]?s)?(?:\s?m)?|k|mn?|bn|tn|hundreds?|thousands?|millions?|billions?|trillions?|lakhs?|crores?)\b)", re.I)
+# No size word fits here: a range ("£30-40"), a digit group ("£3 922"), "£3,922-a-year", an amount per something.
+_NO_SIZE_HERE = re.compile(r"[*_`]*(?:\s?[-–−/]\s?\d|[-–]\w|\s\d{3}\b|\s*(?:per|each|a\s+head|apiece)\b)", re.I)
+
+
+def _bare_currency(n: dict, text: str) -> str | None:
+    """The currency of an amount written with a sign, code or name but no size ("£3,922", "3,922 dollars")."""
+    said = _token_unit_scale(text, n)
+    if said is not None:
+        return said[0] if said[0] in _CURRENCIES and said[1] == 1 else None
+    m = _MONEY_AFTER.match(text, n["end"])
+    return unit_scale(m.group(1))[0] if m else None
+
+
+def _missing_size(n: dict, text: str, units: list) -> str | None:
+    """The size word a bare money amount lacks, when every cell it repeats has the same one; else None."""
+    cur, sizes = _bare_currency(n, text), {int(u[1]) for u in units}
+    if cur is None or n["value"] == 0 or len(sizes) != 1 or not sizes <= set(SIZE_WORDS) \
+            or not all(_same_dimension(u[0], cur) for u in units) \
+            or _SIZE_AFTER.match(text, n["end"]) or _NO_SIZE_HERE.match(text, n["end"]):
+        return None
+    return SIZE_WORDS[sizes.pop()]
+
+
 def _said_in(n: dict, text: str, unit: tuple[str, Decimal, str]) -> str:
     """How a text gives the digits of a cell printed in unit: "same", "none" (no size
-    stated: "£3,922" for £'000) or "other" ("£3,922 million", "$3,922k")."""
+    stated: "£3,922" for £'000) or "other" ("£3,922 million", "$3,922k"). A size stated elsewhere
+    in the text is enough for a plain "3,922", not for "£3,922": that reads as 3,922 pounds."""
     said = _token_unit_scale(text, n)
     if said is not None and not (_same_dimension(unit[0], said[0]) or (said[0] == "count" and unit[0] in _CURRENCIES)):
         return "other" if said[0] in _CURRENCIES or said[0] == "percent" else "same"      # "3,922 tonnes": its own unit
     if said is not None and said[1] != 1:
         return "same" if said[1] == unit[1] else "other"
-    elsewhere = D.find_unit([text])[1]       # "£3,922 (in thousands)"
-    return "same" if unit[1] == 1 or (elsewhere and unit_scale(elsewhere) is not None
-                                      and unit_scale(elsewhere)[1] == unit[1]) else "none"
+    if unit[1] == 1 or n["value"] == 0:
+        return "same"
+    after = _SIZE_AFTER.match(text, n["end"])
+    near = unit_scale(after.group(1)) if after else None
+    if near is not None and near[1] == unit[1]:
+        return "same"
+    if _bare_currency(n, text) is not None:
+        return "none"
+    elsewhere = D.find_unit([text])[1]       # "in thousands: 3,922"
+    return "same" if (elsewhere and unit_scale(elsewhere) is not None
+                      and unit_scale(elsewhere)[1] == unit[1]) else "none"
 
 
 def check_claim(cl: dict, ctx: _Ctx, computed: list) -> dict:
@@ -2183,7 +2222,24 @@ def verify_answers(obj: dict, pack: A.Pack, prompt: str, *, reduced: set, fallba
                 cell_units.setdefault(x["value"], []).append(unit_scale(r["cell"]["unit"]))
                 if count_not_money(f"{k['ask']}\n{r['claim']['text']}", cell_units[x["value"]][-1]):
                     counted.add(x["value"])
-        no_unit, wrong_size = {}, False
+        # the other cells of the cited rows: no claim checked them, so their size is said in a note only
+        row_units: dict[Decimal, list] = {}
+        for ch in cited_chunks.values():
+            for x in _cells(ch) if ch["kind"] == "table_row" else []:
+                u = _cell_unit({"column": x["column"], "stored": x["raw"] or "", "row_label": ch["meta"]["row_label"]}, ch)
+                for v in numbers_in(norm_quote(x["raw"] or "")):
+                    if v["value"] is not None:
+                        row_units.setdefault(v["value"], []).append(u)
+        # digits that may be plain money: a cell with no certain unit, a sentence of a source, the question, a calculation
+        plain = {x["value"] for k in a["asks"] for r in k["claims"] if r["verified"] and "cell" in r and "unit" not in r["cell"]
+                 for x in numbers_in(norm_quote(r["cell"]["stored"] or ""))}
+        plain |= {x["value"] for ch in cited_chunks.values() if ch["kind"] not in ("table", "table_row")
+                  for x in numbers_in(ch["text"]) if x["value"] is not None and _bare_currency(x, ch["text"])}
+        plain |= {k[1] for k in q_keys if k[0] == "num"}
+        plain |= {v for v, _, u in computed_with_units if u is not None
+                  and any(cu is not None and u[1] != cu[1] for us in (cell_units, row_units) if v in us for cu in us[v])}
+        plain |= {v * u[1] for v, us in cell_units.items() for u in us if u[1] != 1}
+        no_unit, wrong_size, sizes = {}, False, []
         for n in numbers_in(masked):
             if n["value"] is None:
                 continue
@@ -2193,9 +2249,15 @@ def verify_answers(obj: dict, pack: A.Pack, prompt: str, *, reduced: set, fallba
                     unsupported.append(_with_unit(a["answer"], n))
                     wrong_size = True
                     continue
-                if "none" in said and "same" not in said and not (
+                size = _missing_size(n, a["answer"], cell_units[n["value"]])
+                if size and n["value"] not in plain | counted:
+                    sizes.append((n["end"], size))
+                elif "none" in said and "same" not in said and not (
                         n["value"] in counted and _token_unit_scale(a["answer"], n) is None):    # "£30" is money
                     no_unit[n["num_raw"]] = said["none"][2]
+            elif n["value"] in row_units and n["value"] not in plain and None not in row_units[n["value"]] \
+                    and _missing_size(n, a["answer"], row_units[n["value"]]):
+                no_unit[n["num_raw"]] = row_units[n["value"]][0][2]
             key = ("num", n["value"])
             if key in cited_keys or key in q_keys or key in computed_keys:
                 continue
@@ -2302,6 +2364,9 @@ def verify_answers(obj: dict, pack: A.Pack, prompt: str, *, reduced: set, fallba
         # the final text lists the asks the evidence does not support (A2)
         a["unsupported_asks"] = [{"ask_id": k["ask_id"], "ask": k["ask"], "status": k["status"]}
                                  for k in a["asks"] if k["status"] != "supported"]
+        if a["answer"] and a["status"] != "abstain":
+            for end, size in reversed(sizes):        # "£3,922" -> "£3,922 thousand"; answer_model_text stays as written
+                a["answer"] = f"{a['answer'][:end]} {size}{a['answer'][end:]}"
         if a["answer"] and no_unit and a["status"] != "abstain":
             a["answer"] += "\n\nUnit in the table: " + "; ".join(f"{x} is in {u}" for x, u in no_unit.items()) + "."
         if a["answer"] and a["unsupported_asks"] and a["status"] != "abstain":

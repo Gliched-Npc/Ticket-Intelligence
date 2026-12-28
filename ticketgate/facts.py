@@ -290,7 +290,6 @@ def hit_from_pick(question: dict, pick: dict, tables: list[dict]) -> tuple[dict 
 
 
 _SIGNS = {"GBP": "£", "USD": "$", "EUR": "€", "JPY": "¥", "INR": "₹"}
-_SIZES = {10 ** 3: "thousand", 10 ** 6: "million", 10 ** 9: "billion"}
 
 
 def _column_sign(column: list[str], r: int) -> str:
@@ -314,7 +313,7 @@ def shown_value(row: dict, cell: dict, column_sign: str = "") -> str:
     if not sign and not re.search(r"[%A-Za-z]", raw) and not V._OWN_MEASURE.search(
             f"{row['meta']['row_label'] or ''} {cell['column']}") and (unit is None or unit[0] == "count"):
         sign = column_sign
-    size = _SIZES[int(unit[1])] if unit and int(unit[1]) in _SIZES else ""
+    size = V.SIZE_WORDS[int(unit[1])] if unit and int(unit[1]) in V.SIZE_WORDS else ""
     return (sign + re.sub(r"\s*[£$€¥₹]\s*", "", raw) + " " + size).strip()
 
 

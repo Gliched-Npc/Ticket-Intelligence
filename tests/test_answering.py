@@ -2102,15 +2102,58 @@ def test_the_cells_digits_in_another_unit_are_refused(text, kw, ok):
     assert (a["status"] == "answered") is ok
 
 
-@pytest.mark.parametrize("text, added", [
-    ("Net revenue was £3,922.", True), ("Net revenue was 3,922.", True), ("Net revenue was 3,922 $.", True),
-    ("Net revenue was £3,922 (in thousands).", False), ("Net revenue was £3,922k.", False),
-    ("Net revenue was £3,922,000.", False)])
-def test_a_unit_the_answer_leaves_out_is_added(text, added):
-    kw = {"unit": "Thousands", "column": "Total"}
-    a = _unit_case(text, **kw)
-    assert a["status"] == "answered" and a["answer"].startswith(text)          # the model's text is not rewritten
-    assert ("Unit in the table: 3,922 is in Thousands." in a["answer"]) is added
+_NOTE = "\n\nUnit in the table: 3,922 is in Thousands."
+
+
+@pytest.mark.parametrize("text, shown", [
+    ("Net revenue was £3,922.", "Net revenue was £3,922 thousand."),
+    ("Net revenue was 3,922 $.", "Net revenue was 3,922 thousand $."),
+    ("Net revenue was US$3,922 (page 7).", "Net revenue was US$3,922 thousand (page 7)."),
+    ("Net revenue was 3,922 pounds.", "Net revenue was 3,922 thousand pounds."),
+    ("Net revenue was £(3,922).", "Net revenue was £(3,922) thousand."),
+    ("Net revenue was **£3,922**.", "Net revenue was **£3,922 thousand**."),
+    ("Presented in thousands: net revenue £3,922, so £3,922 in all.",              # the size said elsewhere is not enough
+     "Presented in thousands: net revenue £3,922 thousand, so £3,922 thousand in all."),
+    ("Net revenue was 3,922.", "Net revenue was 3,922." + _NOTE),
+    ("In thousands, net revenue was 3,922.", None),                                # no sign: the size is clear
+    ("Net revenue was £3,922 (in thousands).", None), ("Net revenue was £3,922, stated in thousands.", None),
+    ("Net revenue was **£3,922** thousand.", None), ("Net revenue was £3,922k.", None),
+    ("Net revenue was £3,922 thousand.", None), ("Net revenue was £3,922,000.", None),
+    ("In thousands, net revenue was £3,922 per depot.", "In thousands, net revenue was £3,922 per depot." + _NOTE)])
+def test_a_money_amount_without_its_size_gets_it(text, shown):
+    a = _unit_case(text, unit="Thousands", column="Total")
+    assert a["answer"].split("\n\nNot supported")[0] == (shown or text)
+    assert a["answer_model_text"] == text
+
+
+def test_sizes_are_written_only_where_they_are_certain():
+    def answer(text, claims, chunks, **kw):
+        pack, prompt = _pack(chunks)
+        return _verify(pack, prompt, _ans(answer=text, citations=["C1", "C2"][:len(chunks)], asks=_asks(*claims), **kw))[0]
+
+    def row(cid, label, cells, unit):
+        return _chunk(cid, f"{label} | " + " | ".join(v for _, v in cells), kind="table_row", meta={
+            "table_key": cid, "table_chunk_id": "t" + cid, "row_index": 0, "row_label": label, "unit_raw": unit, "title": "Depots",
+            "cells": [{"column": c, "raw": v} for c, v in cells]})
+
+    cost = row("r1c", "Repairs", [("Outturn", "3,922"), ("Estimate", "4,100"), ("Share", "12%")], "£000's")
+    claim = _claim("C1", "Repairs | 3,922 | 4,100 | 12%", "Repairs cost 3,922", "3,922", "Repairs", "Outturn")
+    # a cell no claim checked is not rewritten, its size is said; a percentage, a count and a year are left alone
+    text = "Presented in £000's for 2030, repairs cost £3,922 against £4,100 (share 12%, £0 left)."
+    a = answer(text, [claim], [cost])
+    assert a["answer"] == text.replace("£3,922", "£3,922 thousand") + "\n\nUnit in the table: 4,100 is in £000's."
+    assert a["answer_model_text"] == text and a["numbers_unsupported"] == ["£0"]
+    text = "In £000's, repairs cost £3,922-4,100."                                  # a range is not cut in two
+    assert answer(text, [claim], [cost])["answer"] == text + "\n\nUnit in the table: 3,922 is in £000's."
+    # a cited sentence has the same digits as plain money: which one is meant is not certain
+    fee = _chunk("r2c", "The entry fee is £3,922.")
+    a = answer("In £000's, repairs cost £3,922.", [claim], [cost, fee])
+    assert a["answer"] == "In £000's, repairs cost £3,922.\n\nUnit in the table: 3,922 is in £000's."
+    # two checked cells with the same digits and different sizes: nothing is written into the text
+    other = row("r2c", "Plant", [("Outturn", "3,922")], "£m")
+    a = answer("Repairs cost £3,922 and plant £3,922.",
+               [claim, _claim("C2", "Plant | 3,922", "Plant cost 3,922", "3,922", "Plant", "Outturn")], [cost, other])
+    assert "£3,922 and plant £3,922." in a["answer"] and "Unit in the table" in a["answer"]
 
 
 @pytest.mark.parametrize("text, row, raw, unit, added", [
@@ -2126,6 +2169,7 @@ def test_a_count_or_a_multiple_is_never_said_to_be_money(text, row, raw, unit, a
         a = _unit_case(text, row=row, raw=raw, unit=unit, column=column)
         assert a["status"] == "answered", a["flags"]
         assert ("Unit in the table" in a["answer"]) is added, a["answer"]
+        assert a["answer"].startswith(text)
 
 
 def test_the_answer_text_may_not_change_the_size_of_a_checked_cell():
