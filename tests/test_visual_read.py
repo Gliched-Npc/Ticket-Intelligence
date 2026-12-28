@@ -79,6 +79,7 @@ def test_diagram_is_stored_as_one_line_per_parent(tmp_path):
         'Directly above "Note (the box below Board)": "Board" (the line passes behind Reports); "Audit".',
         '"Fleet" leads by an arrow to: "Harbour".',
         '"Audit" is linked by a line, side by side, with: "Board".',
+        '"Board" is linked by a line, side by side, with: "Audit".',
         'Unclear on page 1 (printed none), upper left of the page: a line at "Nets" has an end that reaches no box; not read as a link.',
         'No link shown (no line found at the box): "Ropes".',
         'Under the title "Reports" stand: "Note (the box below Board)".']

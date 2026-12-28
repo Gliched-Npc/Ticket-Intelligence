@@ -390,8 +390,11 @@ def diagram_lines(d: dict, ref: str) -> list[str]:
     out = []
     for kind, say in (("above", 'Directly below "{}": '), ("arrow", '"{}" leads by an arrow to: '),
                       ("beside", '"{}" is linked by a line, side by side, with: ')):
-        for a in dict.fromkeys(x[0] for x in d["links"] if x[2] == kind):
-            out.append(say.format(a) + names((x[1], x[3]) for x in d["links"] if x[2] == kind and x[0] == a) + ".")
+        of = [x for x in d["links"] if x[2] == kind]
+        if kind == "beside":                         # no direction: said at both boxes, so each names all its neighbours
+            of += [[x[1], x[0], *x[2:]] for x in of]
+        for a in dict.fromkeys(x[0] for x in of):
+            out.append(say.format(a) + names((x[1], x[3]) for x in of if x[0] == a) + ".")
         if kind == "above":
             for b in dict.fromkeys(x[1] for x in d["links"] if x[2] == kind):
                 over = [(x[0], x[3]) for x in d["links"] if x[2] == kind and x[1] == b]
