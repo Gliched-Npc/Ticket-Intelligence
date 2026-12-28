@@ -1488,6 +1488,10 @@ class FrozenRunAdapter:
             u, raw = D.find_unit([prim.label_header or ""] + [c or "" for c in prim.columns])
             if u is not None:
                 unit = {"unit": u, "raw": raw, "source": "column or label header (derived)"}
+            else:
+                u, raw = D.title_unit(t["title"])
+                if u is not None:
+                    unit = {"unit": u, "raw": raw, "source": "title (derived)"}
         return D.TableData(table_key=f"p{phys:04d}-t{t['table_id']}", title=t["title"],
                            unit=unit["unit"], unit_raw=unit["raw"], unit_source=unit["source"],
                            readings=readings, selected=selected, primary=primary,

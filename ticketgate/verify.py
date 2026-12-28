@@ -285,6 +285,10 @@ def unit_scale(u: str | None) -> tuple[str, Decimal, str] | None:
             cur = name
             rest = (t[:m.start()] + " " + t[m.end():]).strip()
             break
+    else:                                            # "NOK million", "SEK'000": another code right before a size
+        m = re.match(rf"({D.CODES})\s?(?=(?:000s?|mn?|bn|thousands?|millions?|billions?)$)", t, re.I)
+        if m:
+            cur, rest = m.group(1).upper(), t[m.end():]
 
     # Area expressions (e.g. m², km², £m²) must not be misread as millions
     if re.search(r"(?:^|\s)(?:sq\.?\s*)?(?:km|m)\s*[²2](?:$|\s)|(?:^|\s)sq\.?\s*(?:km|m)(?:$|\s)", rest) \
@@ -1123,7 +1127,7 @@ def _check_page(cl: dict, c: str, ctx: _Ctx, rec: dict) -> None:
     rec["page"] = {"page_physical": ch["page_physical"], "page_printed": ch["page_printed"], "matched": matched}
 
 
-_CURRENCIES = frozenset(name for name, _ in _CURRENCY_PATTERNS)
+_CURRENCIES = frozenset(name for name, _ in _CURRENCY_PATTERNS) | frozenset(D.CODES.split("|"))
 # A row measured in something other than the table's unit ("Return per share", "Number of staff").
 _OWN_MEASURE = re.compile(r"%|\bper\b|\bpence\b|\bcents?\b|\bnumber\b|\bheadcount\b|\bftes?\b|\bratio\b|\bmultiple of\b", re.I)
 # A text that asks for or states a count or a multiple; "a number of repairs" counts nothing.
@@ -1258,7 +1262,7 @@ def _signs_in(text: str | None) -> set[str]:
 
 # Other currency codes, in capitals as they are written ("TRY 500", never "try 500"), and measures that are not money:
 # digits printed in one of these are no amount in pounds, and the other way round.
-_CODE = r"(?:AED|AUD|BRL|CAD|CNY|CZK|DKK|HKD|HUF|IDR|ILS|KRW|MXN|MYR|NOK|NZD|PLN|RUB|SAR|SEK|SGD|THB|TRY|TWD|ZAR)"
+_CODE = f"(?:{D.CODES})"
 _CODE_BEFORE = re.compile(r"(?<!\w)(" + _CODE + r")\s?$")
 _CODE_AFTER = re.compile(r"\s?(?:(?:bn|mn|m|k|tn|thousand|million|billion|trillion)\s?)?(" + _CODE + r")\b")
 _MEASURES = frozenset({"tonne", "km", "watt", "wh", "fte"})

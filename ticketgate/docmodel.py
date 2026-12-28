@@ -316,8 +316,13 @@ def is_period_label(raw: str) -> bool:
     return bool(_PERIOD_RE.match(clean_text(raw)))
 
 
-_UNIT_RE = re.compile(r"(£\s?['’]?000s?|£\s?m(?:illion)?\b|£\s?bn\b|\$\s?['’]?000|\$\s?m\b|€\s?['’]?000|"
-                      r"€\s?m\b|\bthousands?\b|\bmillions?\b|\bbillions?\b|%)", re.I)
+# Currency codes other than GBP, USD, EUR, JPY, CHF and INR
+CODES = "AED|AUD|BRL|CAD|CNY|CZK|DKK|HKD|HUF|IDR|ILS|KRW|MXN|MYR|NOK|NZD|PLN|RUB|SAR|SEK|SGD|THB|TRY|TWD|ZAR"
+_UNIT = (r"(?:(?:[£$€¥₹]|\b(?:GBP|USD|EUR|JPY|CHF|INR|" + CODES + r"))\s?(?:['’]?000s?|(?:mn?|bn|thousands?|millions?|billions?)\b)"
+         r"|\bthousands?\b|\bmillions?\b|\bbillions?\b)")
+_UNIT_RE = re.compile("(" + _UNIT + "|%)", re.I)
+# where a title says its unit, not where it only has the word ("Grants over 3 million")
+_TITLE_UNIT = re.compile(r"(?:^|[,(:;\u2013-]|\bin)\s*(?:in\s+)?(" + _UNIT + r")\s*(?:$|[),:;])", re.I)
 
 
 def find_unit(texts: list[str]) -> tuple[str | None, str | None]:
@@ -331,6 +336,12 @@ def find_unit(texts: list[str]) -> tuple[str | None, str | None]:
             norm = re.sub(r"[\s'’]", "", raw).lower().replace("000s", "000")
             return norm, raw
     return None, None
+
+
+def title_unit(title: str | None) -> tuple[str | None, str | None]:
+    """The unit a table title states: "Investment projects, NOK thousand", "Costs (€m)", "in millions"."""
+    m = _TITLE_UNIT.search(title or "")
+    return find_unit([m.group(1)]) if m else (None, None)
 
 
 _UNIT_LINE_REST = re.compile(r"\W*(?:(?:all|amounts?|figures?|values?|are|is|shown|stated|expressed|reported|in|of|"

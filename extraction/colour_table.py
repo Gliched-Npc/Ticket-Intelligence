@@ -286,4 +286,4 @@ def _grid(img, bs, ps, key, means, ground, cells):
             r["row"] = r["row"] + [f"row {i + 1} from the top"]
     return {"key": [{"colour": V.colour_name(c), "meaning": t} for c, t, _ in key], "rows": out, "loose": loose,
             "above": [p["text"] for p in sorted(up, key=lambda p: (p["box"][1], p["box"][0])) if not any(p is q for h in heads for q in h)],
-            "bbox": [float(v) for v in body]}
+            "bbox": [float(f([v] + [p["box"][q] for p in inner + up])) for q, (f, v) in enumerate(zip((min, min, max, max), body))]}

@@ -249,7 +249,7 @@ def carry(a: D.TableData, t: D.TableData, page: int) -> None:
         kinds = [(_kind(ra.rows, k), _kind(r.rows, k)) for k in range(len(r.columns))]
         if under != [[k] for k in range(len(r.columns))] or any(x and y and x != y for x, y in kinds):
             continue
-        r.columns, r.label_header = list(ra.columns), r.label_header or ra.label_header
+        r.columns = list(ra.columns)                 # not the heading of the row names: it can be the name of the first group
         r.flags.append(f"column names carried over from page {source}: none are printed here")     # headers_complete stays False
         if r is rb:
             t.names_from = source
