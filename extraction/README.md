@@ -47,6 +47,8 @@ Other files: `audit.py`, `rowcheck_sample.py` (reports), `rebuild_offline.py`
 the router), `visual_read.py` (colour matrices, timelines and block charts,
 diagrams and, with `figure_values.py` and `shape_text.py`, the named values of infographics,
 with `colour_table.py` tables whose cells hold a text and a colour from the key,
+`line_trace.py` follows
+dashed lines and arrowheads, `strips.py` reads time lines whose labels stand on one strip,
 written to `visual.json` per page by stage 1; checked by `test_visual_read.py`), `vram.py` (GPU memory checks), `test_router.py` and
 `test_report.py` (stand-alone checks of the router and report; not part of
 the repository test suite, which runs `tests/` only).

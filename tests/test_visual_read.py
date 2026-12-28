@@ -66,6 +66,13 @@ def test_visual_reading_is_stored_as_text(tmp_path):
     assert all("approximate" in c.quality_flags and c.page_physical == 1 for c in got)
 
 
+def test_an_event_between_two_labels_of_a_strip_is_stored_as_unclear(tmp_path):
+    got, _ = _build(tmp_path, {"timeline": {"labels": [{"label": "May", "events": ["Boat sold"]}],
+                                            "unclear": [["Nets mended", "between June and July"]], "bbox": [100, 400, 600, 900]}})
+    text = next(c.text for c in got if c.meta["mode"] == "timeline").split("\n")
+    assert text[1:] == ["May: Boat sold", 'Unclear when "Nets mended" is, its line meets the time line between June and July.']
+
+
 def test_diagram_is_stored_box_by_box_the_fullest_first(tmp_path):
     note = "Note (the box below Board)"
     d = {"links": [["Board", "Fleet", "above", []], ["Board", note, "above", ["the line passes behind Reports"]],
