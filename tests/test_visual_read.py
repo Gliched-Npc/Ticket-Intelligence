@@ -65,7 +65,7 @@ def test_visual_reading_is_stored_as_text(tmp_path):
     assert all("approximate" in c.quality_flags and c.page_physical == 1 for c in got)
 
 
-def test_diagram_is_stored_as_one_line_per_parent(tmp_path):
+def test_diagram_is_stored_box_by_box_the_fullest_first(tmp_path):
     note = "Note (the box below Board)"
     d = {"links": [["Board", "Fleet", "above", []], ["Board", note, "above", ["the line passes behind Reports"]],
                    ["Audit", note, "above", []], ["Fleet", "Harbour", "arrow", []], ["Audit", "Board", "beside", []]],
@@ -73,17 +73,71 @@ def test_diagram_is_stored_as_one_line_per_parent(tmp_path):
          "no_link": ["Ropes"], "areas": {"Reports": [note]}, "bbox": [100, 400, 600, 900]}
     got, chart = _build(tmp_path, {"diagram": d})
     c = next(c for c in got if c.meta["mode"] == "diagram")
+    behind, near = "(the line passes behind Reports)", "see the lines next to this one."
     assert c.text.split("\n")[1:] == [
-        'Directly below "Board": "Fleet"; "Note (the box below Board)" (the line passes behind Reports).',
-        'Directly below "Audit": "Note (the box below Board)".',
-        'Directly above "Note (the box below Board)": "Board" (the line passes behind Reports); "Audit".',
-        '"Fleet" leads by an arrow to: "Harbour".',
-        '"Audit" is linked by a line, side by side, with: "Board".',
-        '"Board" is linked by a line, side by side, with: "Audit".',
+        C.DIAGRAM_NOTE,
+        f'"Board" is linked by a line, side by side, with: "Audit". This box also has links to 2 below, {near}',
+        f'Directly below "Board": "Fleet"; "{note}" {behind}. 2 boxes in all. This box also has links to 1 side by side, {near}',
+        f'Directly above "Fleet": "Board". This box also has links to 1 with an arrow from it, {near}',
+        f'"Fleet" leads by an arrow to: "Harbour". This box also has links to 1 above, {near}',
+        f'Directly above "{note}": "Board" {behind}; "Audit". 2 boxes in all.',
+        f'"Audit" is linked by a line, side by side, with: "Board". This box also has links to 1 below, {near}',
+        f'Directly below "Audit": "{note}". This box also has links to 1 side by side, {near}',
         'Unclear on page 1 (printed none), upper left of the page: a line at "Nets" has an end that reaches no box; not read as a link.',
         'No link shown (no line found at the box): "Ropes".',
-        'Under the title "Reports" stand: "Note (the box below Board)".']
+        f'Under the title "Reports" stand: "{note}".']
     assert c.meta["source_chunk_id"] == chart.chunk_id and "Boat sold" in chart.text      # the words as read stay stored
+
+
+def test_a_box_line_says_that_another_line_there_is_unclear():
+    d = {"links": [["Ward", "Theatre", "above", []]], "no_link": [], "areas": {},
+         "unclear": [{"where": "upper left of the page", "boxes": ["Ward", "Pharmacy"], "why": "crosses or joins other lines"}]}
+    assert C.diagram_lines(d, "page 1")[:2] == [
+        'Directly below "Ward": "Theatre". Another line at this box is unclear, see below.', 'Directly above "Theatre": "Ward".']
+
+
+def test_the_fullest_side_line_comes_first_and_the_lines_of_a_box_stay_together():
+    d = {"links": [["Dock", "Hub", "beside", []], ["Hub", "Yard", "beside", []], ["Head", "Hub", "above", []]],
+         "unclear": [], "no_link": [], "areas": {}}
+    got = C.diagram_lines(d, "page 1")
+    assert got[0].split("\n")[1] == ('"Hub" is linked by a line, side by side, with: "Dock"; "Yard". 2 boxes in all. '
+                                     "This box also has links to 1 above, see the lines next to this one.")
+    assert len(got) == 1                                          # Dock, Yard and Head stand in the lines of Hub
+    for ln in "\n".join(got).split("\n"):                          # what completeness.stored_link reads
+        box, items = ln.split(": ", 1)
+        assert box.count('"') == 2 and items.startswith('"') and items.count('"') % 2 == 0
+
+
+def _values(items, unsure=()):
+    return {"values": {"items": items, "unsure": list(unsure), "says": ["Patients (thousands), last year in brackets"],
+                       "bbox": [100, 400, 600, 900]}}
+
+
+def test_named_values_are_stored_with_what_the_figure_says(tmp_path):
+    got, _ = _build(tmp_path, _values([{"name": "Eye clinic", "value": "12 (15)", "how": "printed together", "key": "Overnight"},
+                                       {"name": "Births", "value": "44 (40)", "how": "in one shape", "key": None}]))
+    says = 'the figure says: "Patients (thousands), last year in brackets"'
+    assert len(got) == 1 and got[0].text.split("\n")[1:] == [        # and no nearest-text pairing beside it
+        f"Eye clinic (Overnight, by the colour key): 12 (15) (printed together; {says})", f"Births: 44 (40) (in one shape; {says})"]
+
+
+def test_values_without_a_sure_name_are_said_with_their_place(tmp_path):
+    got, _ = _build(tmp_path, _values([], [["44", "upper left of the page"]]))
+    text = "\n".join(c.text for c in got)
+    assert "Value without a sure name, upper left of the page: 44; the figure says:" in text
+
+
+def test_a_word_that_lost_its_first_sign_is_flagged_not_changed():
+    from ticketgate import docmodel as D
+
+    def page(n, *texts):
+        return D.Page(physical=n, printed=None, printed_source=None, route="SCANNED", route_reason=None, coord_space="x", size=None,
+                      blocks=[D.Block(block_id=f"{n}.{i}", kind=D.KIND_PARAGRAPH, label="text", bbox=None, order=i, text=t, text_norm=t,
+                                      provenance=D.PROV_OCR) for i, t in enumerate(texts)])
+    fig = page(1, "arbour Office", "able Office", "Fee: Enil", "Room A100", "end date", "risk team")
+    doc = D.Document("k", "s", "a", "v", 2, [fig, page(2, "The Harbour Office and the Harbour Office annex.", "One Table Office.",
+                     "Fees were \u00a3nil and \u00a3100.", "Send date and send date; the end is near.", "Brisk teams, brisk teams.")], {})
+    assert C.misread([b.text for b in fig.blocks], doc, fig) == [("arbour", "Harbour"), ("Enil", "\u00a3nil")]
 
 
 def test_a_large_diagram_is_stored_in_parts():
@@ -103,6 +157,8 @@ def test_visual_reading_of_another_run_is_refused(tmp_path):
 
 def test_a_reading_that_only_touches_a_figure_does_not_hide_its_text():
     from ticketgate import docmodel as D
+    unsure = D.Page(physical=1, printed=None, printed_source=None, route="SCANNED", route_reason=None, coord_space="x",
+                    size=None, visual=dict(_values([], [["44", "upper left of the page"]])))
     pg = D.Page(physical=1, printed=None, printed_source=None, route="SCANNED", route_reason=None, coord_space="x",
                 size=None, visual={"timeline": {"labels": [], "bbox": [0, 0, 600, 900]}})
 
@@ -110,3 +166,4 @@ def test_a_reading_that_only_touches_a_figure_does_not_hide_its_text():
         return D.Block(block_id="c", kind=D.KIND_CHART, label="chart", bbox=list(box), order=0, text="", text_norm="",
                        provenance=D.PROV_OCR)
     assert C._read_by_lines(pg, fig(0, 0, 620, 950)) and not C._read_by_lines(pg, fig(599, 899, 900, 1200))
+    assert not C._read_by_lines(unsure, fig(100, 400, 600, 900))   # nothing was named: the older pairing stays

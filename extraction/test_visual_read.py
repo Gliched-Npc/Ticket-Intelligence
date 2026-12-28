@@ -245,7 +245,8 @@ def test_things_with_boxes_and_lines_that_are_no_diagram():
             if i:
                 p.line(50 + 200 * i, 250 + 200 * j, 100 + 200 * i, 250 + 200 * j)
             p.box(100 + 200 * i, 200 + 200 * j, 150, 100, f"{i}{j}.5%", GOLD, None)
-    assert not p.read()
+    d = p.read()
+    assert list(d) == ["values"] and not d["values"]["items"]
     p = Page()                                                    # framed paragraphs, a rule between them
     p.box(100, 100, 900, 150, "First paragraph")
     p.line(100, 300, 1000, 300)
@@ -262,6 +263,142 @@ def test_a_name_is_read_by_word_when_ocr_runs_over_two_boxes():
         {"text": "Fiscal", "box": [260, 315, 340, 335]}, {"text": " ", "box": [450, 315, 460, 335]},
         {"text": "Economic", "box": [610, 315, 700, 335]}]})
     assert links(p)[0] == [("Board", "above", "Fiscal"), ("Board", "above", "Economic")]
+
+
+def test_words_on_a_line_belong_to_that_line():
+    p = chart({"Ward": (100, 100), "Theatre": (700, 100), "Clinic": (100, 500), "Home": (700, 500)},
+              [(260, 125, 700, 125), (180, 150, 180, 500), (260, 525, 700, 525)])
+    word(p, 480, 142, "by porter")                              # under the line
+    p.img[505:545, 440:520] = 255                               # words that cut the line in two
+    word(p, 480, 525, "fit to go")
+    word(p, 480, 700, "far from any line")
+    _, d = links(p)
+    assert [(a, b, how) for a, b, _, how in d["links"]] == [
+        ("Ward", "Theatre", ["the words 'by porter' stand at the line"]), ("Ward", "Clinic", []),
+        ("Clinic", "Home", ["the words 'fit to go' stand at the line"])] and not d["unclear"]
+
+
+def test_words_near_two_lines_belong_to_neither():
+    p = chart({"Dock": (100, 100), "Yard": (700, 100), "Rail": (100, 168), "Road": (700, 168)}, [(260, 145, 700, 145), (260, 173, 700, 173)])
+    word(p, 480, 159, "weekly")
+    assert all(not how for *_, how in p.read()["diagram"]["links"])
+
+
+def dashed(p, x0, x1, y):
+    for x in range(x0, x1, 10):
+        cv2.line(p.img, (x, y), (min(x + 5, x1), y), (60, 60, 60), 2)
+
+
+def styles(second=False):
+    p = chart({"Depot": (100, 100), "Port": (600, 100), "Office": (100, 400)}, [(180, 150, 180, 400)])
+    dashed(p, 260, 600, 125)
+    for y, t in ((700, "Lends staff to"), (740, "Owns")):
+        word(p, 270 + 5 * len(t), y, t)
+    dashed(p, 200, 255, 700)
+    p.line(200, 740, 255, 740)
+    if second:                                                  # another dashed line with another meaning
+        word(p, 290, 780, "Pays")
+        dashed(p, 200, 255, 780)
+    return p.read()["diagram"]["links"]
+
+
+def test_a_key_explains_dashed_and_solid_lines():
+    assert [x[3] for x in styles()] == [["dashed line, in the key: Lends staff to"], ["solid line, in the key: Owns"]]
+    assert [x[3] for x in styles(second=True)] == [["dashed line"], []]
+
+
+def word(p, cx, cy, text):
+    w = 5 * len(text)
+    p.lines.append({"text": text, "box": [cx - w, cy - 10, cx + w, cy + 10]})
+
+
+def bubbles(items, r=40, key=(), title=None):
+    """items: (x, y, colour, [(dx, dy, text)]) with the texts placed from the centre of the disc."""
+    p = Page()
+    for x, y, c, texts in items:
+        cv2.circle(p.img, (x, y), r, c, -1)
+        for dx, dy, t in texts:
+            word(p, x + dx, y + dy, t)
+    for i, (c, t) in enumerate(key):
+        cv2.circle(p.img, (60, 800 + 40 * i), 9, c, -1)
+        word(p, 80 + 5 * len(t), 800 + 40 * i, t)
+    if title:
+        word(p, 500, 125, title)
+    return p
+
+
+def pairs(p):
+    v = p.read()["values"]
+    return [(i["name"], i["value"], i["key"]) for i in v["items"]], v
+
+
+def test_name_and_value_printed_together_beside_a_bubble():
+    at = [(200, 200, RED), (600, 200, NAVY), (200, 500, NAVY), (800, 500, RED)]
+    names = [("Knee surgery", "31 (28)"), ("Eye clinic", "12 (15)"), ("Knee surgery", "7 (9)"), ("Births", "44 (40)")]
+    got, v = pairs(bubbles([(x, y, c, [(0, 60, n), (0, 80, a)]) for (x, y, c), (n, a) in zip(at, names)],
+                           key=[(RED, "Day patients"), (NAVY, "Overnight")], title="Patients (thousands), last year in brackets"))
+    assert got == [("Knee surgery", "31 (28)", "Day patients"), ("Eye clinic", "12 (15)", "Overnight"),
+                   ("Knee surgery", "7 (9)", "Overnight"), ("Births", "44 (40)", "Day patients")]
+    assert v["says"] == ["Patients (thousands), last year in brackets"] and not v["unsure"]
+
+
+def test_one_name_twice_without_a_key_is_unsure():
+    got, v = pairs(bubbles([(x, 200, RED, [(0, 60, n), (0, 80, a)]) for x, n, a in ((200, "Beds", "31"), (500, "Beds", "12"), (800, "Staff", "7"))]))
+    assert not got and [u[0] for u in v["unsure"]] == ["31", "12", "7"]
+
+
+def test_value_in_the_bubble_and_the_name_outside():
+    three = [(200, "Grain", "£4m"), (500, "Coal", "£9m"), (800, "Cars", "£2m")]
+    for dy in (-62, 62):
+        assert pairs(bubbles([(x, 300, NAVY, [(0, 0, a), (0, dy, n)]) for x, n, a in three]))[0] == [(n, a, None) for _, n, a in three]
+    got, v = pairs(bubbles([(x, 300, NAVY, [(0, 0, a), (0, -62 if i else 62, n)]) for i, (x, n, a) in enumerate(three)]))
+    assert not got and v["unsure"][0] == ["£4m", "upper left of the page"]         # not the same side for all
+    got, _ = pairs(bubbles([(x, 300, NAVY, [(0, 0, a), (0, -62, n), (0, 62, "or " + n)]) for x, n, a in three]))
+    assert not got                                              # two names each
+    got, _ = pairs(bubbles([(300, 200 + 110 * i, NAVY, [(0, 0, a), (0, 55, n)]) for i, (_, n, a) in enumerate(three)]))
+    assert not got                                              # a name halfway between two bubbles
+    got, _ = pairs(bubbles([(x, 300, NAVY, [(0, 0, a)] + [(0, 62, n)] * (n != "Cars")) for x, n, a in three]))
+    assert not got                                              # one name missing
+
+
+def test_a_drawn_line_joins_value_and_name():
+    p = bubbles([(200, 200, NAVY, [(0, 0, "71%")]), (200, 400, NAVY, [(0, 0, "18%")]), (200, 600, NAVY, [(0, 0, "11%")])])
+    for y0, y1, t in ((200, 300, "Bulk"), (400, 500, "Tanker"), (600, 700, "Ferry")):
+        p.line(242, y0, 662, y1)
+        word(p, 700, y1, t)
+    assert pairs(p)[0] == [("Bulk", "71%", None), ("Tanker", "18%", None), ("Ferry", "11%", None)]
+    p.line(242, 200, 662, 500)                                  # a second line from one bubble: nothing is sure
+    assert not pairs(p)[0]
+
+
+def test_the_colour_key_names_each_bubble_or_none():
+    def fleet(third):
+        return bubbles([(200, 300, RED, [(0, 0, "14")]), (500, 300, GOLD, [(0, 0, "30")]), (800, 300, third, [(0, 0, "9")])],
+                       key=[(RED, "Tugs"), (GOLD, "Barges"), (TEAL, "Ferries")])
+    assert pairs(fleet(TEAL))[0] == [("Tugs", "14", None), ("Barges", "30", None), ("Ferries", "9", None)]
+    assert not pairs(fleet(GOLD))[0]
+
+
+def test_name_and_value_in_one_tile():
+    p = Page()
+    for i, (n, a) in enumerate((("Nurses", "1,204"), ("Beds", "310"), ("Wards", "22"))):
+        p.box(100 + 300 * i, 200, 200, 120, "", GOLD, None)
+        word(p, 200 + 300 * i, 235, a)
+        word(p, 200 + 300 * i, 275, n)
+    assert pairs(p)[0] == [("Nurses", "1,204", None), ("Beds", "310", None), ("Wards", "22", None)]
+
+
+def test_shapes_that_hold_no_values_of_a_figure():
+    p = bubbles([(200 + 300 * i, 300, NAVY, [(0, 0, str(i + 1)), (0, 62, t)]) for i, t in enumerate(("Book", "Load", "Sail"))])
+    assert not p.read()                                         # numbered steps
+    p = bubbles([(200 + 300 * i, 300, NAVY, [(0, 0, str(2020 + 2 * i)), (0, 62, t)]) for i, t in enumerate(("Founded", "Listed", "Sold"))])
+    assert not p.read()                                         # years
+    p = Page()                                                  # a shaded table
+    for r in range(4):
+        word(p, 200, 125 + 50 * r, f"Route {'abcd'[r]}")
+        for c in range(3):
+            p.box(300 + 120 * c, 100 + 50 * r, 120, 50, f"{r}{c}7", GOLD, (255, 255, 255))
+    assert not p.read()
 
 
 if __name__ == "__main__":
