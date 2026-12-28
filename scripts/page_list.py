@@ -57,7 +57,7 @@ LOOSE_VALUE = re.compile(r"[£$€+\-–−(]*\d[\d.,%()\s£$€]*(?:k|m|bn)?\)?
 CHUNK_WORDING = re.compile(r"p\d{4}-t\d+|, region \d+|rows that differ \(\d+\)")
 # What the stored pieces themselves say is not certain: a line of a figure, or a flag of a text or table. Flags about
 # how a table was read (escalated, joined, corrected) are no doubt about what is stored.
-UNCLEAR_LINE = re.compile(r"\W*(?:unclear|possibly misread)\b", re.I)
+UNCLEAR_LINE = re.compile(r"\W*(?:unclear|possibly misread|value without a sure name)\b", re.I)
 DOUBT = re.compile(r"^possibly misread|not certain|with certainty|may be |does not add up|printed beside no single row"
                    r"|structure not read|^unclear|^unverified_cell|^merged_row|^collision", re.I)
 NOTE = re.compile(r"\W*(?:Possibly continue[sd] |Not joined with |Note: a sentence on the same page gives a different figure)")

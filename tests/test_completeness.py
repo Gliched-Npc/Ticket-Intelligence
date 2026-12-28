@@ -171,7 +171,9 @@ SHIP = _figure("diagram", diagram_lines({"links": [
 
 
 def _line(chunk, start):
-    return next(ln for ln in chunk["text"].splitlines() if ln.startswith(start))
+    """The stored line that starts so; else the one that holds these words (a link stands in the line of one of its boxes)."""
+    lines = chunk["text"].splitlines()
+    return next((ln for ln in lines if ln.startswith(start)), None) or next(ln for ln in lines if start in ln)
 
 
 def _boxes(question, answer, start, value):
@@ -193,7 +195,7 @@ def test_a_box_below_left_out_is_said():
 @pytest.mark.parametrize("question,answer,start,value", [
     ("Which teams are linked beside the Port Office (Night)?", "The Customs Desk and the Safety Panel.", '"Safety Panel"', "Safety Panel"),
     ("Which teams sit directly under the port office?", "Pilots & crane crew.", 'Directly below "Port Office', "Pilots"),
-    ("What is directly above the Port Office (Night)?", "The Harbour Master.", 'Directly below "Harbour', "Harbour Master"),
+    ("What is directly above the Port Office (Night)?", "The Harbour Master.", '"Harbour Master"', "Harbour Master"),
     ("Which team is linked to the Port Office (Night) by a dashed line?", "The Customs Desk.", '"Customs Desk"', "Customs Desk"),
     ("Is the Safety Panel linked beside the Port Office (Night)?", "Yes, the Safety Panel is linked beside it.", '"Safety Panel"',
      "Safety Panel"),

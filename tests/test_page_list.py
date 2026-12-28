@@ -182,11 +182,12 @@ def _figure_piece(*lines, flags=()):
 
 @pytest.mark.parametrize("line", [
     'Unclear on page 1 (printed 7), upper left of the page: a line at "Ward manager" is broken off; not read as a link.',
-    'Possibly misread: "Harbour rnaster".'])
+    'Possibly misread: "Harbour rnaster".',
+    'Value without a sure name, upper left of the page: 41 berths'])
 def test_an_unclear_figure_line_makes_the_page_partly_and_is_named(line):
     r = _row(*_figure_piece("Boxes and lines", line))
     assert r["Status"] == "Partly" and "Not certain: " in r["What is missing"]
-    assert ("Ward manager" if "Ward" in line else "Harbour rnaster") in r["What is missing"]
+    assert next(x for x in ("Ward manager", "Harbour rnaster", "41 berths") if x in line) in r["What is missing"]
     assert _row(*_figure_piece("Boxes and lines", 'Directly below "Unclear waters desk": "Tugs".'))["Status"] == "Extracted"
 
 
