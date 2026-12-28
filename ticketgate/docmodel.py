@@ -189,7 +189,7 @@ class Page:
     notes: list[str] = field(default_factory=list)
     orientation: dict | None = None
     n_source_words: int = 0          # words the source gave for this page (conservation)
-    visual: dict | None = None       # meaning of colours, timeline lines and block charts (extraction/visual_read.py)
+    visual: dict | None = None       # meaning of colours, timeline lines and block charts (extraction/visual_read.py), values under periods (figure_geometry.kpi_rows)
 
 
 @dataclass
