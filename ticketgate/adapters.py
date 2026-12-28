@@ -25,7 +25,7 @@ from ticketgate import docmodel as D
 
 NATIVE_VERSION = "native-text/10"   # 2: XY-cut reading order, embedded figures; 3: sideways pages read as displayed
 MANY_SEGMENTS = 40                  # a low-text page drawing more line segments than this gets a note
-FROZEN_VERSION = "frozen-run/2"   # 2: figure OCR lines kept with boxes (B1); no header promotion (B3)
+FROZEN_VERSION = "frozen-run/3"   # 2: figure OCR lines kept with boxes (B1); no header promotion (B3); 3: visual.json
 
 
 class AdapterError(Exception):
@@ -1155,8 +1155,11 @@ class FrozenRunAdapter:
         stage1 = opt("stage1.json")
         tables_file = opt("tables.json")
         tl = opt("text_layer.json")
+        visual = opt("visual.json")          # runs made before the visual reading do not have it
         if stage1 is not None and stage1["stage1_hash"] != fz["stage1_hash"]:
             raise FrozenRunMismatch(f"{rel_dir}/stage1.json is from another stage-1 run")
+        if visual is not None and visual["stage1_hash"] != fz["stage1_hash"]:
+            raise FrozenRunMismatch(f"{rel_dir}/visual.json is from another stage-1 run")
         if tables_file is not None and tables_file["analysis_hash"] != fz["analysis_hash"]:
             raise FrozenRunMismatch(f"{rel_dir}/tables.json is from another analysis run")
         if "ocr" in res:
@@ -1181,7 +1184,8 @@ class FrozenRunAdapter:
                       printed_source=res["printed_label_source"], route=res["route"],
                       route_reason=res["route_reason"], coord_space="px150_upright",
                       size=size, orientation=orientation,
-                      n_source_words=len(_words(all_lines)))
+                      n_source_words=len(_words(all_lines)),
+                      visual=visual["found"] if visual is not None and visual["found"] else None)
         if tl_lines and isinstance(orientation, dict) and "applied_transpose" in orientation \
                 and orientation["applied_transpose"] != "none":
             page.notes.append("text-layer boxes are in the unrotated page; the OCR image was rotated")
@@ -1605,6 +1609,7 @@ def text_pages_from_layer(doc: D.Document, native: D.Document) -> list[int]:
         npg.size = [v * k for v in npg.size] if npg.size else fp.size
         npg.route, npg.route_reason = fp.route, (fp.route_reason or "") + "; read by the text-layer reader"
         npg.printed, npg.printed_source = fp.printed, fp.printed_source
+        npg.visual = fp.visual
         doc.pages[i] = npg
         done.append(fp.physical)
     if done:

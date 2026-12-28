@@ -314,6 +314,59 @@ def chart_chunk(ticket_id, part_id, part_sha, doc, page, block, heading_chain=No
                      "heading_chain": hc})
 
 
+VISUAL_NOTE = "read from the colours, boxes and lines drawn on the page, no model; approximate"
+
+
+def _shared(a, b) -> float:
+    """Area two boxes have in common."""
+    return max(0.0, min(a[2], b[2]) - max(a[0], b[0])) * max(0.0, min(a[3], b[3]) - max(a[1], b[1]))
+
+
+def _read_by_lines(page: D.Page, block: D.Block) -> bool:
+    """True when the visual reading of the page (timeline or block chart) covers at least half of this figure region."""
+    b = block.bbox
+    return bool(page.visual and b) and any(
+        k in page.visual and _shared(page.visual[k]["bbox"], b) >= 0.5 * (b[2] - b[0]) * (b[3] - b[1])
+        for k in ("timeline", "blocks"))
+
+
+def visual_chunks(ticket_id, part_id, part_sha, doc, page, charts: list[Chunk]) -> list[Chunk]:
+    """The meaning of colours, timeline lines and block charts as text. One chunk per row of a colour matrix.
+    charts: the page's chart chunks; the one of the same region is named as the source, so the two are not taken
+    for two sources that disagree, and a question naming the figure finds both."""
+    v = page.visual or {}
+    head = next((" ".join(b.text.split()) for b in page.blocks if b.kind == D.KIND_HEADING), None)
+    top = [f"Section: {head}"] if head else []
+    ref = _page_ref(page)
+    out = []
+
+    def add(what: str, n: int, lines: list[str], bbox):
+        src = max((c for c in charts if c.bbox and _shared(c.bbox, bbox) > 0),
+                  key=lambda c: _shared(c.bbox, bbox), default=None)
+        out.append(_mk(ticket_id, part_id, part_sha, f"p{page.physical:04d}:visual:{what}{n}", kind=K_FIGURE_TEXT,
+                       text="\n".join(top + lines), provenance=D.PROV_OCR, document_key=doc.document_key, page=page,
+                       bbox=[float(x) for x in bbox], quality_class=None, flags=["geometry_grouped", "approximate"],
+                       meta={"label": "visual reading", "note": VISUAL_NOTE, "mode": what,
+                             "heading_chain": [head] if head else [],
+                             **({"source_chunk_id": src.chunk_id} if src is not None else {})}))
+    if "colour_matrix" in v:
+        m = v["colour_matrix"]
+        key = "Colour key: " + "; ".join(f"{k['colour']} = {k['meaning']}" for k in m["key"])
+        for i, r in enumerate(m["rows"]):
+            lines = [f"Coloured table row on {ref} ({VISUAL_NOTE}).", "Row: " + " | ".join(r["row"])]
+            for meaning in dict.fromkeys(t for _, t in r["cells"]):
+                cols = [c for c, t in r["cells"] if t == meaning]
+                lines.append(f"{meaning}: first {cols[0]}, last {cols[-1]}; coloured columns: " + ", ".join(cols))
+            add("colour_matrix", i, lines + [key], m["bbox"])
+    if "timeline" in v:
+        add("timeline", 0, [f"Timeline on {ref} ({VISUAL_NOTE})."] + [
+            f"{t['label']}: {e}" for t in v["timeline"]["labels"] for e in t["events"]], v["timeline"]["bbox"])
+    if "blocks" in v:
+        add("blocks", 0, [f"Block chart on {ref} ({VISUAL_NOTE})."] + [
+            f"{b['name']}: {b['value']} ({b['colour']} block)" for b in v["blocks"]["items"]], v["blocks"]["bbox"])
+    return out
+
+
 def figure_text_chunk(ticket_id, part_id, part_sha, doc, page, block, chart: Chunk,
                       heading_chain=None) -> Chunk | None:
     """B1: an ADDITIONAL chunk for a figure region whose OCR lines (with
@@ -322,6 +375,8 @@ def figure_text_chunk(ticket_id, part_id, part_sha, doc, page, block, chart: Chu
     ch = block.chart or {}
     if "ocr_lines" not in ch or not ch["ocr_lines"]:
         return None
+    if _read_by_lines(page, block):
+        return None                      # the drawn lines and colours say it; nearest-text pairing would contradict them
     res = G.group_lines(ch["ocr_lines"], block.bbox)
     text = G.render(res, _page_ref(page), ch["region"] if "region" in ch else "?")
     if text is None:
@@ -515,6 +570,9 @@ def document_chunks(ticket_id: str, part_id: str, part_sha: str, doc: D.Document
                           page=page, bbox=b.bbox, flags=b.flags,
                           meta={"block_id": b.block_id, "label": b.label}))
     flush_heading()
+    for page in doc.pages:
+        chunks.extend(visual_chunks(ticket_id, part_id, part_sha, doc, page, [
+            c for c in chunks if c.kind == K_CHART and c.page_physical == page.physical]))
     for c in chunks:
         if c.page_physical in furniture:
             c.meta["page_furniture"] = furniture[c.page_physical]

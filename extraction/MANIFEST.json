@@ -13,9 +13,9 @@
  },
  {
   "file": "common.py",
-  "work_extract_sha256": "ee672a4bc0e7c85b9ec201976dd151832f3d1acfe4b7175eaeae85896f9f5a93",
+  "work_extract_sha256": "917ad413083d5091917d1ed77d2f76d0742a5fad0e443aacac7a7af7628a9c67",
   "crlf_converted": false,
-  "copy_sha256": "ee672a4bc0e7c85b9ec201976dd151832f3d1acfe4b7175eaeae85896f9f5a93"
+  "copy_sha256": "917ad413083d5091917d1ed77d2f76d0742a5fad0e443aacac7a7af7628a9c67"
  },
  {
   "file": "controller.py",
@@ -49,9 +49,9 @@
  },
  {
   "file": "stage1_worker.py",
-  "work_extract_sha256": "9d72505626850c2483a55f58a5e0005cb2afa464f4c3ae245274aad120186968",
-  "crlf_converted": true,
-  "copy_sha256": "4f385e8df8cdbf827e1094ba20c5469ed8f9c508633320b6353d8fb73b995de1"
+  "work_extract_sha256": "4476b87912692ee9fc11b8a5c7922cf6a94ac9b15efc9717c0cd76a4feba0082",
+  "crlf_converted": false,
+  "copy_sha256": "4476b87912692ee9fc11b8a5c7922cf6a94ac9b15efc9717c0cd76a4feba0082"
  },
  {
   "file": "stage2_worker.py",
@@ -76,6 +76,18 @@
   "work_extract_sha256": "6c20a40f0348e43b01d9c61611b90c313ce290e57418401f9f6420ad4118a3e6",
   "crlf_converted": false,
   "copy_sha256": "6c20a40f0348e43b01d9c61611b90c313ce290e57418401f9f6420ad4118a3e6"
+ },
+ {
+  "file": "test_visual_read.py",
+  "work_extract_sha256": "4c06f2193af48e92f7964006bacb53edebdf021dfd430063b6d44a2c15e83eb4",
+  "crlf_converted": false,
+  "copy_sha256": "4c06f2193af48e92f7964006bacb53edebdf021dfd430063b6d44a2c15e83eb4"
+ },
+ {
+  "file": "visual_read.py",
+  "work_extract_sha256": "09f80a387ddb5f8666e0eaad5ba4168bd5eb3f5bf12bc60fc05ddf0d25009935",
+  "crlf_converted": false,
+  "copy_sha256": "09f80a387ddb5f8666e0eaad5ba4168bd5eb3f5bf12bc60fc05ddf0d25009935"
  },
  {
   "file": "vram.py",
