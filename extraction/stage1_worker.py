@@ -228,6 +228,16 @@ def process(page_no, run, pdf, pipe, clf, vs, base):
     t1 = vs.now(); pk = vs.peak(t0, t1)
     C.atomic_write(pdir / "words.json", {"page": page_no, "source": "ocr", "image": "page150_upright.png",
                                          "size": [W, H], "lines": lines})
+    # colours, timeline lines and block charts: an extra reading, so a failure here never costs the page
+    t = time.perf_counter()
+    try:
+        import visual_read               # needs OpenCV, which only this venv has
+        visual = visual_read.read(np.asarray(up), lines)
+    except Exception as e:
+        visual = {}
+        C.log_event(run, f"p{page_no} visual reading failed {type(e).__name__}: {e}")
+    C.atomic_write(pdir / "visual.json", {"page": page_no, "stage1_hash": C.stage1_hash(), "found": visual})
+    tm["visual_s"] = round(time.perf_counter() - t, 3)
     s1 = {"page": page_no, "stage1_hash": C.stage1_hash(), "finished": C.now_iso(), "source": "ocr",
           "route": rec["route"], "orientation": orient, "size_upright_150": [W, H],
           "layout_regions": layout, "tables": tables, "charts": charts,

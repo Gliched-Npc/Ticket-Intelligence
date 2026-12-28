@@ -44,7 +44,8 @@ and pass `--run` and `--pdf` explicitly; both are required.
 
 Other files: `audit.py`, `rowcheck_sample.py` (reports), `rebuild_offline.py`
 (re-run the table analysis without OCR), `pixfeat.py` (pixel features for
-the router), `vram.py` (GPU memory checks), `test_router.py` and
+the router), `visual_read.py` (colour matrices, timelines and block charts,
+written to `visual.json` per page by stage 1; checked by `test_visual_read.py`), `vram.py` (GPU memory checks), `test_router.py` and
 `test_report.py` (stand-alone checks of the router and report; not part of
 the repository test suite, which runs `tests/` only).
 
