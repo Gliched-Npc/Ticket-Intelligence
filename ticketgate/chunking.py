@@ -44,6 +44,8 @@ K_ATTACHMENT = "attachment_record"
 K_FIGURE_TEXT = "figure_text"          # B1: OCR lines of a figure grouped by geometry
 CHUNK_KINDS = (K_PARAGRAPH, K_HEADING, K_OTHER, K_TABLE, K_TABLE_ROW, K_CHART, K_EMAIL,
                K_ATTACHMENT, K_FIGURE_TEXT)
+# a joined table is as good as its worst part (best first)
+JOINED_QUALITY = (D.Q_AGREED, D.Q_STAGE1_SELECTED, D.Q_STAGE2_SELECTED, D.Q_STAGE1_ONLY, D.Q_UNRESOLVED, D.Q_FAILED)
 # B3: a paragraph that starts with a list marker (bullet, dash, "(a)", "1.")
 _LIST_MARK = re.compile(r"^\s*(?:[\u2022\u25cf\u25aa\u25e6\u2023\u2219\u00b7\u25a0\u27a2\u25ba]\s*|"
                         r"[-\u2013\u2014*]\s+|\(?(?:\d{1,2}|[a-z]|[ivx]{1,4})[.)]\s+)")
@@ -218,7 +220,8 @@ def table_chunks(ticket_id, part_id, part_sha, doc: D.Document, page: D.Page,
     if section:
         head.insert(1, section)
     if t.continuation_of:
-        head.append(f"Possibly continues table {t.continuation_of}")
+        head.append(f"Continues table {t.continuation_of} ({t.joined})" if t.joined else
+                    f"Possibly continues table {t.continuation_of}")
     lines = list(head)
     lines.append(f"Rows ({t.primary} reading):")
     diffs = []
@@ -287,6 +290,46 @@ def table_chunks(ticket_id, part_id, part_sha, doc: D.Document, page: D.Page,
                                  cells=[{"column": _col_name(prim, c), "raw": cell.raw,
                                          "value": cell.value, "kinds": cell.kinds}
                                         for c, cell in enumerate(r.cells)])))
+    return out
+
+
+def joined_chunks(ticket_id, part_id, part_sha, doc: D.Document, chunks: list[Chunk]) -> list[Chunk]:
+    """One more whole-table chunk for each table that runs over a page break (docmodel.TableData.joined). It has no row
+    chunks of its own: its rows are the row chunks of its parts, which name it (joined_chunk_id) and stay as they are."""
+    runs: dict[str, list[tuple[D.Page, D.Block]]] = {}
+    for page, b in doc.blocks():
+        if b.table is not None:
+            before = runs.pop(b.table.continuation_of) if b.table.joined else []
+            runs[b.table.table_key] = [*before, (page, b)]
+    out = []
+    for run in (r for r in runs.values() if len(r) > 1):
+        (page, first), t, end = run[0], run[0][1].table, run[-1][1].table
+        prim, keys = t.readings[t.primary], [b.table.table_key for _, b in run]
+        parts = [c for c in chunks if c.kind in (K_TABLE, K_TABLE_ROW) and c.meta["table_key"] in keys]
+        head = next(c for c in parts if c.kind == K_TABLE and c.meta["table_key"] == keys[0])
+        quality = max((b.table.quality_class for _, b in run), key=JOINED_QUALITY.index)
+        lines = ["Section: " + " > ".join(head.meta["heading_chain"])] if head.meta["heading_chain"] else []
+        lines += [f"Table: {t.title or 'untitled'}",
+                  "Location: one table over " + " and ".join(_page_ref(p) for p, _ in run) + f", tables {' + '.join(keys)}",
+                  f"Quality: {quality}; joined from its parts, which are also stored one by one",
+                  f"Joined: the same headings are printed on each page; {end.joined}",
+                  f"Unit: {t.unit_raw or t.unit or 'not stated'}",
+                  f"Columns: {prim.label_header or 'row label'} | " + " | ".join(_col_name(prim, i) for i in range(len(prim.columns))),
+                  "Rows (joined):"]
+        for p, b in run:
+            r = b.table.readings[b.table.primary]
+            lines.append(f"On {_page_ref(p)}:")
+            lines += [f"{x.label or '[no label]'}: " + " | ".join(_row_values(r, x)) for x in r.rows]
+        checked = end.joined.startswith("total checked")
+        out.append(_mk(ticket_id, part_id, part_sha, f"{first.block_id}:joined", kind=K_TABLE, text="\n".join(lines),
+                       provenance=first.provenance, document_key=doc.document_key, page=page, bbox=first.bbox,
+                       quality_class=quality, flags=[f"joined_over_pages: {end.joined}"],
+                       meta=dict(head.meta, table_key="+".join(keys), selected=None, primary="joined", alternate=None,
+                                 continuation_of=keys[0], joined_from=keys, alternate_differs=0,
+                                 arithmetic={"joined": "PASS" if checked else "NOT_CHECKABLE"},
+                                 n_rows=sum(len(b.table.readings[b.table.primary].rows) for _, b in run))))
+        for c in parts:
+            c.meta["joined_chunk_id"] = out[-1].chunk_id
     return out
 
 
@@ -570,6 +613,7 @@ def document_chunks(ticket_id: str, part_id: str, part_sha: str, doc: D.Document
                           page=page, bbox=b.bbox, flags=b.flags,
                           meta={"block_id": b.block_id, "label": b.label}))
     flush_heading()
+    chunks.extend(joined_chunks(ticket_id, part_id, part_sha, doc, chunks))
     for page in doc.pages:
         chunks.extend(visual_chunks(ticket_id, part_id, part_sha, doc, page, [
             c for c in chunks if c.kind == K_CHART and c.page_physical == page.physical]))

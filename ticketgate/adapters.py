@@ -19,13 +19,15 @@ import json
 import os
 import re
 import statistics
-from dataclasses import dataclass
+from collections import Counter
+from dataclasses import dataclass, replace
 
 from ticketgate import docmodel as D
 
 NATIVE_VERSION = "native-text/10"   # 2: XY-cut reading order, embedded figures; 3: sideways pages read as displayed
 MANY_SEGMENTS = 40                  # a low-text page drawing more line segments than this gets a note
-FROZEN_VERSION = "frozen-run/3"   # 2: figure OCR lines kept with boxes (B1); no header promotion (B3); 3: visual.json
+FROZEN_VERSION = "frozen-run/4"   # 2: figure OCR lines kept with boxes (B1); no header promotion (B3); 3: visual.json;
+                                  # 4: tables split at a repeated heading and joined over a page break
 
 
 class AdapterError(Exception):
@@ -1131,9 +1133,11 @@ class FrozenRunAdapter:
             "aux_note": "words.json, stage1.json, tables.json and chart crops are not listed in "
                         "FROZEN.json; hashed here and checked against the pinned run hashes",
         }
-        return D.Document(document_key=bnd["pdf_sha256"], source_sha256=bnd["pdf_sha256"],
-                          adapter="frozen_run", adapter_version=FROZEN_VERSION,
-                          n_pages=len(pages), pages=pages, binding=binding)
+        doc = D.Document(document_key=bnd["pdf_sha256"], source_sha256=bnd["pdf_sha256"],
+                         adapter="frozen_run", adapter_version=FROZEN_VERSION,
+                         n_pages=len(pages), pages=pages, binding=binding)
+        _join_over_pages(doc)
+        return doc
 
     def _aux(self, aux: dict, path: str) -> dict:
         rel = os.path.relpath(path, self.run_dir).replace(os.sep, "/")
@@ -1268,13 +1272,21 @@ class FrozenRunAdapter:
             key = (phys, t["table_id"])
             if key not in sel_by:
                 raise FrozenRunMismatch(f"page {phys} table {t['table_id']} has no selection entry")
-            table = self._table(phys, t, tables_meta[t["table_id"]] if t["table_id"] in tables_meta
-                                else None, sel_by[key], sum_by[key] if key in sum_by else None, sel)
-            text = "\n".join(l["text"] for l in sorted(lines, key=lambda l: (l["box"][1], l["box"][0])))
-            blocks.append(D.Block(block_id=bid("t"), kind=D.KIND_TABLE, label="table", bbox=tb,
-                                  order=0, text=text, text_norm=D.clean_text(text),
-                                  provenance=D.PROV_STAGE2 if table.primary == "stage2" else D.PROV_STAGE1,
-                                  words=_words(lines), table=table))
+            meta = tables_meta[t["table_id"]] if t["table_id"] in tables_meta else None
+            parts = _split_at_headings(t, meta, lines, tb)
+            for n, (pt, pmeta, plines, pbox) in enumerate(parts, 1):
+                table = self._table(phys, pt, pmeta, sel_by[key] if len(parts) == 1 else
+                                    {"class": "unresolved: both fail", "selected": None},
+                                    sum_by[key] if key in sum_by else None, sel)
+                if len(parts) > 1:
+                    _choose_part_reading(table, n, len(parts))
+                elif _heading_line_again(plines):
+                    table.flags.append("the first heading line is printed again lower down: this may be more than one table, not split")
+                text = "\n".join(l["text"] for l in sorted(plines, key=lambda l: (l["box"][1], l["box"][0])))
+                blocks.append(D.Block(block_id=bid("t"), kind=D.KIND_TABLE, label="table", bbox=pbox,
+                                      order=0, text=text, text_norm=D.clean_text(text),
+                                      provenance=D.PROV_STAGE2 if table.primary == "stage2" else D.PROV_STAGE1,
+                                      words=_words(plines), table=table))
 
         # charts and images: not read
         for c, cb in chart_boxes:
@@ -1523,6 +1535,144 @@ def _row(r: dict, n_cols: int, *, stage: int) -> D.Row:
     return D.Row(label=r["label"] or "", cells=cells, flags=flags)
 
 
+def _tokens(text: str) -> list[str]:
+    return re.findall(r"\w+|[£$€%]", D.clean_text(text).lower())
+
+
+def _printed_lines(lines: list[dict]) -> list[list[dict]]:
+    """The word lines of a region put together into printed lines, top to bottom, each left to right."""
+    out: list[list[dict]] = []
+    for l in sorted(lines, key=lambda l: l["box"][1] + l["box"][3]):
+        if out and abs(l["box"][1] + l["box"][3] - out[-1][0]["box"][1] - out[-1][0]["box"][3]) <= l["box"][3] - l["box"][1]:
+            out[-1].append(l)
+        else:
+            out.append([l])
+    return [sorted(x, key=lambda l: l["box"][0]) for x in out]
+
+
+def _heading_line_again(lines: list[dict]) -> bool:
+    printed = [_tokens(" ".join(l["text"] for l in x)) for x in _printed_lines(lines)]
+    return bool(printed) and len(printed[0]) > 2 and printed[0] in printed[1:]
+
+
+def _heading_names(cells: list[dict | None], heading: list[list[dict]], ranges: list, columns: list[int]) -> list[str | None]:
+    """The heading printed over each column (its x-range); None where that is not certain."""
+    words = [(tok, w["box"]) for x in heading for l in x
+             for w in (l["words"] if "words" in l and l["words"] else [l]) for tok in _tokens(w["text"])]
+    spans, at = [], 0
+    for c in cells:
+        want = _tokens(c["raw"]) if c is not None and c["raw"] else []
+        hit = next((i for i in range(at, len(words) - len(want) + 1)
+                    if [t for t, _ in words[i:i + len(want)]] == want), None) if want else None
+        if hit is not None:
+            at = hit + len(want)
+            spans.append((min(b[0] for _, b in words[hit:at]), max(b[2] for _, b in words[hit:at]), c["raw"]))
+    names = []
+    for k in columns:
+        over = [s for s in spans if k < len(ranges) and min(s[1], ranges[k][1]) > max(s[0], ranges[k][0])]
+        names.append(over[0][2] if len(over) == 1 else None)
+    return names
+
+
+def _split_at_headings(t: dict, meta: dict | None, lines: list[dict], box: list[float]) -> list[tuple]:
+    """A region whose heading row is printed again lower down holds two tables: (table, analysis, lines, box) of each.
+    The heading must be found again both in the stage-2 rows (docling_tables.split_repeated) and in the page's words,
+    which say where stage 1 is cut; else the region stays whole."""
+    from ticketgate import docling_tables as DT
+    whole = [(t, meta, lines, box)]
+    s1, s2 = t["stage1"], t["stage2"]
+    if not isinstance(s2, dict) or "rows" not in s2 or not s1["rows"] or any("y" not in r for r in s1["rows"]) \
+            or meta is None or "rebuild" not in meta or "column_x_ranges" not in meta["rebuild"]:
+        return whole
+    rows2 = s2["rows"]
+    grid = [[r["label"] or ""] + [c["raw"] or "" if c is not None else "" for c in r["reading_by_x"]] for r in rows2]
+    parts = DT.split_repeated({
+        "n_rows": len(grid), "n_cols": max((len(r) for r in grid), default=0), "caption": None, "bbox": [0, 0, 1, len(grid)],
+        "cells": [{"r0": i, "r1": i + 1, "c0": k, "c1": k + 1, "header": i == 0, "text": x, "box": [0, i, 1, i + 1]}
+                  for i, r in enumerate(grid) for k, x in enumerate(r) if x]})
+    if len(parts) == 1:
+        return whole
+    start = parts[0]["n_rows"]
+    printed = _printed_lines(lines)
+
+    def heading_at(i: int, row: int) -> list[list[dict]] | None:
+        want = Counter(_tokens(" ".join(grid[row])))
+        return next((printed[i:j] for j in range(i + 1, i + 5)
+                     if Counter(_tokens(" ".join(l["text"] for x in printed[i:j] for l in x))) == want), None)
+    top = heading_at(0, 0)
+    again = [h for i in range(1, len(printed)) if (h := heading_at(i, start))]
+    if top is None or len(again) != len(parts) - 1:
+        return whole
+    y = min(l["box"][1] for x in again[0] for l in x)
+
+    def part(upper: bool, heading: list[list[dict]], head_row: dict) -> tuple:
+        mine = [r for r in s1["rows"] if (r["y"] < y) == upper]
+        width = max((len(r["reading_by_x"]) for r in mine), default=0)
+        raws = [[r["reading_by_x"][k]["raw"] for r in mine if k < len(r["reading_by_x"])
+                 and r["reading_by_x"][k] is not None and r["reading_by_x"][k]["raw"]] for k in range(width)]
+        columns = [k for k in range(width) if raws[k]]
+        names = _heading_names(head_row["reading_by_x"], heading, meta["rebuild"]["column_x_ranges"], columns)
+        # one heading over an amount and its share: the printed % tells the two apart
+        names = [f"{n} (%)" if n and names.count(n) > 1 and all(x.strip().endswith("%") for x in raws[k]) else n
+                 for n, k in zip(names, columns)]
+        names = [n if names.count(n) == 1 else None for n in names]
+        rows1 = [{**r, "reading_by_x": [r["reading_by_x"][k] if k < len(r["reading_by_x"]) else None for k in columns]}
+                 for r in mine]
+        mine2 = [r for i, (r, g) in enumerate(zip(rows2, grid)) if (i < start) == upper and any(g)]
+        if rows1 and len(mine2) > 1:     # heading words the reader glued to the first row's name
+            read, name = _tokens(rows1[0]["label"] or ""), _tokens(mine2[1]["label"] or "")
+            glued = len(read) - len(name)
+            if name and glued > 0 and read[glued:] == name and \
+                    read[:glued] == _tokens(" ".join(l["text"] for x in heading for l in x))[:glued]:
+                rows1[0]["label"] = mine2[1]["label"]
+        inside = [l for l in lines if ((l["box"][1] + l["box"][3]) / 2 < y) == upper]
+        return ({**t, "title": t["title"] if upper else None, "stage1": {**s1, "rows": rows1},
+                 "stage2": {**s2, "rows": mine2, "row_check": []}},
+                {**meta, "rebuild": {**meta["rebuild"], "column_header_labels": names, "label_header": head_row["label"],
+                                     "column_x_ranges": [meta["rebuild"]["column_x_ranges"][k] for k in columns
+                                                         if k < len(meta["rebuild"]["column_x_ranges"])]}},
+                inside, [box[0], box[1], box[2], y] if upper else [box[0], y, box[2], box[3]])
+    return [part(True, top, rows2[0]), *_split_at_headings(*part(False, again[0], rows2[start]))]
+
+
+def _values(r: D.Row) -> list[str]:
+    """The printed values of a row in order, every dash alike, empty cells left out."""
+    return ["-" if {"dash_empty", "dash_mark"} & set(c.kinds) else D.clean_text(c.raw) for c in r.cells
+            if c.raw or "dash_mark" in c.kinds]
+
+
+def _choose_part_reading(t: D.TableData, n: int, of: int) -> None:
+    """The reading of one part of a split region. Both read the same values: agreed. One read every value of the
+    other and more, under named columns, and its totals add up: that one. Else it stays failed, and says so."""
+    t.table_key += f"-{n}" if n > 1 else ""
+    t.flags = [f for f in t.flags if not f.startswith("no reading selected")] + [
+        f"split: the headings are printed again in this region; table {n} of {of}"]
+    t.selection_rule = "split at the repeated heading; each table's reading chosen again: every value of the other reading, totals add up"
+    s1, s2 = t.readings["stage1"], t.readings["stage2"]
+    for r in (s1, s2):
+        r.arithmetic = D.check_total_rows(r)
+        r.passes = r.headers_complete and r.arithmetic != "FAIL"
+    v1, v2 = [_values(r) for r in s1.rows], [_values(r) for r in s2.rows]
+
+    def holds(more: list[list[str]], less: list[list[str]]) -> bool:
+        return len(more) == len(less) and all(all(x in it for x in b) for a, b in zip(more, less) for it in [iter(a)])
+    if v1 == v2 and len(s1.columns) == len(s2.columns) and (s1.headers_complete or s2.headers_complete):
+        full = s2 if s2.headers_complete else s1
+        t.primary, t.alternate = full.name, (s1 if full is s2 else s2).name
+        t.quality_class = D.Q_AGREED if full.passes else D.Q_FAILED
+        t.selected = full.name if full.passes else None
+        return
+    for full, less, q in ((s1, s2, D.Q_STAGE1_SELECTED), (s2, s1, D.Q_STAGE2_SELECTED)):
+        a, b = (v1, v2) if full is s1 else (v2, v1)
+        if holds(a, b) and full.headers_complete and D.totals_add_up(full):
+            less.passes = False
+            t.primary = t.selected = full.name
+            t.alternate, t.quality_class = None, q
+            t.flags.append(f"{less.name} left out columns; every value it read is in {full.name}, whose totals add up")
+            return
+    t.flags.append("the columns of this table could not be told with certainty: values may be missing or under the wrong heading")
+
+
 def _attach_captions(blocks: list[D.Block], size: list[float]) -> None:
     """Nearby caption text for chart blocks: the closest heading or paragraph
     block just above or below, overlapping horizontally."""
@@ -1586,6 +1736,135 @@ def _recheck_continued(pages: list[D.Page]) -> None:
             r.arithmetic = D.check_total_rows(r, before)
             r.passes = r.arithmetic != "FAIL"
             t.quality_class = D.Q_STAGE1_ONLY if r.passes else D.Q_FAILED
+
+
+def _heading_words(texts: list[str | None]) -> set[str]:
+    raised = "⁰¹²³⁴⁵⁶⁷⁸⁹"
+    text = " ".join(re.sub(f"[{raised}]+", lambda m: " " + m.group(0).translate(str.maketrans(raised, "0123456789")), x or "")
+                    for x in texts)
+    return set(re.findall(r"[^\W\d]+|\d+", text.lower()))     # '1year' and '1 year' are the same
+
+
+def _total_over_pages(before: list[D.Row], r: D.Reading) -> tuple[str, int]:
+    """What the total rows of a table say about the rows of the page before: 'both' (a total is the sum of both, not of
+    its own rows alone; and in how many columns), 'own' (its own rows only), 'differs', 'none' (no total row)."""
+    def dashes(rows: list[D.Row]) -> list[D.Row]:       # a dash drawn there but not read as a character counts as a dash
+        return [replace(x, cells=[replace(c, kinds=["dash_empty"]) if "dash_mark" in c.kinds else c for c in x.cells])
+                for x in rows]
+    before, rows = dashes(before), dashes(r.rows)
+    seen = set()
+    for i, row in enumerate(rows):
+        if not D.clean_text(row.label).lower().startswith("total") or all(c.value is None for c in row.cells):
+            continue
+
+        def agrees(above: list[D.Row]) -> tuple[bool, int]:
+            checks = [x for x in D.total_row_checks(replace(r, rows=[*above, *rows[:i + 1]])) if x["row"] == len(above) + i]
+            sums = D.explained_totals(replace(r, rows=rows[:i + 1]), above)
+            return bool(checks) and all(x["ok"] or (i, x["column"]) in sums and D.near(sums[i, x["column"]], x["stated"])
+                                        for x in checks), len(checks)
+        (both, n), (own, _) = agrees(before), agrees([])
+        if both and not own:
+            return "both", n
+        seen.add("own" if own else "differs")
+    return ("differs" if "differs" in seen else "own" if seen else "none"), 0
+
+
+def _join_over_pages(doc: D.Document) -> None:
+    """The last table of a page and the first of the next are one table when the same headings are printed, only page
+    furniture stands between them, the lower part has no title of its own, and its total (if any) is the sum of both.
+    Sets continuation_of and joined; what is not certain stays a hint or is not linked, with a flag."""
+    from ticketgate.chunking import page_titles
+    titles = page_titles(doc)
+    chain: list[D.TableData] = []       # the table so far, first page first
+    last: tuple[D.Page, D.Block] | None = None
+
+    def unlink(t: D.TableData, why: str | None) -> None:
+        if t.continuation_of:
+            t.flags = [f for f in t.flags if f != f"possible continuation of {t.continuation_of}"]
+        t.continuation_of = t.joined = None
+        if why:
+            t.flags.append(why)
+
+    def between(p: D.Page, b: D.Block, below: bool, title: str | None) -> list[D.Block]:
+        """What is printed on the page below the last table, or above the first."""
+        return [o for o in p.blocks if o is not b and o.bbox
+                and (o.bbox[3] > b.bbox[3] + 5 if below else o.bbox[1] < b.bbox[1] - 5)
+                and not (o.block_id not in titles and (o.label in D.FURNITURE_LABELS or D.FLAG_RUNNING in o.flags))
+                and not (below and o.label == "footnote")
+                and not (not below and (title and D.clean_text(o.text) == D.clean_text(title) or "continued" in o.text.lower()))]
+
+    def add(t: D.TableData, gap: list[D.Block]) -> bool:
+        """Joins t to the chain, if it continues it."""
+        nonlocal chain
+        a = chain[-1]
+        ra, rb = a.readings[a.primary], t.readings[t.primary]
+        title = (t.title or "").lower()
+        if any(o.label != "no_layout_region" for o in gap) or title and t.title != a.title and "continued" not in title:
+            unlink(t, None)              # something else is printed between them, or a title of its own
+            return False
+        wa, wb = _heading_words([ra.label_header, *ra.columns]), _heading_words([rb.label_header, *rb.columns])
+        cols = [(x, y, _heading_words([x]), _heading_words([y])) for x, y in zip(ra.columns, rb.columns)]
+        if gap or not (ra.headers_complete and rb.headers_complete and wa == wb and a.unit == t.unit
+                       and len(ra.columns) == len(rb.columns) and all(x <= y or y <= x for _, _, x, y in cols)):
+            if not gap and not t.continuation_of and 2 * len(wa & wb) > len(wa | wb):
+                t.continuation_of = a.table_key
+                t.flags.append(f"possible continuation of {a.table_key}")
+            if t.continuation_of:
+                t.flags.append("not joined: " + ("other text is printed between the two" if gap else
+                                                 "the headings of the two were not read the same"))
+            return False
+
+        def rows(parts: list[D.TableData]) -> list[D.Row]:
+            return [r for x in parts for r in x.readings[x.primary].rows]
+        said, n = _total_over_pages(rows(chain), rb)
+        cut = next((k for k in range(1, len(chain)) if _total_over_pages(rows(chain[k:]), rb)[0] == "both"), 0) \
+            if said == "differs" else 0
+        if cut:                          # the total leaves the first pages out: they are another table
+            unlink(chain[cut], f"not joined with {chain[cut - 1].table_key}: the total on a later page leaves its rows out")
+            chain = chain[cut:]
+            said, n = _total_over_pages(rows(chain), rb)
+        ended = bool(ra.rows) and D.clean_text(ra.rows[-1].label).lower().startswith("total")
+        why = {"differs": "a total row does not equal the rows of both", "own": "its total covers its own rows only",
+               "none": "the table before ends with its total" if ended else ""}[said] if said != "both" else ""
+        if why:
+            unlink(t, f"not joined with {a.table_key} (same headings, page before): {why}")
+            return False
+        t.flags = [f for f in t.flags if f != f"possible continuation of {a.table_key}"]
+        t.continuation_of = a.table_key
+        t.joined = "total not checked: no total row is printed"
+        if said == "both":
+            before = rows(chain)
+            for x in [*chain[1:], t]:
+                x.joined = f"total checked in {n} of {len(rb.columns)} columns: it is the sum of the rows of all parts"
+            for r in t.readings.values():
+                if D.check_total_rows(r, before) != "FAIL" and _total_over_pages(before, r)[0] == "both":
+                    r.arithmetic, r.passes = "PASS", r.headers_complete
+            for x in [*chain, t]:        # both readers read the same values and the sum over the pages proves them
+                if x.quality_class in (D.Q_FAILED, D.Q_UNRESOLVED) and x.alternate and x.readings[x.primary].arithmetic != "FAIL" \
+                        and [_values(r) for r in x.readings[x.primary].rows] == [_values(r) for r in x.readings[x.alternate].rows]:
+                    x.quality_class, x.selected = D.Q_AGREED, x.primary
+                    x.flags = [f for f in x.flags if not f.startswith("no reading selected")] + [
+                        "agreed: both readings hold the same values, and the total over the pages adds up"]
+        names = [x if len(p) >= len(q) else y for x, y, p, q in cols]
+        for x in [*chain, t]:
+            r = x.readings[x.primary]
+            if r.columns != names:
+                if [_heading_words([c]) for c in r.columns] != [_heading_words([c]) for c in names]:
+                    x.flags.append("column names completed from the same heading on the other page")
+                r.columns = list(names)
+        return True
+
+    for p in doc.pages:
+        tables = [b for b in p.blocks if b.table is not None]
+        if not tables:
+            chain, last = [], None
+            continue
+        first, end = min(tables, key=lambda b: b.bbox[1]), max(tables, key=lambda b: b.bbox[3])
+        joined = last is not None and add(first.table, between(*last, True, None) + between(p, first, False, chain[-1].title))
+        chain = [*chain, first.table] if joined and end is first else [end.table]
+        last = (p, end)
+    for t in (b.table for _, b in doc.blocks() if b.table is not None and b.table.joined):
+        t.flags.append(f"joined with {t.continuation_of}: {t.joined}")
 
 
 def text_pages_from_layer(doc: D.Document, native: D.Document) -> list[int]:

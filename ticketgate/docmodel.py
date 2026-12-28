@@ -156,6 +156,7 @@ class TableData:
     decision: str | None = None
     flags: list[str] = field(default_factory=list)
     continuation_of: str | None = None   # table_key of an earlier part, if detected
+    joined: str | None = None            # why continuation_of is certain (its total was checked or not); None: only possible
 
 
 @dataclass
@@ -405,6 +406,12 @@ _RATE_LABEL = re.compile(r"%|\bper\s*cent\b|\bpercentage\b", re.I)
 
 
 GROUP_NAME = "group_name"      # row flag: the name printed once beside several rows, no row of values
+
+
+def table_id(chunk: dict) -> str:
+    """The whole table a table or row chunk belongs to: the joined one, when its table runs over several pages."""
+    m = chunk["meta"]
+    return next((m[k] for k in ("joined_chunk_id", "table_chunk_id") if k in m), chunk["chunk_id"])
 
 
 _GROUP = re.compile(r"\b(?:group|consolidated)\b", re.I)

@@ -183,16 +183,16 @@ def candidate_tables(ids: list[str], chunks: dict) -> list[dict]:
         c = chunks[cid] if cid in chunks else None
         if c is None or c["kind"] not in ("table", "table_row"):
             continue
-        k = c["meta"]["table_chunk_id"] if c["kind"] == "table_row" and "table_chunk_id" in c["meta"] else cid
+        k = D.table_id(c)
         if k not in keys:
             keys.append(k)
     rows: dict[str, list] = {k: [] for k in keys}
     for c in chunks.values():
         if c["kind"] == "table_row" and c["quality_class"] in _CLEAN_QUALITY and "table_chunk_id" in c["meta"] \
-                and c["meta"]["table_chunk_id"] in rows and "cells" in c["meta"] and c["meta"]["cells"]:
-            rows[c["meta"]["table_chunk_id"]].append(c)
+                and D.table_id(c) in rows and "cells" in c["meta"] and c["meta"]["cells"]:
+            rows[D.table_id(c)].append(c)
     marked = D.group_tables(chunks)
-    out = [{"key": k, "rows": sorted(rows[k], key=lambda r: r["meta"]["row_index"])[:MAX_ROWS],
+    out = [{"key": k, "rows": sorted(rows[k], key=lambda r: (r["page_physical"] or 0, r["meta"]["row_index"]))[:MAX_ROWS],
             "group": D.covers_group(rows[k][0], marked)} for k in keys if rows[k]]
     return out[:MAX_TABLES]
 

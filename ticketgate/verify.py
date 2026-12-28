@@ -772,9 +772,10 @@ class _Ctx:
         self.rows_by_table: dict[str, list[dict]] = {}
         for ch in pack.chunks.values():
             if ch["kind"] == "table_row" and "table_chunk_id" in ch["meta"]:
-                self.rows_by_table.setdefault(ch["meta"]["table_chunk_id"], []).append(ch)
+                for tid in {ch["meta"]["table_chunk_id"], D.table_id(ch)}:      # its part, and the table joined over pages
+                    self.rows_by_table.setdefault(tid, []).append(ch)
         for rows in self.rows_by_table.values():
-            rows.sort(key=lambda r: r["meta"]["row_index"] if "row_index" in r["meta"] else 0)
+            rows.sort(key=lambda r: (r["page_physical"] or 0, r["meta"]["row_index"] if "row_index" in r["meta"] else 0))
 
     def text_of(self, label: str) -> str | None:
         if label in self.msgs:
@@ -1053,6 +1054,8 @@ def _check_page(cl: dict, c: str, ctx: _Ctx, rec: dict) -> None:
         p.append(f"page {value!r} is not a page number")
         return
     which, num = (m.group(1) or "").casefold(), m.group(2).casefold()
+    if "joined_from" in ch["meta"]:      # a table over several pages is on each of them
+        ch = next((r for r in ctx.table_rows(ch) if num in (str(r["page_physical"]), norm_quote(r["page_printed"] or "").casefold())), ch)
     phys = str(ch["page_physical"]) if ch["page_physical"] is not None else None
     prin = norm_quote(ch["page_printed"]).casefold() if ch["page_printed"] else None
     matched = None
@@ -1712,8 +1715,7 @@ def _same_table(a_ch: dict | None, b_ch: dict | None) -> bool:
     if a_ch["chunk_id"] == b_ch["chunk_id"]:
         return True
     am, bm = a_ch["meta"], b_ch["meta"]
-    at = am["table_chunk_id"] if "table_chunk_id" in am else (a_ch["chunk_id"] if a_ch["kind"] == "table" else None)
-    bt = bm["table_chunk_id"] if "table_chunk_id" in bm else (b_ch["chunk_id"] if b_ch["kind"] == "table" else None)
+    at, bt = (D.table_id(c) if c["kind"] == "table" or "table_chunk_id" in c["meta"] else None for c in (a_ch, b_ch))
     if at and bt and at == bt:
         return True
     ak = am["table_key"] if "table_key" in am else None
