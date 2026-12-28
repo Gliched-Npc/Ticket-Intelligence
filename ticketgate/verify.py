@@ -1062,7 +1062,7 @@ def _check_cell(cl: dict, ch: dict, ctx: _Ctx, value_raw: str, rec: dict) -> Non
         p.append(f"value {value_raw!r} is not the stored cell value {cell['raw']!r}")
 
 
-_PAGE_VALUE = re.compile(r"^(?:(printed|physical|pdf)\s+)?(?:page\s+|p\.\s*)?([0-9]+|[ivxlcdm]+)\.?$", re.I)
+_PAGE_VALUE = re.compile(r"^(?:(printed|physical|pdf)\s+)?(?:page\s+|p\.\s*)?([0-9]+|[ivxlcdm]+)(?:\s*(?:of|/)\s*([0-9]+))?\.?$", re.I)
 
 
 def _check_page(cl: dict, c: str, ctx: _Ctx, rec: dict) -> None:
@@ -1082,6 +1082,9 @@ def _check_page(cl: dict, c: str, ctx: _Ctx, rec: dict) -> None:
     m = _PAGE_VALUE.match(norm_quote(value))
     if not m:
         p.append(f"page {value!r} is not a page number")
+        return
+    if m.group(3) and int(m.group(3)) != A.page_count(ch):
+        p.append(f"page {value!r}: the attachment has {A.page_count(ch) or 'no known number of'} pages")
         return
     which, num = (m.group(1) or "").casefold(), m.group(2).casefold()
     if "joined_from" in ch["meta"]:      # a table over several pages is on each of them
@@ -1309,6 +1312,13 @@ def _currency_problem(n: dict, text: str, stated: set) -> str:
     return f"{_with_unit(text, n)}, but the evidence gives this amount in {' and '.join(sorted(stated - {None}))}"
 
 
+def _is_page_count(n: dict, text: str, chunks: list[dict]) -> bool:
+    """n is written as the page count of one of these chunks' attachment ("page 12 of 12", "a 12-page report")."""
+    return any(A.page_count(ch) == n["value"] for ch in chunks) and (
+        re.match(r"[\s-]*(?:(?:physical|pdf)\s+)?pages?\b", text[n["end"]:], re.I) is not None
+        or re.search(r"\bpages?\s*\(?\d+\)?\s*(?:of|/)\s*$", text[:n["start"]], re.I) is not None)
+
+
 def check_claim(cl: dict, ctx: _Ctx, computed: list) -> dict:
     """One claim: its citation, its verbatim quote (holding the claimed value
     or label), its numbers, its table cell and, for an email message, the
@@ -1423,7 +1433,7 @@ def check_claim(cl: dict, ctx: _Ctx, computed: list) -> dict:
         if unit is not None and n["value"] in stored and _said_in(n, stated, unit) == "other":
             p.append(f"the claim states {_with_unit(stated, n)}, but the cell {rec['cell']['stored']} is in {unit[2]}")
             continue
-        if not _number_supported(n, qkeys, qvals, computed):
+        if not _number_supported(n, qkeys, qvals, computed) and not _is_page_count(n, stated, [ch] if ch else []):
             p.append(f"the claim states {n['raw']}, which is not in its quote")
     # a stated currency against the one its evidence states: the checked cell, else the quote, else the cited item
     cell_pool = _cell_amounts(rec["cell"]["stored"], rec["cell"]["column"], ctx.pack.chunks[rec["cell"]["chunk_id"]]) \
@@ -2424,7 +2434,8 @@ def verify_answers(obj: dict, pack: A.Pack, prompt: str, *, reduced: set, fallba
                     and _missing_size(n, a["answer"], row_units[n["value"]]):
                 no_unit[n["num_raw"]] = row_units[n["value"]][0][2]
             key = ("num", n["value"])
-            if key in cited_keys or key in q_keys or key in computed_keys:
+            if key in cited_keys or key in q_keys or key in computed_keys \
+                    or _is_page_count(n, a["answer"], list(cited_chunks.values())):
                 continue
             src = next((raw for v, raw, _ in cited_nums if _rounds_to(n, v)), None)
             if src is None:

@@ -565,10 +565,16 @@ def parse_json(text: str):
 LOW_CONFIDENCE = ("unresolved", "failed")
 
 
+def page_count(c: dict) -> int | None:
+    """The stored page count of the attachment a chunk is from; None for an item without a page."""
+    return c["document_pages"] if "document_pages" in c and c["page_physical"] is not None else None
+
+
 def chunk_label_text(c: dict, *, has_chart_reading: bool = False) -> dict:
     """What the model sees for one evidence chunk."""
     m = c["meta"]
-    e = {"kind": c["kind"], "page_physical": c["page_physical"], "page_printed": c["page_printed"],
+    total = {"pages_in_attachment": page_count(c)} if page_count(c) else {}
+    e = {"kind": c["kind"], "page_physical": c["page_physical"], **total, "page_printed": c["page_printed"],
          "quality_class": c["quality_class"], "text": c["text"]}
     if "table_key" in m:
         e["table"] = m["table_key"]

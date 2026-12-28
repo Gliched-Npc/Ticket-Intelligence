@@ -110,7 +110,7 @@ class FakeConn:
             n = sum(1 for r in self.llm_rows if r["purpose"] == "chart_read" and r["sent"])
             return _Cursor([(n,)])
         if "tg.read_chunks" in sql:
-            _, _, _, ids = params
+            ids = params[3]
             want = {str(x) for x in ids} if ids is not None else None
             rows = []
             for cid, c in self.chunks.items():
