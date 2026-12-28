@@ -1,0 +1,249 @@
+"""Frozen runs: a region holding two tables is split, a table over a page break is joined. Made-up data."""
+
+from collections import Counter
+from types import SimpleNamespace
+
+from ticketgate import adapters as A
+from ticketgate import chunking as C
+from ticketgate import docmodel as D
+from ticketgate import facts as F
+from ticketgate import quality as Q
+from ticketgate import verify as V
+
+COLS = ["At 31 May 2031", "At 31 May 2030"]
+TOP = [("Gizmo shares", "633", "608"), ("Gizmo bonds held", "469", "592")]
+
+
+def _reading(rows, cols, name="stage1"):
+    r = D.Reading(name=name, reader="r", provenance=D.PROV_STAGE1, columns=list(cols), label_header="In £m",
+                  headers_complete=all(cols), arithmetic="",
+                  rows=[D.Row(label=x[0], cells=[D.Cell(v, *D.parse_number(v)) for v in x[1:]]) for x in rows])
+    r.arithmetic = D.check_total_rows(r)
+    return r
+
+
+def _text(page, n, text, y, label="text"):
+    return D.Block(block_id=f"p{page}-x{n}", kind=D.KIND_PARAGRAPH, label=label, bbox=[10, y, 90, y + 5], order=0, text=text,
+                   text_norm=text, provenance=D.PROV_OCR)
+
+
+def _doc(*pages):
+    """Each page: (title, columns, rows, text above, text below)."""
+    out = []
+    for p, (title, cols, rows, above, below) in enumerate(pages, 1):
+        t = D.TableData(table_key=f"p{p:04d}-t0", title=title, unit="£m", unit_raw="£m", unit_source="", primary="stage1",
+                        readings={"stage1": _reading(rows, cols)}, selected="stage1", alternate=None,
+                        quality_class=D.Q_STAGE1_ONLY)
+        b = D.Block(block_id=f"p{p}-t", kind=D.KIND_TABLE, label="table", bbox=[10, 20, 90, 80], order=0, text="", text_norm="",
+                    provenance=D.PROV_STAGE1, table=t)
+        blocks = [*([_text(p, 1, above, 10)] if above else []), b, *([_text(p, 2, below, 85)] if below else []),
+                  _text(p, 3, f"{p}", 94, "number"), _text(p, 4, "7 A note about gizmos.", 88, "footnote")]
+        out.append(D.Page(physical=p, printed=str(p - 1), printed_source=None, route="SCANNED", route_reason="", coord_space="",
+                          size=[100, 100], blocks=blocks))
+    d = D.Document(document_key="d" * 64, source_sha256="d" * 64, adapter="frozen_run", adapter_version="", n_pages=len(out),
+                   pages=out, binding={})
+    A._link_continuations(d.pages)
+    A._join_over_pages(d)
+    return d
+
+
+def _page(rows, title=None, cols=COLS, above=None, below=None):
+    return title, cols, rows, above, below
+
+
+def _tables(d):
+    return [b.table for _, b in d.blocks() if b.table]
+
+
+def _chunks(d):
+    emb = SimpleNamespace(count_tokens=lambda t: [1] * len(t))
+    return [c.to_dict() for c in C.document_chunks("t", "p", "d" * 64, d, emb)[0]]
+
+
+def _joined(d):
+    return [c for c in _chunks(d) if "joined_from" in c["meta"]]
+
+
+LOW = [("Gizmo cash", "31", "40"), ("Total gizmos", "1,133", "1,240")]
+
+
+def test_joined_when_the_total_is_the_sum_of_both_pages():
+    d = _doc(_page(TOP, "Gizmo risk"), _page(LOW))
+    a, b = _tables(d)
+    assert b.continuation_of == a.table_key and b.joined.startswith("total checked in 2 of 2")
+    assert b.readings["stage1"].arithmetic == "PASS"
+    (j,) = _joined(d)
+    assert "page 1 (printed 0)" in j["text"] and "page 2 (printed 1)" in j["text"]
+    assert all(f"{r[0]}: {r[1]} | {r[2]}" in j["text"] for r in TOP + LOW)
+    cs = _chunks(d)                              # the parts and their rows stay, each on its own page
+    assert Counter((c["kind"], c["page_physical"]) for c in cs if c["kind"].startswith("table")) == {
+        ("table", 1): 2, ("table", 2): 1, ("table_row", 1): 2, ("table_row", 2): 2}
+
+
+def test_joined_without_a_total_says_so():
+    d = _doc(_page(TOP, "Gizmo risk"), _page(LOW[:1]))
+    assert _tables(d)[1].joined.startswith("total not checked")
+    assert "total not checked" in _joined(d)[0]["text"]
+
+
+def test_not_joined_when_the_total_is_wrong():
+    d = _doc(_page(TOP, "Gizmo risk"), _page([LOW[0], ("Total gizmos", "1,150", "1,240")]))
+    t = _tables(d)[1]
+    assert t.continuation_of is None and not _joined(d)
+    assert any("does not equal the rows of both" in f for f in t.flags)
+
+
+def test_other_tables_with_the_same_headings_are_not_joined():
+    other = [("Widget cash", "3", "4"), ("Widget rent", "5", "6")]
+    summed = other + [("Total widgets", "8", "10")]
+    for first, second in [
+            (_page(TOP), _page(other, title="Widget risk")),                # a title of its own
+            (_page(TOP), _page(other, above="Widgets are held for sale.")),     # text between
+            (_page(TOP, below="Gizmos end here."), _page(other)),
+            (_page(TOP), _page(summed)),                                    # its total is its own
+            (_page(TOP + [("Total", "1,102", "1,200")]), _page(other)),     # the first is finished
+            (_page(TOP), _page(other, cols=["At 31 May 2031", "At 31 May 2029"]))]:
+        d = _doc(first, second)
+        assert not _tables(d)[1].joined and not _joined(d)
+
+
+def test_text_between_leaves_no_hint():
+    assert _tables(_doc(_page(TOP), _page(LOW[:1], above="Widgets are held.")))[1].continuation_of is None
+
+
+def test_three_pages_are_one_table():
+    d = _doc(_page(TOP, "Gizmo risk"), _page([("Gizmo loans", "7", "8")]),
+             _page([("Gizmo cash", "31", "40"), ("Total", "1,140", "1,248")]))
+    assert all(t.joined.startswith("total checked") for t in _tables(d)[1:])
+    (j,) = _joined(d)
+    assert j["meta"]["joined_from"] == ["p0001-t0", "p0002-t0", "p0003-t0"]
+
+
+def test_a_later_total_that_leaves_the_first_page_out_undoes_that_join():
+    d = _doc(_page(TOP, "Gizmo risk"), _page([("Widget loans", "7", "8")]),
+             _page([("Widget cash", "31", "40"), ("Total", "38", "48")]))
+    _, b, c = _tables(d)
+    assert b.continuation_of is None and any("leaves its rows out" in f for f in b.flags)
+    assert c.continuation_of == "p0002-t0" and _joined(d)[0]["meta"]["joined_from"] == ["p0002-t0", "p0003-t0"]
+
+
+def test_column_names_are_completed_from_the_other_page():
+    full = ["2031 Pay", "2030 Pay"]
+    d = _doc(_page(TOP, "Gizmo pay", cols=["Pay", "2030 Pay"]), _page(LOW[:1], cols=full))
+    assert not _tables(d)[1].joined              # the year is nowhere in the first heading: not the same
+    d = _doc(_page(TOP, "Gizmo pay", cols=["Pay", "2030 Pay"]), _page(LOW[:1], cols=full))
+    a = _tables(d)[0]
+    a.readings["stage1"].label_header = "2031 In £m"
+    A._join_over_pages(d)
+    assert _tables(d)[1].joined and a.readings["stage1"].columns == full
+
+
+# -- who uses the joined table ---------------------------------------------------
+
+def _claim(cid, row, col, value):
+    return {"citation": cid, "row_label": row, "column_header": col, "period": "", "value": value, "text": value, "quote": ""}
+
+
+def test_a_claim_citing_the_joined_table_is_checked_against_the_rows_of_its_parts():
+    chunks = {c["chunk_id"]: c for c in _chunks(_doc(_page(TOP, "Gizmo risk"), _page(LOW)))}
+    j = next(c for c in chunks.values() if "joined_from" in c["meta"])
+    ctx = V._Ctx(SimpleNamespace(chunks=chunks, thread=[]), {"C1": j["chunk_id"]}, {"C1"})
+    for (row, value, _), page in ((TOP[0], 1), (LOW[1], 2)):
+        rec = {"problems": []}
+        V._check_cell(_claim("C1", row, COLS[0], value), j, ctx, value, rec)
+        assert rec["problems"] == [] and chunks[rec["cell"]["chunk_id"]]["page_physical"] == page
+        rec = {"problems": []}
+        V._check_page({"value": f"page {page}"}, "C1", ctx, rec)
+        assert rec["problems"] == [] and rec["page"]["page_physical"] == page
+    rec = {"problems": []}
+    V._check_cell(_claim("C1", TOP[0][0], COLS[0], "608"), j, ctx, "608", rec)
+    assert rec["problems"]
+    rec = {"problems": []}
+    V._check_page({"value": "page 9"}, "C1", ctx, rec)
+    assert rec["problems"]
+    parts = [c for c in chunks.values() if c["kind"].startswith("table") and c is not j]
+    assert all(V._same_table(j, c) and V._same_table(parts[0], c) for c in parts)     # never two sources that disagree
+
+
+def test_the_joined_table_is_offered_once_and_not_checked_twice():
+    chunks = _chunks(_doc(_page(TOP, "Gizmo risk"), _page(LOW)))
+    by_id = {c["chunk_id"]: c for c in chunks}
+    (t,) = F.candidate_tables(list(by_id), by_id)
+    assert [r["meta"]["row_label"] for r in t["rows"]] == [r[0] for r in TOP + LOW]
+    parts = [{**c, "meta": {k: v for k, v in c["meta"].items() if k != "joined_chunk_id"}} for c in chunks
+             if "joined_from" not in c["meta"]]
+    assert Q.validate(chunks)["issues"] == Q.validate(parts)["issues"] == []
+
+
+# -- one region, two tables ---------------------------------------------------------
+
+def _line(y, *words):
+    """words: (text, x0, x1)."""
+    return [{"text": t, "score": 1.0, "box": [x0, y, x1, y + 10], "words": [
+        {"text": w, "box": [x0 + i * (x1 - x0) / len(t.split()), y, x0 + (i + 1) * (x1 - x0) / len(t.split()), y + 10]}
+        for i, w in enumerate(t.split())]} for t, x0, x1 in words]
+
+
+def _cells(raws):
+    return [None if r is None else dict(zip(("raw", "kinds", "value"), (r, *D.parse_number(r)))) for r in raws]
+
+
+HEAD = ("In £m", 0, 20), ("At 31 May 2031", 40, 100), ("At 31 May 2030", 110, 170)
+AT = [(40, 60), (80, 100), (110, 130), (150, 170)]
+GRADES = [("AAA", "40", "40%", "20", "20%"), ("Not rated", "60", "60%", "80", "80%"), ("Total", "100", "100%", "100", "100%")]
+UPPER = [("Cash", "60", "30"), ("Loans", "40", "70"), ("Total", "100", "100")]
+
+
+def _region(second_head=HEAD, grades=GRADES):
+    lines, rows1 = _line(0, *HEAD), []
+    for i, (label, a, b) in enumerate(UPPER, 1):
+        lines += _line(20 * i, (label, 0, 20), (a, *AT[1]), (b, *AT[3]))
+        rows1.append({"label": label, "y": 20 * i + 5, "reading_by_x": _cells([None, a, None, b])})
+    lines += _line(100, *second_head)
+    for i, (label, *vals) in enumerate(grades, 1):
+        lines += _line(100 + 20 * i, (label, 0, 20), *[(v, *x) for v, x in zip(vals, AT)])
+        rows1.append({"label": ("In £m At " if i == 1 else "") + label, "y": 105 + 20 * i, "reading_by_x": _cells(vals)})
+    # stage 2 lost the last column
+    rows2 = [("In £m", *COLS, None), *[(*r, None) for r in UPPER], ("", None, None, None),
+             ("In £m", *[w[0] for w in second_head[1:]], None), *[r[:4] for r in grades]]
+    t = {"table_id": 0, "title": "Gizmo risk", "unit": {"unit": "£m", "raw": "£m", "source": "table_header"},
+         "decision": {"decision": "d", "triggered": []},
+         "stage1": {"reader": "s1", "rows": rows1, "arithmetic": {"status": "PARTIAL"}},
+         "stage2": {"reader": "s2", "rows": [{"label": r[0], "reading_by_x": _cells(r[1:])} for r in rows2],
+                    "arithmetic": {"status": "PARTIAL"}, "unresolved": False, "row_check": []}}
+    return t, {"rebuild": {"column_x_ranges": [list(x) for x in AT], "column_header_labels": [], "label_header": None}}, lines
+
+
+def _split(*a, **kw):
+    t, meta, lines = _region(*a, **kw)
+    parts = A._split_at_headings(t, meta, lines, [0, 0, 170, 200])
+    out = []
+    for n, (pt, pm, _, _) in enumerate(parts, 1):
+        out.append(A.FrozenRunAdapter("unused")._table(1, pt, pm, {"class": "unresolved: both fail", "selected": None}, None,
+                                                       {"rule": "r"}))
+        if len(parts) > 1:
+            A._choose_part_reading(out[-1], n, len(parts))
+    assert sum(len(p[2]) for p in parts) == len(lines)          # every word line is in exactly one part
+    return out
+
+
+def _rows(t):
+    return [(r.label, *[c.raw for c in r.cells]) for r in t.readings[t.primary].rows]
+
+
+def test_split_where_the_headings_are_printed_again():
+    up, low = _split()
+    assert up.table_key == "p0001-t0" and up.readings[up.primary].columns == COLS and _rows(up) == UPPER
+    assert up.quality_class == D.Q_AGREED
+    assert low.table_key == "p0001-t0-2" and low.title is None and _rows(low) == GRADES
+    assert low.readings[low.primary].columns == [COLS[0], COLS[0] + " (%)", COLS[1], COLS[1] + " (%)"]
+    assert low.quality_class == D.Q_STAGE1_SELECTED and set(low.readings) == {"stage1", "stage2"}
+
+
+def test_columns_that_do_not_add_up_are_flagged_not_trusted():
+    low = _split(grades=[*GRADES[:2], ("Total", "130", "100%", "100", "100%")])[1]
+    assert low.quality_class == D.Q_FAILED and any("could not be told with certainty" in f for f in low.flags)
+
+
+def test_other_headings_lower_down_do_not_split():
+    assert len(_split(second_head=(("In £m", 0, 20), ("Gross", 40, 100), ("Net", 110, 170)))) == 1

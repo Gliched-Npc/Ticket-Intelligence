@@ -1462,6 +1462,8 @@ def validate(chunks: list[dict], chart_readings: list[tuple[dict, dict]] | None 
              similar=None) -> dict:
     """Every check over one ticket's chunks: {'facts': n, 'issues': [...],
     'counts': {type: n}}. Pure; nothing is stored or changed."""
+    # a table joined over pages holds the rows of its parts again: they are checked there
+    chunks = [c for c in chunks if "joined_from" not in c["meta"]]
     fs = facts(chunks, chart_readings)
     iss = (conflicts(fs, similar=similar) + calculation_issues(fs) + unit_issues(fs)
            + arithmetic_issues(chunks) + date_issues(chunks) + reference_issues(chunks)
@@ -1641,10 +1643,8 @@ def chunk_index(issues: list[dict], chunks: dict) -> dict:
     table_of = {}
     for cid, c in chunks.items():
         m = c["meta"] if "meta" in c and c["meta"] else {}
-        if c["kind"] == "table_row" and "table_chunk_id" in m:
-            table_of[cid] = m["table_chunk_id"]
-        elif c["kind"] == "table":
-            table_of[cid] = cid
+        if c["kind"] == "table" or c["kind"] == "table_row" and "table_chunk_id" in m:
+            table_of[cid] = D.table_id(dict(c, meta=m, chunk_id=cid))
     out: dict = {}
     for i in issues:
         ids = set(i["chunk_ids"])
