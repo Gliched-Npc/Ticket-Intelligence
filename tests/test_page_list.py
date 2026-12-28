@@ -72,7 +72,8 @@ NUMBER = ("7", 1.0, 1605, 20)
 
 def test_only_colours_and_a_page_number_is_no_data():
     r = _row(_page(_figure([("A", 0.1, 0, 900), ("|", 0.4, 60, 900), NUMBER], label="chart")))
-    assert (r["Status"], r["What is missing"], r["Page (PDF page)"], r["Printed page"]) == ("No data", "", 1, "7")
+    assert (r["Status"], r["What is missing"], r["Page (PDF page)"], r["Printed page"]) == (
+        "No data", "picture without words, meaning not read (whole page)", 1, "7")
     assert "only colours" in r["On the page"]
     assert _row(_page())["Status"] == "No data"
 
@@ -168,3 +169,50 @@ def test_csv_opens_in_excel_and_runs_no_formula(tmp_path):
     assert raw.startswith(b"\xef\xbb\xbf")
     rows = list(csv.reader(raw.decode("utf-8-sig").splitlines()))
     assert rows[0] == PL.COLUMNS and rows[1] == ["'=1+1.pdf", "1", "7", "'@x", "'-", "Partly", "£5; +2"]
+
+
+# -- what the stored pieces call uncertain, and pictures ---------------------------------
+
+def _figure_piece(*lines, flags=()):
+    """A stored figure reading, as chunking makes one."""
+    page = _page(_block(D.KIND_PARAGRAPH, "Ferries ran daily."))
+    c = _chunks(page)[0]
+    return page, [c, {**c, "kind": C.K_FIGURE_TEXT, "text": "\n".join(lines), "quality_flags": list(flags), "meta": {}}]
+
+
+@pytest.mark.parametrize("line", [
+    'Unclear on page 1 (printed 7), upper left of the page: a line at "Ward manager" is broken off; not read as a link.',
+    'Possibly misread: "Harbour rnaster".'])
+def test_an_unclear_figure_line_makes_the_page_partly_and_is_named(line):
+    r = _row(*_figure_piece("Boxes and lines", line))
+    assert r["Status"] == "Partly" and "Not certain: " in r["What is missing"]
+    assert ("Ward manager" if "Ward" in line else "Harbour rnaster") in r["What is missing"]
+    assert _row(*_figure_piece("Boxes and lines", 'Directly below "Unclear waters desk": "Tugs".'))["Status"] == "Extracted"
+
+
+def test_uncertain_tables_and_texts_are_named_and_reading_notes_are_not():
+    t = _table(D.Q_STAGE2_SELECTED)
+    t.table.flags = ["escalated: low_confidence", "row name 'Pier' left off: it is not certain which row it stands beside"]
+    r = _row(_page(t))
+    assert r["Status"] == "Partly" and "'Pier' left off" in r["What is missing"] and "escalated" not in r["What is missing"]
+    t = _table(D.Q_STAGE2_SELECTED)
+    t.table.flags = ["escalated: low_confidence", "column names completed from the same heading on the other page"]
+    assert _row(_page(t))["Status"] == "Extracted"
+    r = _row(_page(_block(D.KIND_PARAGRAPH, "Two wards are open."), _block(D.KIND_PARAGRAPH, "Nurse5 on duly", flags=["low_ocr_score_lines:1", "possibly misread: Nurse5 on duly"])))
+    assert r["Status"] == "Partly" and "Nurse5 on duly" in r["What is missing"]
+
+
+def test_a_table_that_may_go_on_is_a_note_and_not_a_loss():
+    t = _table(D.Q_STAGE2_SELECTED)
+    t.table.flags = ["possibly continued by p0012-t0"]
+    r = _row(_page(t))
+    assert (r["Status"], r["What is missing"]) == ("Extracted", "Possibly continued by the table on page 12")
+
+
+def test_each_picture_has_an_entry_with_its_place():
+    text = _block(D.KIND_PARAGRAPH, "Ferries ran daily.")
+    r = _row(_page(text, _figure([], box=(50, 100, 150, 200)), _figure([], box=(60, 300, 160, 400)),
+                   _figure([("Quay side", 0.98, 1300, 20)], box=(900, 1200, 1200, 1500))))
+    assert r["Status"] == "Extracted"
+    assert r["What is missing"] == 'picture without words, meaning not read (top left, 2 times); ' \
+                                   'picture with the words "Quay side", meaning not read (bottom right)'

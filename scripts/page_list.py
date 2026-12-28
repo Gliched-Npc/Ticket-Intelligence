@@ -11,6 +11,9 @@ alone. It is compared with the chunks of the ticket's sealed build. Read-only.
 Status: Extracted / Partly / Title only / No data / Check needed. A page or a
 document that cannot be compared is "Check needed", with the reason.
 
+A picture has its own entry in the last column (its meaning is not read, so a person can look); it does not change the
+status, nor does a note such as "possibly continued by". What the stored pieces call unclear makes a page Partly.
+
 Limit: words that no reading of the page found cannot be reported as missing.
 """
 
@@ -52,6 +55,13 @@ WORD = re.compile(r"[^\W\d_]{2,}")
 LOOSE_VALUE = re.compile(r"[£$€+\-–−(]*\d[\d.,%()\s£$€]*(?:k|m|bn)?\)?")
 # Numbers a chunk's own wording adds (table and region ids, counts), not the source's.
 CHUNK_WORDING = re.compile(r"p\d{4}-t\d+|, region \d+|rows that differ \(\d+\)")
+# What the stored pieces themselves say is not certain: a line of a figure, or a flag of a text or table. Flags about
+# how a table was read (escalated, joined, corrected) are no doubt about what is stored.
+UNCLEAR_LINE = re.compile(r"\W*(?:unclear|possibly misread)\b", re.I)
+DOUBT = re.compile(r"^possibly misread|not certain|with certainty|may be |does not add up|printed beside no single row"
+                   r"|structure not read|^unclear|^unverified_cell|^merged_row|^collision", re.I)
+NOTE = re.compile(r"\W*(?:Possibly continue[sd] |Not joined with |Note: a sentence on the same page gives a different figure)")
+UNREAD_MARK = "[unread_mark, no text]"
 NOT_IN_ROWS = "Other text in the table region (not placed in rows):"
 
 
@@ -146,6 +156,45 @@ def figures(page: D.Page) -> tuple[list[D.Block], list[D.Block]]:
     return fig, pic
 
 
+def pictures(page: D.Page, pics: list[D.Block]) -> str:
+    """An entry for each picture. What a picture means, or whether it matters, is not detected."""
+    seen = Counter()
+    for b in pics:
+        lines = b.chart["ocr_lines"] if b.chart and "ocr_lines" in b.chart else []
+        clear, blurred = (" ".join(" ".join(l["text"].split()) for l in lines if WORD.search(l["text"])
+                                   and (l["score"] >= CLEAR_SCORE) == want) for want in (True, False))
+        what = f'picture with the words "{clear}"' if clear else \
+            f'picture with marks that may be words "{blurred}"' if blurred else "picture without words"
+        where = "place not known"
+        if b.bbox and page.size:
+            w, h = page.size
+            x, y = (b.bbox[0] + b.bbox[2]) / 2 / w, (b.bbox[1] + b.bbox[3]) / 2 / h
+            where = "whole page" if A._area(b.bbox) >= 0.8 * w * h else \
+                ("top", "middle", "bottom")[min(int(3 * y), 2)] + " " + ("left", "centre", "right")[min(int(3 * x), 2)]
+        seen[(what, where)] += 1
+    return "; ".join(what + ", meaning not read (" + ", ".join(
+        place + (f", {n} times" if n > 1 else "") for (w, place), n in seen.items() if w == what) + ")"
+        for what in dict.fromkeys(w for w, _ in seen))
+
+
+def doubts(page: D.Page, chunks: list[dict]) -> tuple[list[str], list[str]]:
+    """(what is stored but not certain, notes that say nothing against what is stored)."""
+    unclear, notes, marks = [], [], []
+    for c in chunks:
+        lines = [CHUNK_WORDING.sub(" ", l) if NOTE.match(l) is None else l for l in c["text"].split("\n")]
+        if c["kind"] == C.K_FIGURE_TEXT:
+            unclear += [" ".join(l.replace(f" on {C._page_ref(page)}", "").split()).rstrip(".") for l in lines if UNCLEAR_LINE.match(l)]
+        if c["kind"] in (C.K_FIGURE_TEXT, C.K_TABLE):
+            notes += [re.sub(r"(?:table )?\bp0*(\d+)-t[\d-]+", r"the table on page \1", l) for l in lines if NOTE.match(l)]
+        unclear += [f for f in c["quality_flags"] if DOUBT.search(f)]
+        if c["kind"] == C.K_TABLE_ROW and any(UNREAD_MARK in l for l in c["text"].split("\n") if not l.startswith("Alternate")):
+            marks.append(f"\"{c['meta']['row_label'] or 'no name'}\"")
+    if marks:
+        unclear.append(f"a printed mark was not read in {count(len(marks), 'table row')}: " + some(marks))
+    unclear += [n for n in page.notes if "is not read" in n]
+    return list(dict.fromkeys(unclear)), list(dict.fromkeys(notes))
+
+
 def has_words(text: str, stored: list[str]) -> bool:
     """At least half of the text's words are stored on the page (a word read slightly differently is not a loss)."""
     words = WORD.findall(D.search_norm(text).lower())
@@ -190,6 +239,8 @@ def page_row(page: D.Page, chunks: list[dict], own_page: D.Page | None) -> list:
     def row(shown: str, status: str, missing: str = "") -> list:
         return [page.physical, page.printed or "", shown, ", ".join(stored) or "nothing", status, missing]
 
+    seen = pictures(page, pic)
+
     if page.route == "NEEDS_OCR":
         return row("not known", CHECK, "Not compared: the page is a picture and no finished image reading was found")
 
@@ -210,13 +261,13 @@ def page_row(page: D.Page, chunks: list[dict], own_page: D.Page | None) -> list:
         if page.printed:
             shown += ", page number"
         if extra:
-            return row(shown, CHECK, "The PDF's own text has words the image reading does not: " + some(extra))
+            return row(shown, CHECK, "; ".join(filter(None, ["The PDF's own text has words the image reading does not: " + some(extra), seen])))
         if unclear:
-            return row(shown, CHECK, "Unclear marks that may be words: " + some(unclear))
+            return row(shown, CHECK, "; ".join(filter(None, ["Unclear marks that may be words: " + some(unclear), seen])))
         lost = [l["text"] for l in content if not has_words(l["text"], own + section)]
         if lost:
-            return row(shown, CHECK, "Title not stored: " + some(lost))
-        return row(shown, TITLE if name or header else NO_DATA, note)
+            return row(shown, CHECK, "; ".join(filter(None, ["Title not stored: " + some(lost), seen])))
+        return row(shown, TITLE if name or header else NO_DATA, "; ".join(filter(None, [note, seen])))
 
     # Source against stored
     in_own, in_section, in_loose = ({plain(n) for l in ls for n in numbers(l)} for ls in (own, section, loose_lines))
@@ -242,6 +293,10 @@ def page_row(page: D.Page, chunks: list[dict], own_page: D.Page | None) -> list:
     unlinked = [u for c in chunks if c["kind"] == C.K_FIGURE_TEXT and "unpaired" in c["meta"]
                 for u in c["meta"]["unpaired"] if LOOSE_VALUE.fullmatch(u) and not D.is_period_label(u) and len(numbers(u)) <= 3]
     quality = Counter(c["quality_class"] for c in chunks if c["kind"] == C.K_TABLE)
+    # both ways of reading the table agree; only its printed total does not fit (the doubt names it)
+    agreed = sum(1 for c in chunks if c["kind"] == C.K_TABLE and c["quality_class"] == D.Q_FAILED
+                 and any(f.startswith("agrees with the colour reading") for f in c["quality_flags"]))
+    unsure, notes = doubts(page, chunks)
     n_lost_tables = len(tables) - kinds[C.K_TABLE]
 
     check, partly = [], []
@@ -249,8 +304,10 @@ def page_row(page: D.Page, chunks: list[dict], own_page: D.Page | None) -> list:
         check.append("Nothing of this page is stored")
     if n_lost_tables > 0:
         check.append(count(n_lost_tables, "table") + " not stored")
-    if quality[D.Q_FAILED]:
-        check.append(count(quality[D.Q_FAILED], "table") + " with no reading that passed the checks; values may be wrong")
+    if quality[D.Q_FAILED] > agreed:
+        check.append(count(quality[D.Q_FAILED] - agreed, "table") + " with no reading that passed the checks; values may be wrong")
+    if agreed:
+        check.append(count(agreed, "table") + " read the same way by position and by colours, but a printed total does not add up")
     if quality[D.Q_UNRESOLVED]:
         partly.append(count(quality[D.Q_UNRESOLVED], "table") + " with two readings that differ; both are stored")
     if missing:
@@ -265,13 +322,15 @@ def page_row(page: D.Page, chunks: list[dict], own_page: D.Page | None) -> list:
         partly.append(count(len(not_read), "figure") + " not read, only the loose words are stored")
     if unlinked:
         partly.append("Figure values stored without their label: " + some(unlinked))
+    if unsure:
+        partly.append("Not certain: " + "; ".join(unsure[:SHOWN]) + (f"; and {len(unsure) - SHOWN} more" if len(unsure) > SHOWN else ""))
 
     n_text = sum(1 for b in page.blocks if b.kind in (D.KIND_HEADING, D.KIND_PARAGRAPH) and not furniture(b))
     shown = [s for s in ("text" if n_text else "", count(len(tables), "table") if tables else "",
                          count(len(fig), "figure") if fig else "",
                          count(len(pic), "picture") if pic else "") if s]
     return row(", ".join(shown) or "marks only", CHECK if check else PARTLY if partly else EXTRACTED,
-               "; ".join(check + partly))
+               "; ".join(check + partly + notes + ([seen] if seen else [])))
 
 
 def document_rows(name: str, data: bytes, run_dir: str | None, chunks: list[dict]) -> list[list]:

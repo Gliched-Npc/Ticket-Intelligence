@@ -211,7 +211,7 @@ def table_chunks(ticket_id, part_id, part_sha, doc: D.Document, page: D.Page,
     cols = [_col_name(prim, i) for i in range(len(prim.columns))]
     sel_txt = (f"selected reading: {t.selected}" if t.selected else
                "no reading selected (readings disagree or both fail); "
-               f"{t.primary} shown first, {t.alternate} kept")
+               f"{t.primary} shown first" + (f", {t.alternate} kept" if t.alternate else ""))
     head = [f"Table: {t.title or 'untitled'}",
             f"Location: {_page_ref(page)}, table {t.table_key}",
             f"Quality: {t.quality_class}; {sel_txt}",
@@ -222,6 +222,7 @@ def table_chunks(ticket_id, part_id, part_sha, doc: D.Document, page: D.Page,
     if t.continuation_of:
         head.append(f"Continues table {t.continuation_of} ({t.joined})" if t.joined else
                     f"Possibly continues table {t.continuation_of}")
+    head += [f[0].upper() + f[1:] for f in t.flags if f.startswith(("possibly continued by ", "not joined with "))]
     lines = list(head)
     lines.append(f"Rows ({t.primary} reading):")
     diffs = []
@@ -250,7 +251,9 @@ def table_chunks(ticket_id, part_id, part_sha, doc: D.Document, page: D.Page,
             lines.append("Alternate reading: same values in every matched row")
     # OCR / text-layer words of the region that the rows above do not contain
     present = "\n".join(lines).lower()
-    loose = [w for w in block.words if w.lower() not in present]
+    numbers = set(re.findall(r"\d+", present))              # "7" is not in the rows because "147" is
+    loose = [w for w in block.words if w.lower() not in present
+             or not set(re.findall(r"\d+", w)) <= numbers]
     if loose:
         lines.append("Other text in the table region (not placed in rows): " + " ".join(loose))
     out = [_mk(ticket_id, part_id, part_sha, f"{block.block_id}:table", kind=K_TABLE,

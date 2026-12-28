@@ -376,3 +376,39 @@ def test_a_note_of_the_table_itself_is_not_text_between():
     assert not joined("", "17 At the prices of 2031.") and not joined("^17", "Gizmos end here.")
     assert not joined(" m^2", "2 Widgets") and not joined(" m²", "2 Widgets")       # a unit
     assert not joined("^17", "17 Widgets", label="paragraph_title")
+
+
+# -- notes on both parts, and numbers of the region that stand in no row ----------------
+
+def _table_texts(d):
+    return [c["text"] for c in _chunks(d) if c["kind"] == "table"]
+
+
+def test_a_pair_that_may_belong_together_says_so_on_both_parts():
+    d = _doc(_page(TOP, "Gizmo risk"), _page(LOW[:1], cols=["At 31 May 2031", "At 31 May 2029"]))
+    up, low = _table_texts(d)
+    assert "Possibly continued by p0002-t0" in up and "Possibly continues table p0001-t0" in low
+    # no headings read, one column less, the same edges
+    three = [(*r, "1") for r in TOP]
+    d = _doc(_page(three, "Gizmo risk", cols=[*COLS, "Change"]), _page(LOW[:1], cols=[None, None]))
+    assert [("Possibly continue" in x) for x in _table_texts(d)] == [True, True]
+    # a total that fits neither: one misread digit would do that
+    d = _doc(_page(TOP, "Gizmo risk"), _page([LOW[0], ("Total gizmos", "1,150", "1,240")]))
+    up, low = _table_texts(d)
+    assert "Possibly continued by p0002-t0" in up and "Not joined with p0001-t0" in low
+
+
+def test_pairs_that_do_not_belong_together_have_no_note():
+    for first, second in [(_page(TOP), _page(LOW[:1], above="Widgets are held for sale.", cols=[None])),
+                          (_page(TOP), _page([("Widget cash", "3", "4")], title="Widget risk")),
+                          (_page([(*r, "1", "2") for r in TOP], cols=[*COLS, "x", "y"]), _page([("Widgets", "3")], cols=[None]))]:
+        assert not any("continue" in x or "Not joined" in x for x in _table_texts(_doc(first, second)))
+
+
+def test_a_number_that_is_only_part_of_another_number_is_still_listed():
+    d = _doc(_page(TOP, "Gizmo risk"))
+    b = next(b for p in d.pages for b in p.blocks if b.table is not None)
+    b.words = ["Gizmo", "7", TOP[0][1]]
+    b.table.readings["stage1"].rows[0].label = "Gizmo 147"
+    (x,) = _table_texts(d)
+    assert "(not placed in rows): 7" in x.split("\n")[-1] and TOP[0][1] not in x.split("\n")[-1]

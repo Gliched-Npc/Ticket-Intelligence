@@ -28,8 +28,8 @@ from ticketgate import figure_geometry as G
 
 NATIVE_VERSION = "native-text/10"   # 2: XY-cut reading order, embedded figures; 3: sideways pages read as displayed
 MANY_SEGMENTS = 40                  # a low-text page drawing more line segments than this gets a note
-FROZEN_VERSION = "frozen-run/4"   # 2: figure OCR lines kept with boxes (B1); no header promotion (B3); 3: visual.json;
-                                  # 4: tables split at a repeated heading and joined over a page break
+FROZEN_VERSION = "frozen-run/5"   # 2: figure OCR lines kept with boxes (B1); no header promotion (B3); 3: visual.json;
+                                  # 4: tables split at a repeated heading and joined over a page break; 5: row names from the print
 
 
 class AdapterError(Exception):
@@ -438,6 +438,7 @@ class NativeTextAdapter:
         if tables:
             _link_continuations(pages, same_headers=True)
             _recheck_continued(pages)
+            _note_on_both(pages)
         return D.Document(document_key=sha, source_sha256=sha, adapter="native_text",
                           adapter_version=NATIVE_VERSION, n_pages=len(pages), pages=pages,
                           binding={"kind": "native_text", "source_sha256": sha,
@@ -1282,7 +1283,7 @@ class FrozenRunAdapter:
             for n, (pt, pmeta, plines, pbox) in enumerate(parts, 1):
                 table = self._table(phys, pt, pmeta, sel_by[key] if len(parts) == 1 else
                                     {"class": "unresolved: both fail", "selected": None},
-                                    sum_by[key] if key in sum_by else None, sel, plines)
+                                    sum_by[key] if key in sum_by else None, sel, plines, _matrix_in(page.visual, pbox))
                 if len(parts) > 1:
                     _choose_part_reading(table, n, len(parts))
                 elif _heading_line_again(plines):
@@ -1332,14 +1333,19 @@ class FrozenRunAdapter:
         low = [l["score"] for l in lines if l["score"] < 0.8]
         if low:
             flags.append(f"low_ocr_score_lines:{len(low)}")
+            # one character alone is as a rule a bullet or an icon, not words
+            flags += [f"possibly misread: {l['text']}" for l in lines if l["score"] < 0.8 and re.search(r"[^\W_]{2}", l["text"])]
         text_layer = all("source" in l and l["source"] == "text_layer" for l in lines)
         return D.Block(block_id=block_id, kind=kind, label=label, bbox=[float(v) for v in box],
                        order=0, text=text, text_norm=D.clean_text(text),
                        provenance=D.PROV_TEXT_LAYER if text_layer else D.PROV_OCR,
                        words=_words(lines), flags=flags, score=score)
 
-    def _table(self, phys, t, meta, sel_entry, sum_entry, sel, lines=()) -> D.TableData:
+    def _table(self, phys, t, meta, sel_entry, sum_entry, sel, lines=(), matrix=None) -> D.TableData:
+        """matrix: the colour reading of this table (visual.json), if it has one."""
+        from ticketgate import row_names as N
         readings: dict[str, D.Reading] = {}
+        flags: list[str] = []
         s1 = t["stage1"]
         rb = meta["rebuild"] if meta is not None and "rebuild" in meta else None
         s1_rows = s1["rows"] if s1["rows"] is not None else []
@@ -1352,6 +1358,11 @@ class FrozenRunAdapter:
             for i in range(min(len(labels), n_cols)):
                 cols[i] = labels[i] if labels[i] else None
             label_header = rb["label_header"] if "label_header" in rb else None
+        named = N.place_names(s1_rows, rb["column_x_ranges"], list(lines), matrix) \
+            if rb is not None and "column_x_ranges" in rb else None
+        if named:
+            s1_rows, cols, label_header = named["rows"], cols[named["cut"]:], named["header"]
+            n_cols = len(cols)
         r1 = D.Reading(name="stage1", reader=s1["reader"], provenance=D.PROV_STAGE1, columns=cols,
                        label_header=label_header,
                        headers_complete=n_cols > 0 and all(bool(c) for c in cols),
@@ -1359,14 +1370,19 @@ class FrozenRunAdapter:
                        arithmetic=s1_arith)
         if s1["rows"] is None:
             r1.flags.append("stage1_no_rows: structure not read")
+        if named:
+            r1.flags.append("stage1: row names taken from the words printed on the same line")
+            if named["loose"]:
+                r1.flags.append("printed beside no single row, not placed: " + "; ".join(named["loose"]))
         if "stage1" in sel_entry:
             r1.passes = sel_entry["stage1"]["passes"]
             if sel_entry["stage1"]["row_flags"]:
                 r1.flags.append(f"row_flags:{sel_entry['stage1']['row_flags']}")
         readings["stage1"] = r1
         s2 = t["stage2"]
-        flags: list[str] = []
-        if isinstance(s2, dict) and "rows" in s2:
+        if isinstance(s2, dict) and "rows" in s2 and not s2["rows"] and s1_rows:
+            flags.append("stage2: read again, no table came back")      # an empty reading is no reading: never shown first
+        elif isinstance(s2, dict) and "rows" in s2:
             rows2 = s2["rows"]
             n2 = max([len(r["reading_by_x"]) for r in rows2] or [0])
             # header rows: leading rows whose every filled cell has words or a
@@ -1392,7 +1408,7 @@ class FrozenRunAdapter:
                 n2 = body_w              # the cut columns hold no body value
             head, off, said = _groups_over_columns(head, lines, rb["column_x_ranges"] if rb and "column_x_ranges" in rb else [])
             body, moved = _names_beside_their_rows(rows2[head_n:], lines)
-            flags += said + moved
+            flags += said + moved + N.names_elsewhere(body, list(lines))
             cols2: list[str | None] = [None] * n2
             starts: set[int] = set()    # columns where a row above starts a cell
             for k, cells in enumerate(head):
@@ -1439,6 +1455,20 @@ class FrozenRunAdapter:
                          "stage1 kept as the alternate")
         else:
             primary = "stage1"
+        rule = sel["rule"]
+        if q == D.Q_FAILED and list(readings) == ["stage1"] and named and named["agrees"] and r1.headers_complete \
+                and all(r.label for r in r1.rows):
+            # two ways to the same rows: the values by their position, the cells by their drawn lines and colours
+            rest = len(r1.rows) - named["matched"]
+            flags.append(f"agrees with the colour reading of this table in {named['matched']} rows"
+                         + (f"; the other {rest} rows have no coloured cells and one reading only" if rest else ""))
+            r1.arithmetic = D.check_total_rows(r1)
+            if r1.arithmetic != "FAIL":
+                q, selected, r1.passes = D.Q_STAGE1_SELECTED, "stage1", True
+                rule = "the colour reading has the same rows with the same values, every row is named, no total fails"
+            else:
+                flags += [f"total row {r1.rows[x['row']].label!r} does not add up under {r1.columns[x['column']]!r}"
+                          for x in D.total_row_checks(r1) if not x["ok"] and not D.subtotals_explain(r1, x)]
         others = [k for k in readings if k != primary]
         decision = t["decision"]["decision"] if isinstance(t["decision"], dict) else str(t["decision"])
         if t["decision"]["triggered"] if isinstance(t["decision"], dict) else False:
@@ -1453,8 +1483,14 @@ class FrozenRunAdapter:
                            unit=unit["unit"], unit_raw=unit["raw"], unit_source=unit["source"],
                            readings=readings, selected=selected, primary=primary,
                            alternate=others[0] if others else None, quality_class=q,
-                           selection_rule=sel["rule"], selection_class_raw=sel_entry["class"],
+                           selection_rule=rule, selection_class_raw=sel_entry["class"],
                            decision=decision, flags=flags)
+
+
+def _matrix_in(visual: dict | None, box: list[float]) -> dict | None:
+    """The colour reading of the page if it lies in this table's box."""
+    m = visual["colour_matrix"] if visual and "colour_matrix" in visual else None
+    return m if m and _box_overlap(m["bbox"], box) >= 0.5 * _area(m["bbox"]) else None
 
 
 _FROZEN_DPI = 150          # the run's page images (extraction STAGE1_DPI)
@@ -1862,6 +1898,14 @@ def _link_continuations(pages: list[D.Page], same_headers: bool = False) -> None
         prev_last = tables[-1].table if tables else None
 
 
+def _note_on_both(pages: list[D.Page]) -> None:
+    """A table that may go on on the next page says so too, not only the part it may go on with."""
+    tables = {b.table.table_key: b.table for p in pages for b in p.blocks if b.table is not None}
+    for t in tables.values():
+        if t.continuation_of and not t.joined:
+            tables[t.continuation_of].flags.append(f"possibly continued by {t.table_key}")
+
+
 def _recheck_continued(pages: list[D.Page]) -> None:
     """The totals of a table that continues another, checked with the rows of the pages before."""
     rows: dict[str, list[D.Row]] = {}
@@ -1942,7 +1986,7 @@ def _join_over_pages(doc: D.Document) -> None:
                 and not (below and (o.label == "footnote" or _is_note_of(o, b.table)))
                 and not (not below and (title and D.clean_text(o.text) == D.clean_text(title) or "continued" in o.text.lower()))]
 
-    def add(t: D.TableData, gap: list[D.Block]) -> bool:
+    def add(t: D.TableData, gap: list[D.Block], same_edges: bool) -> bool:
         """Joins t to the chain, if it continues it."""
         nonlocal chain
         a = chain[-1]
@@ -1955,7 +1999,12 @@ def _join_over_pages(doc: D.Document) -> None:
         cols = [(x, y, _heading_words([x]), _heading_words([y])) for x, y in zip(ra.columns, rb.columns)]
         if gap or not (ra.headers_complete and rb.headers_complete and wa == wb and a.unit == t.unit
                        and len(ra.columns) == len(rb.columns) and all(x <= y or y <= x for _, _, x, y in cols)):
-            if not gap and not t.continuation_of and 2 * len(wa & wb) > len(wa | wb):
+            # with no headings read on one of the two only the place speaks: same edges, and about as many columns (a
+            # reader leaves out empty columns, seldom half of them)
+            n, m = sorted((len(ra.columns), len(rb.columns)))
+            alike = 2 * len(wa & wb) > len(wa | wb) or not (any(ra.columns) and any(rb.columns)) \
+                and 2 * n > m and same_edges
+            if not gap and not t.continuation_of and alike:
                 t.continuation_of = a.table_key
                 t.flags.append(f"possible continuation of {a.table_key}")
             if t.continuation_of:
@@ -1977,6 +2026,8 @@ def _join_over_pages(doc: D.Document) -> None:
                "none": "the table before ends with its total" if ended else ""}[said] if said != "both" else ""
         if why:
             unlink(t, f"not joined with {a.table_key} (same headings, page before): {why}")
+            if said == "differs":        # one misread digit does this too: the pair may still belong together
+                a.flags.append(f"possibly continued by {t.table_key}")
             return False
         t.flags = [f for f in t.flags if f != f"possible continuation of {a.table_key}"]
         t.continuation_of = a.table_key
@@ -2009,11 +2060,14 @@ def _join_over_pages(doc: D.Document) -> None:
             chain, last = [], None
             continue
         first, end = min(tables, key=lambda b: b.bbox[1]), max(tables, key=lambda b: b.bbox[3])
-        joined = last is not None and add(first.table, between(*last, True, None) + between(p, first, False, chain[-1].title))
+        joined = last is not None and add(
+            first.table, between(*last, True, None) + between(p, first, False, chain[-1].title),
+            all(abs(first.bbox[k] - last[1].bbox[k]) <= 0.01 * p.size[0] for k in (0, 2)))
         chain = [*chain, first.table] if joined and end is first else [end.table]
         last = (p, end)
     for t in (b.table for _, b in doc.blocks() if b.table is not None and b.table.joined):
         t.flags.append(f"joined with {t.continuation_of}: {t.joined}")
+    _note_on_both(doc.pages)
 
 
 def text_pages_from_layer(doc: D.Document, native: D.Document) -> list[int]:

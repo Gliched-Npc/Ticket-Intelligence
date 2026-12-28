@@ -583,7 +583,8 @@ def _collapsed_sum(values: list[float]) -> float:
 def subtotals_explain(rd, x: dict) -> bool:
     """The failed total adds up once subtotals above it are counted once. Its
     block starts after the previous total row, or at it ('Total', 'Less
-    recoveries', 'Total net costs'); either start may explain it."""
+    recoveries', 'Total net costs'); either start may explain it. So does a list of items followed by the same
+    items added up by group: both parts are the total, and all rows together twice that."""
     fresh, running = [], []
     for r in rd.rows[:x["row"]]:
         cell = r.cells[x["column"]] if x["column"] < len(r.cells) else None
@@ -594,7 +595,8 @@ def subtotals_explain(rd, x: dict) -> bool:
         if value is not None:
             fresh.append(value)
             running.append(value)
-    return any(len(v) >= 2 and near(_collapsed_sum(v), x["stated"]) for v in (fresh, running))
+    return any(len(v) >= 2 and near(_collapsed_sum(v), x["stated"]) for v in (fresh, running)) or any(
+        near(sum(fresh[:k]), x["stated"]) and near(sum(fresh[k:]), x["stated"]) for k in range(2, len(fresh) - 1))
 
 
 def explained_totals(reading: Reading, before: list[Row] | tuple = ()) -> dict[tuple[int, int], float]:
