@@ -1,0 +1,135 @@
+"""Row names of a frozen-run table checked against the words printed on the page.
+
+place_names      gives stage-1 rows the names that the reader took for unread marks.
+names_elsewhere  finds a stage-2 row name printed beside another row's values.
+
+Only positions are used. Nothing is guessed: what stands beside no row is said, not placed.
+"""
+
+from __future__ import annotations
+
+import re
+import statistics
+
+from ticketgate import adapters as A
+from ticketgate import docmodel as D
+
+_WORD = re.compile(r"[^\W\d_]{2,}")
+
+
+def _middle(box) -> float:
+    return (box[1] + box[3]) / 2
+
+
+def _raws(cells) -> list[str]:
+    return [c["raw"] for c in cells if c is not None and c["raw"]]
+
+
+def _dash(text: str) -> bool:
+    """A list dash, also as the characters OCR takes it for (the CJK one and long-vowel signs)."""
+    return bool(re.fullmatch(r"\s*[-–—−_一ー]\s*", text))
+
+
+def _step(ys: list[float]) -> float:
+    """The usual distance between neighbouring rows."""
+    ys = sorted(ys)
+    return statistics.median([b - a for a, b in zip(ys, ys[1:])] or [0.0])
+
+
+def place_names(rows: list[dict], ranges: list, lines: list[dict], matrix: dict | None = None) -> dict | None:
+    """The row-name columns of a stage-1 reading that has values but hardly any names.
+
+    Stage 1 makes a column of every position that holds a number or a dash. An id, a list dash or a number inside a
+    name ("Berth (12)") left of the values makes such a column, and the name itself then lies in columns, where words
+    are only marks. A column that printed words run across is part of the names; so is everything left of it.
+
+    matrix: the colour reading (visual.json) of this table, if any. It took its rows from the drawn cells, so it also
+    knows a name that stands once for several rows; it is used for a row whose values are exactly its values.
+    Returns rows (label, cells of the value columns), cut (columns that were names), header, matched (how many rows
+    the colour reading has too), agrees (it has no row this reading lacks), loose (words beside no row); None: nothing to do."""
+    width = max((len(r["reading_by_x"]) for r in rows), default=0)
+    if not width or len(ranges) != width or any("y" not in r for r in rows) \
+            or 2 * sum(bool((r["label"] or "").strip()) for r in rows) >= len(rows):
+        return None
+    # a name centred between two rows stands half a step from each; one on its own row stands on it
+    near = _step([r["y"] for r in rows]) / 4 or statistics.median([l["box"][3] - l["box"][1] for l in lines] or [0]) / 2
+    on = [[l for l in lines if abs(_middle(l["box"]) - r["y"]) <= near] for r in rows]
+
+    def crossed(k: int) -> bool:
+        """Printed words run over at least half of column k on some row, and no row has a number of its own there."""
+        a, b = ranges[k]
+        hit = False
+        for r, mine in zip(rows, on):
+            over = [l for l in mine if _WORD.search(l["text"]) and min(l["box"][2], b) - max(l["box"][0], a) >= (b - a) / 2]
+            c = r["reading_by_x"][k] if k < len(r["reading_by_x"]) else None
+            if c is not None and c["value"] is not None and not any(c["raw"] in l["text"] for l in over):
+                return False
+            hit = hit or bool(over)
+        return hit
+    cut = max((k for k in range(width) if crossed(k)), default=-1) + 1
+    if not cut or cut == width or not any(c is not None and c["value"] is not None for r in rows for c in r["reading_by_x"][cut:]):
+        return None
+    zone = [l for l in lines if (l["box"][0] + l["box"][2]) / 2 < ranges[cut][0]]
+    names, used, out = {}, set(), []
+    values = [_raws(r["reading_by_x"][cut:]) for r in rows]
+    for row in matrix["rows"] if matrix else []:
+        text = [D.clean_text(x) for x in row["row"]]
+        hits = [i for i, v in enumerate(values) if v and text[-len(v):] == [D.clean_text(x) for x in v]
+                and all(D.clean_text(l["text"]) in text for l in on[i] if l in zone)]
+        if len(hits) == 1 and hits[0] not in names:
+            names[hits[0]] = row["row"][:-len(values[hits[0]])]
+    for i, r in enumerate(rows):
+        own = [l for l in on[i] if l in zone]
+        used |= {id(l) for l in own}
+        # cells of one printed line side by side; a second line goes on with the name
+        said = names[i] if i in names else [" ".join(
+            " / ".join("-" if _dash(l["text"]) else l["text"] for l in x) for x in A._printed_lines(own))] if own else []
+        # what the reader itself put in this row stays in it
+        kept = [x for x in _raws(r["reading_by_x"][:cut]) if not _dash(x) and not any(x in s for s in said)]
+        label = " / ".join([r["label"]] * bool(r["label"]) + kept + said)
+        out.append({**r, "label": re.sub(r"^- / (- ?)?", "- ", label),
+                    "reading_by_x": r["reading_by_x"][cut:],
+                    **({"unread_marks": {k: v for k, v in r["unread_marks"].items() if int(k) >= cut}}
+                       if "unread_marks" in r and r["unread_marks"] else {})})
+    in_names = {D.clean_text(x) for n in names.values() for x in n}
+    top = min(r["y"] for r in rows) - near
+    header = [l for l in zone if _middle(l["box"]) < top and D.clean_text(l["text"]) not in in_names]
+    loose = [l["text"] for l in sorted(zone, key=lambda l: (l["box"][1], l["box"][0])) if id(l) not in used
+             and _middle(l["box"]) >= top and D.clean_text(l["text"]) not in in_names]
+    return {"rows": out, "cut": cut, "matched": len(names), "loose": loose,
+            "agrees": bool(matrix) and len(names) == len(matrix["rows"]),
+            "header": " ".join(" / ".join(l["text"] for l in x) for x in A._printed_lines(header)) or None}
+
+
+def names_elsewhere(rows: list[dict], lines: list[dict]) -> list[str]:
+    """Flags for a row whose name is printed on the line of another row's values, when that row has another name: the
+    reader moved names against numbers. Only a name printed once, as one whole line, and only when every row's
+    values are found on their own printed line; a name for several rows (the others have none) is no contradiction."""
+    printed = A._printed_lines(lines)
+    at, n = [], 0
+    for r in rows:
+        values = [A._tokens(c["raw"]) for c in r["reading_by_x"] if c is not None and c["value"] is not None]
+        if not any(values):
+            at.append(None)
+            continue
+        while n < len(printed) and not all(A._found(v, A._printed_words(printed[n])) for v in values if v):
+            n += 1
+        if n == len(printed):
+            return []                    # some values are not in the print: a row could be given the next one's line
+        first = next(v for v in values if v)
+        at.append(_middle(A._found(first, A._printed_words(printed[n]))[1]))
+        n += 1
+    near = _step([y for y in at if y is not None]) / 4
+    out = []
+    for i, r in enumerate(rows):
+        name = A._tokens(r["label"] or "")
+        if at[i] is None or not name or [A._tokens(x["label"] or "") for x in rows].count(name) > 1:
+            continue
+        hits = [_middle(l["box"]) for l in lines if A._tokens(l["text"]) == name]
+        if len(hits) != 1 or abs(hits[0] - at[i]) <= near:
+            continue
+        beside = [k for k, y in enumerate(at) if k != i and y is not None and abs(hits[0] - y) <= near and rows[k]["label"]]
+        if len(beside) == 1:
+            out.append(f"row name {r['label']!r} is printed beside the values of the row read as {rows[beside[0]]['label']!r}: "
+                       "names and numbers may be shifted against each other")
+    return out

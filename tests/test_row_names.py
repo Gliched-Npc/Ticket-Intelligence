@@ -1,0 +1,152 @@
+"""Row names of frozen-run tables against the printed words (ticketgate/row_names.py), on made-up pages."""
+
+from __future__ import annotations
+
+import pytest
+
+from ticketgate import adapters as A
+from ticketgate import docmodel as D
+from ticketgate import row_names as N
+
+
+def _ln(text, x0, x1, y, h=20):
+    return {"text": text, "score": 0.99, "box": [float(x0), y - h / 2, float(x1), y + h / 2]}
+
+
+def _cells(raws):
+    return [None if r is None else {"raw": r, **dict(zip(("kinds", "value"), D.parse_number(r) if r else (["unread_mark"], None)))}
+            for r in raws]
+
+
+def _table(rows1, ranges, columns, lines, rows2=(), matrix=None):
+    """rows1: (y, label, raw values); a raw value "" is a mark the reader could not read."""
+    t = {"table_id": 0, "title": None, "unit": {"unit": None, "raw": None, "source": None},
+         "decision": {"decision": "d", "triggered": []},
+         "stage1": {"reader": "s1", "arithmetic": {"status": "NOT_CHECKABLE"},
+                    "rows": [{"label": n, "y": y, "reading_by_x": _cells(v), "unread_marks": {
+                        str(k): {} for k, x in enumerate(v) if x == ""}} for y, n, v in rows1]},
+         "stage2": {"reader": "s2", "rows": [{"label": r[0], "reading_by_x": _cells(r[1:])} for r in rows2],
+                    "arithmetic": {"status": "NOT_CHECKABLE"}, "unresolved": not rows2, "row_check": []}}
+    return A.FrozenRunAdapter("unused")._table(
+        1, t, {"rebuild": {"column_x_ranges": [list(r) for r in ranges], "column_header_labels": columns, "label_header": ""}},
+        {"class": "unresolved: both fail", "selected": None}, None, {"rule": "r"}, lines, matrix)
+
+
+def _rows(t, name="stage1"):
+    return [(r.label, *[c.raw for c in r.cells]) for r in t.readings[name].rows]
+
+
+# -- a hospital: list dashes before the names look like a column ---------------------
+
+WARD = [("Beds at start", "120", "110"), ("- moved in", "14", "9"), ("- closed", "(6)", "(2)"), ("Beds at end", "128", "117")]
+
+
+def _ward(rows2=()):
+    lines = [_ln("Number of beds", 100, 260, 100), _ln("2031", 400, 440, 100), _ln("2030", 500, 540, 100)]
+    rows = []
+    for i, (name, a, b) in enumerate(WARD):
+        y = 140 + 40 * i
+        lines += [_ln(name, 100, 300, y), _ln(a, 400, 440, y), _ln(b, 500, 540, y)]
+        rows.append((y, "", ["-" if name[0] == "-" else "", a, b]))
+    lines.append(_ln("Day beds are not counted", 100, 330, 200))       # printed between two rows
+    return _table(rows, [(102, 130), (400, 440), (500, 540)], ["Number of beds", "2031", "2030"], lines, rows2)
+
+
+def test_names_taken_for_marks_go_back_to_their_rows():
+    r = (t := _ward()).readings["stage1"]
+    assert _rows(t) == WARD and r.columns == ["2031", "2030"] and r.label_header == "Number of beds"
+    assert not any("unread_marks" in x.flags for x in r.rows)
+    assert "printed beside no single row, not placed: Day beds are not counted" in r.flags
+    assert t.quality_class == D.Q_FAILED                                # names alone prove nothing about the values
+
+
+def test_an_empty_second_reading_is_never_shown_first():
+    t = _ward()
+    assert t.primary == "stage1" and t.alternate is None and "stage2: read again, no table came back" in t.flags
+    assert _ward([("Beds at start", "120", "110")]).primary == "stage2"
+
+
+# -- a shipping firm: coloured cells, a berth named once for several rows ------------
+
+ROWS = [("12", "North quay", "Cranes", "30", "20"), ("12", "North quay", "Tugs", "(5)", "(4)"), ("15", "Dry dock", "Cranes", "8", "9")]
+MATRIX = {"key": [], "bbox": [600, 120, 900, 260], "rows": [{"row": list(r), "cells": [["Q1", "Hired"]]} for r in ROWS]}
+
+
+def _quay(matrix=MATRIX, total=("33", "25"), sums=(("Cranes (Note 7)", "38", "29"), ("Tugs (Note 9)", "(5)", "(4)"))):
+    lines = [_ln("Berth", 20, 70, 100), _ln("Place", 110, 170, 100), _ln("Plant", 220, 280, 100),
+             _ln("Cost 2031", 400, 440, 100), _ln("Cost 2030", 500, 540, 100),
+             _ln("12", 30, 50, 160), _ln("North quay", 100, 190, 160), _ln("15", 30, 50, 220), _ln("Dry dock", 100, 190, 220)]
+    rows = []
+    for y, (name, a, b), left in [(140, ROWS[0][2:], ["12", "", ""]), (180, ROWS[1][2:], [None, "", ""]), (220, ROWS[2][2:], ["15", "", ""]),
+                                  *((260 + 40 * i, s, [None, None, ""]) for i, s in enumerate([*sums, ("Total", *total)]))]:
+        lines += [_ln(name, 220, 330 if "Note" in name else 280, y), _ln(a, 400, 440, y), _ln(b, 500, 540, y)]
+        rows.append((y, "", [*left, a, b]))
+    return _table(rows, [(30, 50), (110, 180), (225, 275), (400, 440), (500, 540)], ["", "", "", "Cost 2031", "Cost 2030"], lines, (), matrix)
+
+
+def test_the_colour_reading_names_rows_that_share_a_name_and_confirms_the_table():
+    t = _quay()
+    assert _rows(t)[:3] == [(" / ".join(r[:3]), *r[3:]) for r in ROWS]
+    assert [r[0] for r in _rows(t)[3:]] == ["Cranes (Note 7)", "Tugs (Note 9)", "Total"]
+    assert t.readings["stage1"].label_header == "Berth / Place / Plant"
+    assert (t.selected, t.quality_class) == ("stage1", D.Q_STAGE1_SELECTED)
+    assert any("in 3 rows; the other 3 rows have no coloured cells and one reading only" in f for f in t.flags)
+
+
+def test_a_printed_total_that_does_not_fit_is_named():
+    t = _quay(total=("33", "26.9"))
+    assert t.quality_class == D.Q_FAILED and t.selected is None
+    assert "total row 'Total' does not add up under 'Cost 2030'" in t.flags and not any("2031" in f for f in t.flags)
+
+
+def test_a_colour_reading_with_another_value_confirms_nothing():
+    other = {**MATRIX, "rows": [*MATRIX["rows"][:2], {"row": ["15", "Dry dock", "Cranes", "8", "90"], "cells": []}]}
+    for m in (None, other):
+        t = _quay(matrix=m)
+        assert t.quality_class == D.Q_FAILED and not any("agrees" in f for f in t.flags)
+    t = _quay(matrix=None)               # without it a shared name is not guessed; the number the reader had in the row stays
+    assert [r[0] for r in _rows(t)[:3]] == ["12 / Cranes", "Tugs", "15 / Dry dock / Cranes"]
+    assert any(f.endswith("not placed: 12; North quay") for f in t.readings["stage1"].flags)
+
+
+def test_a_table_with_names_or_with_real_first_values_is_left_alone():
+    lines = [_ln("Ferry", 100, 150, 140), _ln("7", 200, 220, 140), _ln("new", 300, 340, 140), _ln("9", 400, 420, 140),
+             _ln("Barge", 100, 150, 180), _ln("8", 200, 220, 180), _ln("old", 300, 340, 180), _ln("6", 400, 420, 180)]
+    named = [{"label": n, "y": y, "reading_by_x": _cells(["7", "", "9"])} for n, y in (("Ferry", 140), ("Barge", 180))]
+    assert N.place_names(named, [(200, 220), (300, 340), (400, 420)], lines) is None
+    bare = [{"label": "", "y": y, "reading_by_x": _cells(v)} for y, v in ((140, ["7", "9"]), (180, ["8", "6"]))]
+    assert N.place_names(bare, [(200, 220), (400, 420)], lines) is None      # no words run across a column
+
+
+# -- names shifted against their numbers -----------------------------------------------
+
+STAFF = [("Nurses", "40", "38"), ("Doctors", "12", "11"), ("Porters", "9", "7"), ("Cooks", "5", "4")]
+
+
+def _flags(names, rows=STAFF, printed=None):
+    lines = [l for i, (_, a, b) in enumerate(rows) for l in (_ln(a, 400, 440, 140 + 40 * i), _ln(b, 500, 540, 140 + 40 * i))]
+    lines += printed or [_ln(r[0], 100, 200, 140 + 40 * i) for i, r in enumerate(rows)]
+    return N.names_elsewhere([{"label": n, "reading_by_x": _cells(r[1:])} for n, r in zip(names, rows)], lines)
+
+
+def test_names_read_one_row_off_are_flagged():
+    (a, *more) = _flags(["Doctors", "Porters", "Cooks", "Nurses"])
+    assert "'Doctors' is printed beside the values of the row read as 'Porters'" in a and len(more) == 3
+
+
+@pytest.mark.parametrize("names, printed", [
+    ([r[0] for r in STAFF], None),
+    (["Clinical", "", "Porters", "Cooks"], [_ln("Clinical", 100, 200, 160)]),              # one name between its two rows
+    (["Clinical", "", "", "Cooks"], [_ln("Clinical", 100, 200, 180), _ln("Cooks", 100, 200, 260)]),   # on the middle one of three
+    (["Nurses", "Doctors", "Night porters", "Cooks"], [_ln("Night", 100, 200, 210), _ln("porters", 100, 200, 230)]),   # on two lines
+])
+def test_right_names_are_not_flagged(names, printed):
+    assert _flags(names, printed=printed) == []
+
+
+def test_no_verdict_when_a_value_is_not_in_the_print():
+    rows = [*STAFF[:3], ("Cooks", "5", "41")]
+    lines = [_ln(r[0], 100, 200, 140 + 40 * i) for i, r in enumerate(STAFF)] + [
+        _ln(x, 400 + 100 * k, 440 + 100 * k, 140 + 40 * i) for i, r in enumerate(STAFF) for k, x in enumerate(r[1:])]
+    assert N.names_elsewhere([{"label": n, "reading_by_x": _cells(r[1:])}
+                              for n, r in zip(["Doctors", "Porters", "Cooks", "Nurses"], rows)], lines) == []
