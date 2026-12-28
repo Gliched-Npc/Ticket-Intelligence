@@ -1906,6 +1906,18 @@ def _total_over_pages(before: list[D.Row], r: D.Reading) -> tuple[str, int]:
     return ("differs" if "differs" in seen else "own" if seen else "none"), 0
 
 
+def _is_note_of(o: D.Block, t: D.TableData) -> bool:
+    """A line the layout model did not name, numbered with a raised mark this table itself carries ("Cost^7", "7 At prices of ...")."""
+    n = re.match(r"(\d{1,3})\s+[^\W\d]", D.clean_text(o.text))
+    if o.label != "no_layout_region" or not n:
+        return False
+    said = " | ".join(x or "" for r in t.readings.values() for x in [t.title, r.label_header, *r.columns,
+                                                                     *(y for row in r.rows for y in [row.label, *(c.raw for c in row.cells)])])
+    marks = {(m[1], (m[2] or m[3]).translate(str.maketrans("⁰¹²³⁴⁵⁶⁷⁸⁹", "0123456789")))
+             for m in re.finditer(r"([mM]?)(?:\^\{?(\d+)|([⁰¹²³⁴⁵⁶⁷⁸⁹]+))", said)}
+    return any(mark == n[1] and not (unit and mark in ("2", "3")) for unit, mark in marks)      # m² and m³ are units
+
+
 def _join_over_pages(doc: D.Document) -> None:
     """The last table of a page and the first of the next are one table when the same headings are printed, only page
     furniture stands between them, the lower part has no title of its own, and its total (if any) is the sum of both.
@@ -1927,7 +1939,7 @@ def _join_over_pages(doc: D.Document) -> None:
         return [o for o in p.blocks if o is not b and o.bbox
                 and (o.bbox[3] > b.bbox[3] + 5 if below else o.bbox[1] < b.bbox[1] - 5)
                 and not (o.block_id not in titles and (o.label in D.FURNITURE_LABELS or D.FLAG_RUNNING in o.flags))
-                and not (below and o.label == "footnote")
+                and not (below and (o.label == "footnote" or _is_note_of(o, b.table)))
                 and not (not below and (title and D.clean_text(o.text) == D.clean_text(title) or "continued" in o.text.lower()))]
 
     def add(t: D.TableData, gap: list[D.Block]) -> bool:

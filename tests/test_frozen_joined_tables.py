@@ -359,3 +359,20 @@ def test_the_same_group_headings_over_two_years_are_each_checked_in_their_own_pl
                  ("", *leaf[:4], n, *leaf), ("Cash", *"0123456789")], lines, x)
     new, old = [[f"May {y} {g}" for g in ("Home Red", "Home Blue", "Away Red", "Away Blue", "All")] for y in (2031, 2030)]
     assert t.readings["stage2"].columns == new + old          # read as "Away All" for the second year
+
+
+def test_a_note_of_the_table_itself_is_not_text_between():
+    def joined(mark, note, label="no_layout_region"):
+        cols = [COLS[0] + mark, COLS[1]]
+        d = _doc(_page(TOP, "Gizmo risk", cols=cols, below=note), _page(LOW, cols=cols))
+        next(b for b in d.pages[0].blocks if b.text == note).label = label
+        for t in _tables(d):
+            t.continuation_of = t.joined = None
+        A._join_over_pages(d)
+        return bool(_tables(d)[1].joined)
+    assert joined("^17", "17 At the prices of 2031.") and joined("¹⁷", "17 At the prices of 2031.")
+    assert joined(" £m^17", "17 At the prices of 2031.")
+    assert not joined("^17", "18 At the prices of 2031.")         # another note, or no mark in the table
+    assert not joined("", "17 At the prices of 2031.") and not joined("^17", "Gizmos end here.")
+    assert not joined(" m^2", "2 Widgets") and not joined(" m²", "2 Widgets")       # a unit
+    assert not joined("^17", "17 Widgets", label="paragraph_title")
