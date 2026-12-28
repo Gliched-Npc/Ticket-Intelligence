@@ -397,6 +397,8 @@ One command runs everything, from the raw email to a submission pack:
 #                  bounded retries) the run stops and reports it instead of falling back
 ```
 
+`scripts/page_list.py --ticket <id>` writes `out/<ticket>/page_list.csv` (opens in Excel): one row per page of every attached document, what the page shows, what is stored of it, and what is missing. Read-only.
+
 Stages: gate (`verify_input.py --persist`; only a GREEN ticket goes on) →
 extraction route per released PDF (a frozen run whose pinned PDF hash
 matches; else the text layer; else the extraction controller in `work/extract`
