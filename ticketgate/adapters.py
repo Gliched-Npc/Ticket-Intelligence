@@ -1966,8 +1966,8 @@ def _join_over_pages(doc: D.Document) -> None:
             if t.continuation_of:
                 t.flags.append("not joined: " + ("other text is printed between the two" if gap else
                                                  "the headings of the two were not read the same"))
-            if not gap and t.continuation_of == a.table_key and len(ra.columns) == len(rb.columns) and not ended \
-                    and _total_over_pages(rows(chain), rb)[0] in ("both", "none"):
+            if not gap and t.continuation_of == a.table_key and len(ra.columns) == len(rb.columns) and (H.agrees(a, t) or not ended \
+                    and _total_over_pages(rows(chain), rb)[0] in ("both", "none")):
                 H.carry(a, t, last[0].physical)
             return False
         said, n = _total_over_pages(rows(chain), rb)

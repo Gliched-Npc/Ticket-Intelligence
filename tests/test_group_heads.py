@@ -209,3 +209,23 @@ def test_nothing_is_carried_from_a_finished_or_unclear_table():
     done = (FIRST[0], [*FIRST[1], ("Total", "27", "90%")], AT, "£m")
     for first in (done, (["Beds", "Beds"], FIRST[1], AT, "£m"), (["Beds", None], FIRST[1], AT, "£m")):
         assert not any([b.table for _, b in _pages(first, low).blocks()][1].readings["stage1"].columns)
+
+
+def test_a_wrapped_name_of_one_column_does_not_stop_the_headings_beside_it():
+    names, rows = ["Gross", "Net", "Total", "Total", "Moves", None], [(n, ["1", "2", "3", "4", "5", "6"]) for n, _ in WARDS]
+    xs = [(100 + 70 * i, 130 + 70 * i) for i in range(6)]
+    lines = [x for x in _drawn(names[:5], [("Spent", 185), ("Plan", 360)], rows, xs)] + [_line("Beds", *xs[5], 0), _line("left", *xs[5], 30)]
+    r = _table(["Spent", None, None, None, "Plan", "Beds left"], names, rows, lines, xs).readings["stage2"]
+    assert r.columns == ["Spent Gross", "Spent Net", "Spent Total", "Plan Total", "Plan Moves", "Beds left"] and r.headers_complete
+
+
+def test_names_read_in_part_are_completed_from_the_page_before():
+    whole = ["Crew Paid", "Crew Left", "Boats Paid", "Boats Left"]
+    at = [[30 * k, 30 * k + 20] for k in range(4)]
+    first = (whole, [("Ash", "5", "6", "7", "8"), ("Total", "5", "6", "7", "8")], at, "£m")
+    row = [("Oak", "1", "2", "3", "4")]
+    for part, want in ((["Paid", "Left", "Boats Paid", "Left"], whole), (["Paid", "Left", "Paid", "Sold"], None),
+                       (["Left", "Paid", "Left", "Paid"], None)):
+        t = [b.table for _, b in _pages(first, (part, row, [[x + 12, y + 12] for x, y in at], None)).blocks()][1]
+        t = t.readings["stage1"]
+        assert t.columns == (want or part) and any("read only in part" in f for f in t.flags) == bool(want)

@@ -196,6 +196,15 @@ def test_one_heading_twice_is_told_apart_by_its_place():
     assert [c[0] for c in m["rows"][0]["cells"]] == ["Plan (column 1 from the left)", "Real", "Plan (column 3 from the left)"]
 
 
+def test_a_key_at_the_very_edge_of_the_page_does_not_stop_the_reading():
+    p = Page()
+    for i, c in enumerate(LIGHT):
+        p.d.rectangle([100 + 300 * i, 1078, 122 + 300 * i, 1099], fill=c)
+        p.text(135 + 300 * i, 1070, "Wards open", anchor="lm")
+        p.text(135 + 300 * i, 1090, "all year", anchor="lm")
+    p.read()
+
+
 def test_no_colour_table_without_a_key_or_headings():
     assert "colour_table" not in table(CELLS, ("Spring", "Summer", "Autumn"), key=False).read()
     assert "colour_table" not in table(CELLS, ()).read()

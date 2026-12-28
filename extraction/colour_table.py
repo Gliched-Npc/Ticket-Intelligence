@@ -77,7 +77,8 @@ def _key(img, shapes, ps):
         for q in sorted(ps, key=lambda q: q["box"][1]):
             if not any(q is f for f in first) and abs(q["box"][0] - p["box"][0]) <= NEXT * F._h(p) and 0 < q["box"][3] - last[3] \
                     and q["box"][1] - last[3] <= NEXT * F._h(p) and not any(s["x0"] <= _mid(q["box"], 0) <= s["x1"] and s["y0"] <= _mid(q["box"], 1) <= s["y1"] for s in shapes):
-                if not V._near(S.colour_at(img, [box[0], q["box"][1], box[2], q["box"][3]]), S.colour_at(img, [box[0], box[3] + 2, box[2], box[3] + 5])):
+                here, under = S.colour_at(img, [box[0], q["box"][1], box[2], q["box"][3]]), S.colour_at(img, [box[0], box[3] + 2, box[2], box[3] + 5])
+                if here and under and not V._near(here, under):       # None: beyond the edge of the page
                     return None                      # another swatch stands beside this line, one that was not found
                 text, last = text + " " + q["text"], q["box"]
         said.append((rgb, text, box))
@@ -166,6 +167,8 @@ def table(img, bs, lines):
 
     def means(rgb):
         """The meaning of a colour: the nearest one of the key, within the noise of a scan, when every other is twice as far."""
+        if rgb is None:
+            return []
         d = sorted((max(abs(a - b) for a, b in zip(k[0], rgb)), k[1]) for k in key)
         return [d[0][1]] if d[0][0] <= 2 * V.SAME and d[1][0] >= 2 * d[0][0] else []
     keyed = [k[2] for k in key]

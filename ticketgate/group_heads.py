@@ -98,7 +98,10 @@ def over_columns(head: list[list], lines: list[dict], ranges: list) -> tuple[lis
         texts = spread(head)[k + 1:]
         below = [_key(" ".join(r[i] or "" for r in texts)) for i in range(width)]
         starts = [i for i, c in enumerate(row) if _text(c)]
-        cuts = [i for i in starts if i in above]
+        # also around a heading with no name under it: it is the name of that one column, wherever and on however many lines
+        # it is printed
+        alone = {i for i in starts if not below[i]}
+        cuts = sorted({i for i in starts if i in above} | alone | {i + 1 for i in alone if i + 1 < width})
         for lo, end in zip([0, *cuts], [*cuts, width]):
             run = [i for i in starts if lo <= i < end]
             if not run:
@@ -226,31 +229,45 @@ def between(labels: list[str | None], ranges: list, rows: list[dict], lines: lis
 def _kind(rows: list[D.Row], k: int) -> str | None:
     """What most of a column's cells are: "%" , "number" or "words"; None if it has nothing to go by."""
     raws = [D.clean_text(r.cells[k].raw) for r in rows if r.cells[k].raw]
-    kinds = ["%" if x.endswith("%") else "number" if r else "words" if any(ch.isalpha() for ch in x) else None
+    kinds = ["%" if x.endswith("%") else "number" if r else "words" if any(ch.isalpha() and ch != "\u4e00" for ch in x) else None      # 4e00: a long dash, misread
              for x in raws for r in ["number" in D.parse_number(x)[0]]]
     kinds = [x for x in kinds if x]
     top = statistics.mode(kinds) if kinds else None
     return top if top and 2 * kinds.count(top) > len(kinds) else None
 
 
+def agrees(a: D.TableData, t: D.TableData) -> bool:
+    """t prints column names that do not tell its columns apart ("Net" twice), and each of them is a part of the name the
+    same column has in a, where all names are different: the same heading, read in full only there."""
+    ra, rb = a.readings[a.primary], t.readings[t.primary]
+    own, full = [_key(c) for c in rb.columns], [_key(c) for c in ra.columns]
+    return len(own) == len(full) > 1 and all(own) and all(full) and len(set(own)) < len(own) and len(set(full)) == len(full) \
+        and all(set(x.split()) <= set(y.split()) for x, y in zip(own, full))
+
+
 def carry(a: D.TableData, t: D.TableData, page: int) -> None:
-    """Gives t, which prints no column names, those of a, the table just before it on the page before. Only when each
+    """Gives t, which prints no column names (or only parts of them, see agrees), those of a, the table just before it on the page before. Only when each
     column of t stands under the same column of a and under no other, holds the same kind of values, and unit and
     heading of the row names do not differ. The rows stay apart. page: the page a is on."""
     ra, rb = a.readings[a.primary], t.readings[t.primary]
-    if any(rb.columns) or not all(ra.columns) or not (ra.headers_complete or a.names_from) \
-            or len({_key(c) for c in ra.columns}) < len(ra.columns) or t.unit and a.unit and t.unit != a.unit or rb.label_header and _key(rb.label_header) != _key(ra.label_header):
+    same = agrees(a, t)
+    if any(rb.columns) and not same or not all(ra.columns) or not (ra.headers_complete or a.names_from) \
+            or len({_key(c) for c in ra.columns}) < len(ra.columns) or t.unit and a.unit and t.unit != a.unit or not same and rb.label_header and _key(rb.label_header) != _key(ra.label_header):
         return
     source = a.names_from or page
     for r in t.readings.values():
-        if any(r.columns) or not r.column_x or not ra.column_x or len(r.columns) != len(ra.columns):
+        if any(r.columns) and not (same and r is rb) or not r.column_x or not ra.column_x or len(r.columns) != len(ra.columns):
             continue
         under = [[k for k, y in enumerate(ra.column_x) if min(x[1], y[1]) > max(x[0], y[0])] for x in r.column_x]
         kinds = [(_kind(ra.rows, k), _kind(r.rows, k)) for k in range(len(r.columns))]
-        if under != [[k] for k in range(len(r.columns))] or any(x and y and x != y for x, y in kinds):
+        if under != [[k] for k in range(len(r.columns))] and not same or any(x and y and x != y for x, y in kinds):
             continue
         r.columns = list(ra.columns)                 # not the heading of the row names: it can be the name of the first group
-        r.flags.append(f"column names carried over from page {source}: none are printed here")     # headers_complete stays False
+        # headers_complete stays as it is: these names were not read here
+        r.flags.append(f"column names carried over from page {source}: " + ("read only in part here" if same else "none are printed here"))
+        if same:                                     # what was not certain is settled
+            r.flags = [f for f in r.flags if NOT_CERTAIN not in f and not f.startswith("several columns are named")]
+            t.flags = [f for f in t.flags if NOT_CERTAIN not in f]
         if r is rb:
             t.names_from = source
             if t.unit is None and a.unit:
