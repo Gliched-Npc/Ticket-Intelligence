@@ -59,8 +59,10 @@ _NUMBER = r"\d{1,2}(?!\d|[.,]\d)"
 _LABELS = (rf"(?P<labels>(?:questions?|q|query|queries)\s*(?:nos?\.?|numbers?|#)?\s*{_NUMBER}"
            rf"(?:\s*(?:,\s*and\b|,|&|-|–|\band\b|\bor\b|\bto\b)\s*(?:questions?\s*|q\s*)?{_NUMBER})*)")
 _BEGIN = rf"(?:^\W*|(?<=[.?!;,:])\s+|\band\s+){_POLITE}"
-# what may follow when no message is named: the end, or how to answer; anything else ("Q3 revenue") is a question
-_ENDS = r"(?=\s*(?:\W*$|[.;,!?]\s|(?:and|using|with|based|but|in)\b))"
+# what may follow when no message is named: the end, or how to answer; anything else ("Q3 revenue") is a question,
+# and so is a place in the document ("in the audit section", but not "in millions")
+_ENDS = (r"(?=\s*(?:\W*$|[.;,!?]\s|(?:and|using|with|based|but)\b|"
+         r"in\s+(?!(?:the|this|that|these|those|an?|each|section|page|table|figure|chapter|appendix|annex|note)\b)))")
 
 _NAMED = re.compile(rf"{_BEGIN}{_ANSWER}{_DET}{_LABELS}(?:\s+{_IN_MESSAGE}|{_ENDS})", re.I)
 _NAMED_ALONE = re.compile(rf"^\W*(?:(?:what|how)\s+about\s+)?{_LABELS}(?:\s+{_IN_MESSAGE})?\W*$", re.I)

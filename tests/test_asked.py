@@ -229,3 +229,10 @@ def test_a_latest_message_that_asks_nothing_of_its_own_costs_no_extra_call(lates
 def test_replaying_an_older_run_makes_no_new_check():
     res, _ = _run([LATEST, HOSPITAL], [_reply(*_email())], typed=False, earlier_questions="answer")
     assert res["extraction"]["unlisted_requests"] == []
+
+
+@pytest.mark.parametrize("text", ["Review the points raised in the ward inspection section",
+                                  "Answer the questions in the appendix", "Check the items in table 4"])
+def test_a_place_in_the_document_is_not_the_email(text):
+    assert K.pointer(text) is None
+    assert K.pointer("Answer the questions below in millions") == ([], [])
