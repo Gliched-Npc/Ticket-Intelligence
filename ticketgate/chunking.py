@@ -22,6 +22,7 @@ from __future__ import annotations
 
 import difflib
 import re
+import statistics
 import uuid
 from collections import Counter
 from dataclasses import asdict, dataclass, field
@@ -597,12 +598,17 @@ def continues(prev: str, nxt: str) -> bool:
     return bool(a) and bool(b) and a[-1] not in ".!?:;\"'\u201d)]" and b[0].islower()
 
 
+def _line_height(b: D.Block) -> float:
+    return (b.bbox[3] - b.bbox[1]) / (b.text.count("\n") + 1) if b.bbox else 0.0
+
+
 def page_titles(doc: D.Document) -> set[str]:
     """Block ids of page-top titles the layout marked as a page header but
     whose text appears on no other page (a statement or section title, not a
     running header): they are section headings, not page furniture. A header
     that another page repeats, nearly (OCR noise) or as its start ("...
-    (continued)"), stays furniture."""
+    (continued)"), stays furniture, unless it is printed larger than the text of
+    its page: the title of a statement that goes on over the next page."""
     cand = [(page.physical, D.repetition_key(b.text), b) for page, b in doc.blocks()
             if b.label == "header" and D.FLAG_RUNNING not in b.flags
             and sum(1 for ch in b.text if ch.isalpha()) >= 3]
@@ -611,7 +617,12 @@ def page_titles(doc: D.Document) -> set[str]:
         return any(p2 != p and (k.startswith(k2) or k2.startswith(k)
                                 or difflib.SequenceMatcher(None, k, k2).ratio() >= 0.9)
                    for p2, k2, _ in cand)
-    return {b.block_id for p, k, b in cand if not repeats(p, k)}
+    body = {page.physical: [_line_height(b) for b in page.blocks if b.kind == D.KIND_PARAGRAPH and b.label == "text" and b.bbox]
+            for page in doc.pages}
+
+    def large(p, b) -> bool:
+        return bool(b.bbox and body[p]) and _line_height(b) >= 1.3 * statistics.median(body[p])
+    return {b.block_id for p, k, b in cand if not repeats(p, k) or large(p, b)}
 
 
 def document_chunks(ticket_id: str, part_id: str, part_sha: str, doc: D.Document, embedder,
@@ -621,6 +632,7 @@ def document_chunks(ticket_id: str, part_id: str, part_sha: str, doc: D.Document
     skipped: list[dict] = []
     doc_heading: str | None = None
     section: str | None = None
+    doc_height = 0.0                     # printed size of doc_heading
     pending_heading: tuple[D.Page, D.Block] | None = None
 
     def chain() -> list[str]:
@@ -679,8 +691,12 @@ def document_chunks(ticket_id: str, part_id: str, part_sha: str, doc: D.Document
                 continue
             flush_heading()
             if b.label in DOC_HEADING_LABELS:
-                doc_heading, section = one_line, None
+                doc_heading, section, doc_height = one_line, None, _line_height(b)
             else:
+                # printed as large as the heading it would stand under: a part of its own, not a section of that one. The
+                # title at the top of a page may be a little smaller; a cover title is far larger and stays.
+                if _line_height(b) >= (0.8 if b.block_id in titles else 1.0) * doc_height > 0:
+                    doc_heading = None
                 section = one_line
             pending_heading = (page, b)
             continue
