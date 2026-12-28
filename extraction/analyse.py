@@ -109,11 +109,12 @@ def finalise_page(run, p, stage2_all=False):
         res["ocr"] = {"source": s1["source"] if "source" in s1 else "ocr", "file": "words.json", "n_lines": s1["n_ocr_lines"], "orientation": s1["orientation"]}
         import stage2_worker as S2
         res["charts"] = []
+        words = C.read_json(C.page_dir(run, p) / "words.json")["lines"] if s1["charts"] else []
         for c in s1["charts"]:  # a local chart read, when there is a current one, rides along (approximate)
             r = S2.chart_read_valid(run, p, c)
             res["charts"].append(dict(c, local_read=None if r is None else {
                 "source": "ocr", "model": r["model"], "prompt": r["prompt"], "rows": r["rows"], "raw": r["raw"],
-                "flags": r["flags"], "unresolved": r["unresolved"], "file": f"charts/region{c['region']}_read.json",
+                "flags": r["flags"], "unresolved": r["unresolved"], "checked": checked_chart(run, p, c, r, words), "file": f"charts/region{c['region']}_read.json",
                 "quality": "approximate, local model read"}))
         res["tables"] = []
         for t in an["tables"]:
@@ -158,6 +159,21 @@ def finalise_page(run, p, stage2_all=False):
     res["stage2_missing_tables"] = missing
     C.atomic_write(C.page_dir(run, p) / "result.json", res)
     return res
+
+
+def checked_chart(run, p, chart, read, lines):
+    """The local chart read as far as the page itself confirms it (chart_check), else None. Never costs the page."""
+    import numpy as np
+    from PIL import Image
+    import chart_check
+    if read["unresolved"]:
+        return None
+    try:
+        img = np.asarray(Image.open(C.page_dir(run, p) / "page150_upright.png").convert("RGB"))
+        return chart_check.check(read["rows"], chart["box_upright_150"], lines, img)
+    except Exception as e:
+        C.log_event(run, f"p{p} chart {chart['region']} not checked {type(e).__name__}: {e}")
+        return None
 
 
 def compare(s1_rows, s2_rows):

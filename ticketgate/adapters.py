@@ -1294,7 +1294,7 @@ class FrozenRunAdapter:
                                       provenance=D.PROV_STAGE2 if table.primary == "stage2" else D.PROV_STAGE1,
                                       words=_words(plines), table=table))
 
-        # charts and images: not read
+        # charts and images: not read, unless a local reading was confirmed by the page (extraction/chart_check.py)
         for c, cb in chart_boxes:
             lines = assigned[("chart", c["region"])] if ("chart", c["region"]) in assigned else []
             text = "\n".join(l["text"] for l in sorted(lines, key=lambda l: (l["box"][1], l["box"][0])))
@@ -1311,6 +1311,8 @@ class FrozenRunAdapter:
                                   chart={"status": D.CHART_NOT_READ, "source_status": c["status"],
                                          "region": c["region"], "crop": crop_rel,
                                          "crop_sha256": crop_sha, "caption": None,
+                                         **({"checked": c["local_read"]["checked"]} if "local_read" in c and c["local_read"]
+                                            and "checked" in c["local_read"] and c["local_read"]["checked"] else {}),
                                          # B1: the OCR lines with their boxes, for geometry grouping
                                          "ocr_lines": [{"text": l["text"], "box": [float(v) for v in l["box"]],
                                                         "score": l["score"]} for l in

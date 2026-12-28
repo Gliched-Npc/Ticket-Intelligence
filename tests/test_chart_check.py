@@ -1,0 +1,81 @@
+"""A chart read by the local model counts only as far as the page confirms it (extraction/chart_check.py)."""
+import os
+import sys
+
+import pytest
+
+np = pytest.importorskip("numpy")
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "extraction"))
+import chart_check as K  # noqa: E402
+
+RED, GREEN = (180, 30, 40), (130, 200, 180)
+BOX = [0, 0, 700, 400]
+YEARS = ["2031", "2032", "2033", "2034"]
+
+
+def _line(text, x, y, w=None):
+    w = w or 9 * len(text)
+    box = [x - w / 2, y - 9, x + w / 2, y + 9]
+    return {"id": 0, "text": text, "box": box, "score": 0.99, "words": [{"text": text, "box": box}]}
+
+
+def _bars(a, b, printed=True):
+    """Two bars per year, one pixel per unit above y = 300, grey grid lines, a scale at the left and a legend."""
+    img = np.full((400, 700, 3), 255, np.uint8)
+    lines = [_line("Boats and trams in 2030 for every year", 350, 12)]
+    for v in range(0, 251, 50):
+        img[300 - v:302 - v, 60:690] = 170
+        lines.append(_line(str(v), 30, 300 - v))
+    for i, y in enumerate(YEARS):
+        x = 130 + 150 * i
+        img[300 - a[i]:300, x - 40:x] = RED
+        img[300 - b[i]:300, x + 2:x + 42] = GREEN
+        lines.append(_line(y, x, 325))
+        if printed:
+            lines += [_line(str(a[i]), x - 20, 300 - a[i] - 12), _line(str(b[i]), x + 22, 300 - b[i] - 12)]
+    for x, name, c in ((200, "Boats", RED), (400, "Trams", GREEN)):
+        img[362:376, x - 45:x - 31] = c
+        lines.append(_line(name, x, 370))
+    return img, lines
+
+
+def _read(a, b):
+    return [["", "Boats", "Trams"]] + [[y, str(p), str(q)] for y, p, q in zip(YEARS, a, b)]
+
+
+A, B = [123, 87, 141, 166], [64, 112, 95, 38]
+
+
+def _texts(got):
+    return [[v and v["text"] for v in r["values"]] for r in got["rows"]]
+
+
+def test_printed_values_are_confirmed_under_their_year_and_colour():
+    img, lines = _bars(A, B)
+    got = K.check(_read(A, B), BOX, lines, img)
+    assert got["how"] == "printed" and [r["name"] for r in got["rows"]] == YEARS
+    assert _texts(got) == [[str(a), str(b)] for a, b in zip(A, B)]
+    assert all(v["sure"] for r in got["rows"] for v in r["values"])
+    assert not got["left_over"] and not any(r["beside"] for r in got["rows"])      # the title's 2030 is no value
+
+
+@pytest.mark.parametrize("a, b", [
+    (B, A),                                       # the two series swapped
+    ([87, 123, 166, 141], [112, 64, 38, 95]),     # the right numbers under the wrong years
+    ([1, 2, 3, 4], [5, 6, 7, 8]),                 # invented
+])
+def test_a_reading_the_page_contradicts_is_none(a, b):
+    img, lines = _bars(A, B)
+    assert K.check(_read(a, b), BOX, lines, img) is None
+
+
+def test_bars_without_numbers_are_measured_and_a_wrong_estimate_is_none():
+    img, lines = _bars(A, B, printed=False)
+    got = K.check(_read([125, 85, 140, 165], [65, 110, 95, 40]), BOX, lines, img)
+    assert got["how"] == "measured" and _texts(got)[0] == ["about 125", "about 65"]
+    assert K.check(_read([60, 85, 200, 165], [65, 160, 95, 90]), BOX, lines, img) is None
+
+
+def test_a_chart_without_a_legend_for_its_series_is_none():
+    img, lines = _bars(A, B)
+    assert K.check(_read(A, B), BOX, [l for l in lines if l["text"] != "Trams"], img) is None

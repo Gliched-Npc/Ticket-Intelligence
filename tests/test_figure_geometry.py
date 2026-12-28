@@ -176,3 +176,26 @@ def test_the_grouped_chunk_is_added_and_the_chart_chunk_is_unchanged():
     del doc2.pages[0].blocks[0].chart["ocr_lines"]
     chunks2, _ = C.document_chunks("t" * 8, "p" * 8, "s" * 64, doc2, _Emb())
     assert [c.text for c in chunks2] == [chart[0].text] and chunks2[0].chunk_id == chart[0].chunk_id
+
+
+def test_a_number_is_never_the_name_of_another_number():
+    lines = [{"text": t, "box": b, "score": 0.99} for t, b in (("19.4%", [10, 10, 90, 50]), ("12.9%", [12, 55, 80, 75]))]
+    assert G.render(G.group_lines(lines, [0, 0, 200, 200]), "page 1", "r1") is None
+
+
+def test_confirmed_chart_values_are_stored_instead_of_the_grouped_words():
+    lines, _, _ = synthetic_infographic(3)
+    doc = _chart_doc(lines)
+    v = lambda t, sure=True, how="printed": {"text": t, "how": how, "sure": sure}
+    doc.pages[0].blocks[0].chart["checked"] = {
+        "axis": "x", "series": ["Boats", "Trams"], "how": "printed", "left_over": [],
+        "rows": [{"name": "2031", "values": [v("12"), v("9", False)], "beside": ["21"]},
+                 {"name": "2032", "values": [v("8", False), v("7", False)], "beside": []},
+                 {"name": "2033", "values": [v("5"), v("6", False, "not found")], "beside": []}]}
+    chunks, _ = C.document_chunks("t" * 8, "p" * 8, "s" * 64, doc, _Emb())
+    chart, = [c for c in chunks if c.kind == C.K_CHART]
+    fig, = [c for c in chunks if c.kind == C.K_FIGURE_TEXT]
+    assert "chart_not_read" not in chart.quality_flags and fig.meta["source_chunk_id"] == chart.chunk_id
+    assert "2031: Boats = 12; Trams = 9 (also printed there: 21)" in fig.text
+    assert "2032: Boats = 8; Trams = 7 (not certain which of these is which: Boats, Trams)" in fig.text
+    assert "2033: Boats = 5 (a value of Trams could not be found on the page)" in fig.text

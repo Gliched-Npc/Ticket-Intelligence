@@ -353,7 +353,7 @@ def chart_chunk(ticket_id, part_id, part_sha, doc, page, block, heading_chain=No
     hc = list(heading_chain or [])
     lines = ([("Section: " + " > ".join(hc))] if hc else []) + \
         [f"Chart or image on {_page_ref(page)}, region {ch['region'] if 'region' in ch else '?'}: "
-             f"{D.CHART_NOT_READ}.",
+             f"{'its values are stored in a separate entry' if 'checked' in ch else D.CHART_NOT_READ}.",
              f"Layout class: {block.label}."]
     if "caption" in ch and ch["caption"]:
         lines.append(f"Nearby caption: {ch['caption']}")
@@ -364,7 +364,7 @@ def chart_chunk(ticket_id, part_id, part_sha, doc, page, block, heading_chain=No
                      "guaranteed): " + " ".join(block.text.split()))
     return _mk(ticket_id, part_id, part_sha, f"{block.block_id}:chart", kind=K_CHART,
                text="\n".join(lines), provenance=block.provenance, document_key=doc.document_key,
-               page=page, bbox=block.bbox, quality_class=None, flags=["chart_not_read"],
+               page=page, bbox=block.bbox, quality_class=None, flags=[] if "checked" in ch else ["chart_not_read"],
                meta={"block_id": block.block_id, "chart": {k: v for k, v in ch.items() if k != "ocr_lines"},
                      "heading_chain": hc})
 
@@ -539,6 +539,43 @@ def visual_chunks(ticket_id, part_id, part_sha, doc, page, charts: list[Chunk]) 
     return out
 
 
+CHART_NOTE = ("names and numbers found on the page; which number belongs to which name was read by a local model and "
+              "held against positions and colours")
+MEASURED_NOTE = "no number is printed at the bars or lines: measured against the scale of the chart, approximate"
+
+
+def chart_values_chunk(ticket_id, part_id, part_sha, doc, page, block, chart: Chunk, heading_chain=None) -> Chunk | None:
+    """The values of a chart whose reading the page confirms, one line per period or group."""
+    m = block.chart["checked"] if block.chart and "checked" in block.chart else None
+    if m is None:
+        return None
+    title = block.chart["caption"] or next((l["text"] for l in block.chart["ocr_lines"] if re.search(r"[^\W\d_]{3}", l["text"])), "")
+    several = len(m["series"]) > 1
+    lines = [f"Chart values on {_page_ref(page)} ({MEASURED_NOTE if m['how'] == 'measured' else CHART_NOTE}).",
+             f"Chart: {' '.join(title.split())}"]
+    for r in m["rows"]:
+        # one name that the colours do not confirm is settled by the others; two are not
+        open_ = [s for s, v in zip(m["series"], r["values"]) if v is not None and not v["sure"]]
+        got = [f"{s} = {v['text']}" if several else v["text"] for s, v in zip(m["series"], r["values"]) if v is not None and v["how"] != "not found"]
+        gone = [s for s, v in zip(m["series"], r["values"]) if v is not None and v["how"] == "not found"]
+        ln = f"{r['name']}: " + ("; ".join(got) or "no value read")
+        if r["beside"]:
+            ln += f" (also printed there: {', '.join(r['beside'])})"
+        if gone:
+            ln += f" (a value of {', '.join(gone)} could not be found on the page)"
+        if several and len(open_) > 1:
+            ln += f" (not certain which of these is which: {', '.join(open_)})"
+        lines.append(ln)
+    if m["left_over"]:
+        lines.append("Numbers in the figure that belong to none of these: " + ", ".join(m["left_over"]))
+    hc = list(heading_chain or [])
+    return _mk(ticket_id, part_id, part_sha, f"{block.block_id}:chart_values", kind=K_FIGURE_TEXT,
+               text="\n".join(([("Section: " + " > ".join(hc))] if hc else []) + lines), provenance=block.provenance,
+               document_key=doc.document_key, page=page, bbox=block.bbox, quality_class=None,
+               flags=["approximate"], meta={"label": "chart values", "note": CHART_NOTE, "mode": "chart",
+                                            "heading_chain": hc, "source_chunk_id": chart.chunk_id})
+
+
 def figure_text_chunk(ticket_id, part_id, part_sha, doc, page, block, chart: Chunk,
                       heading_chain=None) -> Chunk | None:
     """B1: an ADDITIONAL chunk for a figure region whose OCR lines (with
@@ -547,7 +584,7 @@ def figure_text_chunk(ticket_id, part_id, part_sha, doc, page, block, chart: Chu
     ch = block.chart or {}
     if "ocr_lines" not in ch or not ch["ocr_lines"]:
         return None
-    if _read_by_lines(page, block):
+    if "checked" in ch or _read_by_lines(page, block):
         return None                      # the drawn lines and colours say it; nearest-text pairing would contradict them
     res = G.group_lines(ch["ocr_lines"], block.bbox)
     text = G.render(res, _page_ref(page), ch["region"] if "region" in ch else "?")
@@ -743,6 +780,9 @@ def document_chunks(ticket_id: str, part_id: str, part_sha: str, doc: D.Document
         if b.kind == D.KIND_CHART:
             cc = chart_chunk(ticket_id, part_id, part_sha, doc, page, b, chain())
             chunks.append(cc)
+            fc = chart_values_chunk(ticket_id, part_id, part_sha, doc, page, b, cc, chain())
+            if fc is not None:
+                chunks.append(fc)
             fc = figure_text_chunk(ticket_id, part_id, part_sha, doc, page, b, cc, chain())
             if fc is not None:
                 chunks.append(fc)

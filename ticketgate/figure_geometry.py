@@ -293,7 +293,8 @@ def _values(ls: list[dict], region, cfg: GeometryConfig) -> dict:
 
 def render(result: dict, page_ref: str, region_name: str) -> str | None:
     """The chunk text, or None when nothing was paired."""
-    gs = [g for g in result["groups"] if g["label"]]
+    # a name has letters: two numbers one above the other are two values, not a value and its name
+    gs = [g for g in result["groups"] if g["label"] and re.search(r"[^\W\d_]{2}", g["label"])]
     if not gs:
         return None
     lines = [f"Figure text, geometry-grouped, {page_ref}, region {region_name} ({NOTE}).",
@@ -305,8 +306,9 @@ def render(result: dict, page_ref: str, region_name: str) -> str | None:
             lines.append(f"{g['key']} ({g['side']}): {g['label']}")
         else:
             lines.append(f"{g['key']}: {g['label']}")
-    if result["unpaired"]:
-        lines.append("Not paired: " + " | ".join(result["unpaired"]))
+    bare = [t for g in result["groups"] if g not in gs for t in (g["key"], g["label"]) if t]
+    if result["unpaired"] or bare:
+        lines.append("Not paired: " + " | ".join(result["unpaired"] + bare))
     if "axis_ticks" in result and result["axis_ticks"]:
         lines.append("Axis scale labels (not values): " + " | ".join(result["axis_ticks"]))
     return "\n".join(lines)
