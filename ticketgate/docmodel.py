@@ -137,6 +137,7 @@ class Reading:
     arithmetic: str                 # PASS | FAIL | NOT_CHECKABLE | ...
     passes: bool | None = None      # from the selection rule, when known
     flags: list[str] = field(default_factory=list)
+    column_x: list | None = None    # x-range of each column on the page, when known
 
 
 @dataclass
@@ -157,6 +158,7 @@ class TableData:
     flags: list[str] = field(default_factory=list)
     continuation_of: str | None = None   # table_key of an earlier part, if detected
     joined: str | None = None            # why continuation_of is certain (its total was checked or not); None: only possible
+    names_from: int | None = None        # page the column names were carried over from, when this one prints none
 
 
 @dataclass
