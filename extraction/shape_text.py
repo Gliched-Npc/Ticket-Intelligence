@@ -8,11 +8,13 @@ import visual_read as V
 NUM = r"[(+\-\u2212]?\s?[£$€]?\s?\d[\d,]*(?:\.\d+)?\s?(?:%|(?:bn|m|k|million|billion)\b)?\)?"
 _YEAR = r"\b(?:19|20)\d\d\b"
 # a number with up to four more words: a unit ("9.4 weeks"), a scale ("8.3 out of 10"); a longer line is a sentence
-_PHRASE = re.compile(rf"{NUM}(?:\s?[-\u2013/]\s?{NUM})?(?:\s*[^\W\d][^\W\d]*[.,]?(?:\s?[-/]?\s?{NUM})?){{1,4}}", re.I)
+_PHRASE = re.compile(rf"{NUM}(?:\s?[-\u2013/]\s?{NUM})?(?:\s*(?:[a-z]|[^\W\d]{{2,}})[.,]?(?:\s?[-/]?\s?{NUM})?){{1,4}}", re.I)
 _SCALE = re.compile(r"(?:%|bn|m|k|thousand|million|billion|trillion|per ?cent)", re.I)
 # words that set a number against another one: such a line is never the value or the name
 _THEN = re.compile(rf"{_YEAR}|\b(?:last|previous|prior|year|yr|ago|target|plan|planned|budget|forecast|goal|from|up|down|vs|versus|compared|change|since|"
                    r"was|than|average for|benchmark|baseline|increase|decrease|rise|fall|higher|lower|more|less|fewer)\b", re.I)
+# a name that ends in one of these goes on in the next line
+_OPEN = re.compile(r"\b(?:in|of|from|to|for|by|at|on|with|per|and|against|between|since|until|the)$", re.I)
 LARGER = 1.3          # OCR boxes of one letter size differ by up to a fifth in height (letters with and without a tail)
 
 
@@ -102,6 +104,16 @@ def inside(ps, is_value):
     at = lines.index(names[0]) if names else 0
     end = at
     while names and end < len(lines) and lines[end] in names:
+        end += 1
+    # ... and a line right under it in the same letter size that is only a period ("April 2027"), or that an open end calls for
+    while names and end < len(lines) and lines[end][0] in ("beside", "text"):
+        k, t, h, top, bottom = lines[end]
+        head, _, tail = t.partition("(")
+        period = re.sub(_YEAR + r"(?:\s?[-\u2013/]\s?\d{2,4})?", "", head)
+        if not head.strip() or top - lines[end - 1][4] > 0.6 * h or max(h, lines[end - 1][2]) >= LARGER * min(h, lines[end - 1][2]) \
+                or any(ch.isdigit() for ch in period) or not _OPEN.search(lines[end - 1][1]) and (_THEN.search(period) or period == head):
+            break
+        lines[end:end + 1] = [["name", head.strip(), h, top, bottom]] + [["beside", "(" + tail, h, top, bottom]] * bool(tail)
         end += 1
     name = lines[at:end]
     rest = [l for l in lines if l is not main and not any(l is n for n in name)]

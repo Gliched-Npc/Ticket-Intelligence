@@ -177,6 +177,15 @@ def test_one_line_that_splits_joins_the_box_above_to_all_below():
     assert got == [("Board", "above", t) for t in ("Audit", "Team", "Risk")] and not d["unclear"] and not d["no_link"]
 
 
+def test_small_squares_where_a_line_meets_a_box_are_no_arrowheads():
+    p = chart({**TREE, "Post": (500, 480)}, SPLIT + [(580, 450, 580, 480)])          # the last line is 30 px long
+    for x, y in [(580, 111), (180, 390), (580, 390), (980, 390), (580, 456)]:
+        cv2.rectangle(p.img, (x - 4, y - 4), (x + 4, y + 4), (255, 255, 255), -1)
+        cv2.rectangle(p.img, (x - 4, y - 4), (x + 4, y + 4), (60, 60, 60), 1)
+    got, d = links(p)
+    assert sorted(got) == sorted([("Board", "above", t) for t in ("Audit", "Team", "Risk")] + [("Team", "above", "Post")]) and not d["unclear"]
+
+
 def test_lines_through_frames_and_behind_a_title():
     p = Page()
     p.box(60, 40, 1000, 200, "", (250, 230, 230), NAVY)

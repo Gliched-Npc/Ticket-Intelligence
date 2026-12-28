@@ -96,6 +96,50 @@ def test_a_tile_holds_a_value_with_words_a_name_and_an_earlier_year():
     assert not v["unsure"] and not v["loose"]
 
 
+def test_a_name_goes_on_with_a_period_in_the_next_line_but_not_with_an_earlier_value():
+    p = Page()
+    for i, (v, *rest) in enumerate([("31%", "Beds in use in", "May 2031"), ("7", "New wards", "in 2031-32"), ("940", "Births", "2030: 910"),
+                                    ("12", "Nurses against", "target (15)")]):
+        x = 40 + 280 * i
+        p.d.rectangle([x, 200, x + 250, 400], fill=LIGHT[0], outline=DARK[0], width=3)
+        p.text(x + 125, 245, v, 40)
+        for k, t in enumerate(rest):
+            p.text(x + 125, 300 + 24 * k, t, 20)
+    assert pairs(p)[0] == {"31%": "Beds in use in May 2031", "7": "New wards in 2031-32", "940; also printed there: 2030: 910": "Births",
+                           "12; also printed there: (15)": "Nurses against target"}
+
+
+def test_amounts_with_last_years_amount_and_no_sure_name_are_all_listed():
+    p = Page()
+    for x, v in ((200, "905"), (500, "640"), (800, "450")):
+        p.d.ellipse([x - 70, 230, x + 70, 370], fill=DARK[0])
+        p.text(x, 285, v, 26, WHITE)
+        p.text(x, 320, "(610)", 20, WHITE)
+    for x, t in ((350, "Otter"), (650, "Heron")):                  # as near to the one as to the other
+        p.text(x, 300, t)
+    got, v = pairs(p)
+    assert not got and len(v["unsure"]) == 3 and {t for t, _ in v["loose"]} == {"Otter", "Heron"}
+
+
+def test_a_frame_around_the_rings_is_no_tile_and_pale_tiles_are_found():
+    p = Page()
+    p.d.rectangle([60, 100, 1140, 500], fill=(245, 240, 235), outline=DARK[1], width=3)
+    for x, v in ((250, "10%"), (600, "42%"), (950, "8.8%")):
+        p.disc(x, 300, 80, DARK[1], v, 12)
+    p.text(425, 460, "Crew", 20)
+    p.lines[-1]["score"] = 0.9
+    p.text(1060, 130, "8", 30)
+    p.lines[-1]["score"] = 0.2                                     # an icon read as a number
+    v = pairs(p)[1]
+    assert not any(i["value"].startswith("8 ") or i["value"] == "8" for i in v["items"]) and len(v["items"]) + len(v["unsure"]) == 3
+    p = Page()
+    for i, (v, t) in enumerate((("24,870", "Crossings"), ("9.4 weeks", "Longest wait"), ("742", "Crew"))):
+        p.d.rounded_rectangle([60 + 370 * i, 200, 390 + 370 * i, 420], 16, fill=(236, 243, 240))
+        p.text(80 + 370 * i, 250, v, 40, anchor="lm")
+        p.text(80 + 370 * i, 310, t, 20, anchor="lm")
+    assert pairs(p, 3)[0] == {"24,870": "Crossings", "9.4 weeks": "Longest wait", "742": "Crew"}
+
+
 def test_a_tile_with_two_values_of_one_size_is_listed_not_guessed():
     got, v = pairs(tiles([[("310", 30), ("Beds", 18)], [("22", 30), ("Wards", 18)], [("14", 30), ("19", 30), ("Theatres", 18)]]))
     assert got == {"310": "Beds", "22": "Wards"} and [t for t, _ in v["loose"]] == ["14 19 Theatres"]

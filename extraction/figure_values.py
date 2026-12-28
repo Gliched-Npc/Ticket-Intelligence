@@ -179,6 +179,8 @@ def _joined(img, lines, anchors, names, others, unit):
 
 
 def values(img, bs, lines):
+    # a line more likely misread than not (an icon taken for "8") is no value and no name; the page text still has it
+    lines = [l for l in lines if "score" not in l or l["score"] >= 0.5]
     ps = _pieces(lines)
     shapes = _shapes(img, bs, ps)
     if len(shapes) < 3:
@@ -195,6 +197,10 @@ def values(img, bs, lines):
             texts[min(held, key=lambda k: V._area(shapes[k]))].append(p)
         else:
             out_ps.append(p)
+    for k, s in enumerate(shapes):                      # a frame around several shapes with a text is no tile
+        if texts[k] and sum(bool(texts[o]) and V._holds(s, x) for o, x in enumerate(shapes) if o != k) > 1:
+            out_ps += texts[k]
+            texts[k] = []
     items, bare, spent, unread = [], [], set(), []      # named inside their shape; shapes that hold only a value
     for k, inside in enumerate(texts):
         inside.sort(key=lambda p: (p["box"][1] + p["box"][3], p["box"][0]))
@@ -269,8 +275,9 @@ def values(img, bs, lines):
         for i in items:
             i["name"], i["how"] = meaning[id(i)], "by the colour key"
         meaning, sure = {}, True
-    nums = [re.sub(r"(?<=\d)\s+[^\W\d].*", "", i["value"]) for i in items]
-    if not any(i["name"] for i in items) and 2 * sum(_is_value(i["value"]) for i in items) < len(items):
+    main = [i["value"].split("; also printed there")[0] for i in items]
+    nums = [re.sub(r"(?<=\d)\s+[^\W\d].*", "", v) for v in main]
+    if not any(i["name"] for i in items) and 2 * sum(map(_is_value, main)) < len(items):
         return None                                     # "4 Mill Lane": numbers in words, none of them the value of anything
     if not items or len(items) + len(unread) < 3 or len({i["shape"] for i in items} | {k for k, _ in unread}) < 3 and sure or \
             all(v.isdigit() for v in nums) and sorted(map(int, nums)) == list(range(min(map(int, nums)), min(map(int, nums)) + len(nums))):

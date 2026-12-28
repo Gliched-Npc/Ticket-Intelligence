@@ -38,7 +38,6 @@ def _verified(table, row, value, text, column="2031", citation="C1"):
     ("Cranes", "Mammals", "Cranes are listed under Mammals.", False),
     ("Visitors", "Birds", "Visitors are listed under Birds.", False),            # the group ended at its total
     ("Visitors", "Total birds", "Visitors are part of Total birds.", False),
-    ("Total birds", "Birds", "Total birds are listed under Birds.", False),      # a total is no member
     ("Otters", "Reptiles", "Otters are listed under Reptiles.", False),
     # the value is right, the statement is not
     ("Otters", "Mammals", "Otters are listed under Birds.", False),

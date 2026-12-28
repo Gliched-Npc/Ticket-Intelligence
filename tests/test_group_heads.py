@@ -15,7 +15,7 @@ from ticketgate import group_heads as H
 
 
 def _cells(raws):
-    return [None if r is None else dict(zip(("raw", "kinds", "value"), (r, *D.parse_number(r)))) for r in raws]
+    return [None if r is None else dict(zip(("raw", "kinds", "value"), (r, (["year"] if r.isdigit() and len(r) == 4 else []) + D.parse_number(r)[0], D.parse_number(r)[1]))) for r in raws]
 
 
 def _line(text, x0, x1, y):

@@ -252,7 +252,8 @@ def head(net, raw, b, side, at, pad):
         line = rows[k + 4:k + 12]
         mid = np.mean(np.nonzero(line)[1]) if line.any() else HEAD
         left, right = mid - lo[k], hi[k] - mid
-        if half <= 0.8 * wide[k] and wide[tip] <= 0.75 * wide[k] and min(left, right) >= 0.5 * max(left, right) > 0:
+        # between tip and base it is wider than the line: a square at the far end of a short line is not
+        if half <= 0.8 * wide[k] and half - width >= 0.2 * (wide[k] - width) and wide[tip] <= 0.75 * wide[k] and min(left, right) >= 0.5 * max(left, right) > 0:
             return True
         break
     return None if wide[tip:tip + HEAD].max() > max(width + 3, 1.8 * width) else False

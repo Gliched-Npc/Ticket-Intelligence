@@ -545,7 +545,7 @@ def diagram(img, bs, lines):
             continue
         head = {j: L.head(n, raw, nodes[j], *next(iter(s.items())), PAD) for j, s in n["boxes"].items()}
         root = min(js, key=lambda j: (nodes[j]["y0"], nodes[j]["x0"])) if len(js) == 2 else _tree(n, nodes)
-        if len(js) > 2 and any(h is not False for h in head.values()):       # lines that join: all lead to the one arrowhead, or one to all
+        if len(js) > 2 and True in head.values():    # lines that join: all lead to the one arrowhead, or one to all; without one the shape says it
             to, start = ([j for j in js if head[j] is v] for v in (True, False))
             one = to if len(to) == 1 else start if len(start) == 1 else [None]
             root = one[0] if len(to) + len(start) == len(js) and (not n["cross"] or one[0] == root) else None
@@ -651,7 +651,8 @@ def read(img, lines):
     """img: RGB array of the upright page; lines: its OCR lines. Only the layouts that were found."""
     import strips                        # it uses the helpers above
     bs = find_boxes(img, lines)
-    areas = bs + L.shapes(img, bs, EDGE)
+    areas = bs + [dict(a, text=" ".join(l["text"] for l in lines if _holds(a, dict(zip(("x0", "y0", "x1", "y1"), l["box"])))))
+                  for a in L.shapes(img, bs, EDGE)]
     names = _names(bs, lines)            # by word: one OCR line can run over a label and its event
     found = {"colour_matrix": colour_matrix(bs, lines), "blocks": blocks(bs),
              "timeline": timeline(img, [dict(b, text=names[i] if i in names else "") for i, b in enumerate(bs)], lines)
@@ -664,5 +665,5 @@ def read(img, lines):
         found["diagram"] = diagram(img, areas, lines)
     if not any(found.values()):
         import figure_values             # it uses the helpers above
-        found["values"] = figure_values.values(img, bs, lines)
+        found["values"] = figure_values.values(img, bs, lines) or figure_values.values(img, areas, lines)     # pale tiles too
     return {k: v for k, v in found.items() if v}
