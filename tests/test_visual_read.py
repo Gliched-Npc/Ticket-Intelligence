@@ -25,9 +25,10 @@ FOUND = {
 
 
 @pytest.mark.skipif(not os.path.isfile(PADDLE), reason="OCR venv not installed")
-def test_reader_on_drawn_pages():
-    r = subprocess.run([PADDLE, "-I", os.path.join(ROOT, "extraction", "test_visual_read.py")],
-                       capture_output=True, text=True, timeout=120)
+@pytest.mark.parametrize("script", ["test_visual_read.py", "test_shape_values.py"])
+def test_reader_on_drawn_pages(script):
+    r = subprocess.run([PADDLE, "-I", os.path.join(ROOT, "extraction", script)],
+                       capture_output=True, text=True, timeout=300)
     assert r.returncode == 0, r.stdout + r.stderr
 
 
@@ -125,6 +126,25 @@ def test_values_without_a_sure_name_are_said_with_their_place(tmp_path):
     got, _ = _build(tmp_path, _values([], [["44", "upper left of the page"]]))
     text = "\n".join(c.text for c in got)
     assert "Value without a sure name, upper left of the page: 44; the figure says:" in text
+
+
+def test_values_and_names_without_a_partner_are_both_stored(tmp_path):
+    v = _values([{"name": "Ferry", "value": "9.4 weeks", "how": "in one shape", "key": None}], [["44", "upper left of the page"]])
+    v["values"]["loose"] = [["Dry dock", "upper left of the page"]]
+    text = "\n".join(c.text for c in _build(tmp_path, v)[0])
+    assert "Ferry: 9.4 weeks" in text and "upper left of the page: 44" in text
+    assert "Words whose value is not certain, upper left of the page: Dry dock" in text
+
+
+def test_coloured_cells_with_a_text_are_stored_row_by_row(tmp_path):
+    t = {"key": [{"colour": "light green", "meaning": "On track"}, {"colour": "light red", "meaning": "Late"}],
+         "rows": [{"row": ["Slipway"], "cells": [["Spring", "94%", "On track"], ["Summer", "", "Late"]], "unclear": False},
+                  {"row": ["Cranes"], "cells": [["Spring", "-", "Late"], ["Summer", "7%", "no colour"]], "unclear": True}],
+         "loose": ["Harbour"], "above": ["2031"], "bbox": [100, 400, 600, 900]}
+    got, _ = _build(tmp_path, {"colour_table": t})
+    assert len(got) == 2 and "Row: Slipway\nSpring: 94% (On track)\nSummer: no text read (Late)\n" in got[0].text
+    assert "Row: Cranes (unclear whether this is the whole name of the row)\nSpring: - (Late)\nSummer: 7% (no colour)" in got[1].text
+    assert all("Harbour" in c.text and "2031" in c.text and "light green = On track" in c.text for c in got)
 
 
 def test_a_word_that_lost_its_first_sign_is_flagged_not_changed():

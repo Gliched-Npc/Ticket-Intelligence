@@ -1,10 +1,11 @@
 """What colours, boxes and drawn lines mean on a page image. Geometry only: no model, nothing sent anywhere.
-Runs in .venv-paddle (needs OpenCV), called by stage1_worker with the upright page and its OCR lines. Five layouts:
+Runs in .venv-paddle (needs OpenCV), called by stage1_worker with the upright page and its OCR lines. Six layouts:
   colour_matrix  coloured empty table cells, matched to a colour key printed on the page
   timeline       events hanging on one vertical line of labels: which label each event belongs to
   blocks         a chart of touching coloured blocks whose size follows the printed value
   diagram        boxes joined by drawn lines: which box is above, beside or leads to which
   values         bubbles, tiles or rings with a value each, and the name of each value (figure_values)
+  colour_table   a table whose cells hold a text and a colour of the key (colour_table)
 A layout that does not clearly fit is left out, never guessed."""
 import colorsys, re
 import cv2
@@ -598,6 +599,10 @@ def read(img, lines):
     """img: RGB array of the upright page; lines: its OCR lines. Only the layouts that were found."""
     bs = find_boxes(img, lines)
     found = {"colour_matrix": colour_matrix(bs, lines), "timeline": timeline(img, bs, lines), "blocks": blocks(bs)}
+    import colour_table                  # it uses the helpers above
+    if not found["colour_matrix"] and lines:                             # a key of swatches smaller than any cell
+        found["colour_matrix"] = colour_matrix(bs + colour_table.swatches(img, bs, lines), lines)
+    found["colour_table"] = colour_table.table(img, bs, lines)
     if not any(found.values()):
         found["diagram"] = diagram(img, bs, lines)
     if not any(found.values()):

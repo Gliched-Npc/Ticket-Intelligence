@@ -374,7 +374,8 @@ def _read_by_lines(page: D.Page, block: D.Block) -> bool:
     b = block.bbox
     return bool(page.visual and b) and any(
         k in page.visual and _shared(page.visual[k]["bbox"], b) >= 0.5 * (b[2] - b[0]) * (b[3] - b[1])
-        for k in ("timeline", "blocks", "values") if k != "values" or ("values" in page.visual and page.visual[k]["items"]))
+        for k in ("timeline", "blocks", "values", "colour_table") if k != "values" or ("values" in page.visual and (
+            page.visual[k]["items"] or "loose" in page.visual[k] and page.visual[k]["loose"])))
 
 
 def _parts(lines: list[str], limit: int = 2800) -> list[list[str]]:
@@ -491,6 +492,15 @@ def visual_chunks(ticket_id, part_id, part_sha, doc, page, charts: list[Chunk]) 
                 cols = [c for c, t in r["cells"] if t == meaning]
                 lines.append(f"{meaning}: first {cols[0]}, last {cols[-1]}; coloured columns: " + ", ".join(cols))
             add("colour_matrix", i, lines + [key], m["bbox"])
+    if "colour_table" in v:
+        m = v["colour_table"]
+        key = "Colour key: " + "; ".join(f"{k['colour']} = {k['meaning']}" for k in m["key"])
+        extra = [f"Printed above several columns: {' | '.join(m['above'])}"] * bool(m["above"]) + [
+            f"Printed above or beside the row names, for which rows is unclear: {' | '.join(m['loose'])}"] * bool(m["loose"])
+        for i, r in enumerate(m["rows"]):
+            add("colour_table", i, [f"Coloured table row on {ref} ({VISUAL_NOTE}).", "Row: " + " | ".join(r["row"])
+                + " (unclear whether this is the whole name of the row)" * r["unclear"]] + [
+                f"{c}: {t or 'no text read'} ({meaning})" for c, t, meaning in r["cells"]] + extra + [key], m["bbox"])
     if "timeline" in v:
         add("timeline", 0, [f"Timeline on {ref} ({VISUAL_NOTE})."] + [
             f"{t['label']}: {e}" for t in v["timeline"]["labels"] for e in t["events"]], v["timeline"]["bbox"])
@@ -505,7 +515,8 @@ def visual_chunks(ticket_id, part_id, part_sha, doc, page, charts: list[Chunk]) 
         says = "; the figure says: " + " | ".join(f'"{t}"' for t in m["says"]) if m["says"] else ""
         given = {x for r in v["kpis"] for _, x in r["values"]} if "kpis" in v else set()
         lines = [f"{i['name']}{' (' + i['key'] + ', by the colour key)' if i['key'] else ''}: {i['value']} ({i['how']}{says})"
-                 for i in m["items"]] + [f"Value without a sure name, {where}: {x}{says}" for x, where in m["unsure"] if x not in given]
+                 for i in m["items"]] + [f"Value without a sure name, {where}: {x}{says}" for x, where in m["unsure"] if x not in given] + [
+                 f"Words whose value is not certain, {where}: {t}" for t, where in (m["loose"] if "loose" in m else [])]
         for i, part in enumerate(_parts(lines) if lines else []):
             add("values", i, [f"Values of a figure on {ref} ({VISUAL_NOTE})."] + part, m["bbox"])
     for i, r in enumerate(v["kpis"] if "kpis" in v else []):
