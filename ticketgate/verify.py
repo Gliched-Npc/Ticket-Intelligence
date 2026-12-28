@@ -49,6 +49,7 @@ from ticketgate import claimcheck as CC
 from ticketgate import completeness as CP
 from ticketgate import docmodel as D
 from ticketgate import ragstore as R
+from ticketgate import rowgroup as RG
 from ticketgate.lanes import FLAG_PREFIX as AMBER_FLAG_PREFIX
 
 FLAG_LOW_CONF = "low-confidence source reading"
@@ -1052,6 +1053,13 @@ def _check_cell(cl: dict, ch: dict, ctx: _Ctx, value_raw: str, rec: dict) -> Non
             and CC.states_structure(cl, cell, row):
         rec["notes"] = (rec["notes"] if "notes" in rec else []) + [
             f"{value_raw!r} is what the table prints for this cell (its column, row, period or unit), not its number"]
+        return
+    # a repeated row name in a cited whole table does not say which of the rows is meant
+    if "value_type" in cl and cl["value_type"] == "text" and len(matched) == 1 and not is_dash(value_raw) \
+            and not _cell_matches_value(cell, value_raw, v) and D.table_id(row) in ctx.rows_by_table \
+            and RG.states_group(cl, cell, row, ctx.rows_by_table[D.table_id(row)]):
+        rec["notes"] = (rec["notes"] if "notes" in rec else []) + [
+            f"{value_raw!r} is the group this row stands in (the heading above it or the total below it), not its number"]
         return
     if is_dash(cell["raw"]):
         rec["dash_cell"] = True
