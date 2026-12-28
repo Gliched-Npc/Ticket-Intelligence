@@ -1281,7 +1281,7 @@ class FrozenRunAdapter:
             for n, (pt, pmeta, plines, pbox) in enumerate(parts, 1):
                 table = self._table(phys, pt, pmeta, sel_by[key] if len(parts) == 1 else
                                     {"class": "unresolved: both fail", "selected": None},
-                                    sum_by[key] if key in sum_by else None, sel)
+                                    sum_by[key] if key in sum_by else None, sel, plines)
                 if len(parts) > 1:
                     _choose_part_reading(table, n, len(parts))
                 elif _heading_line_again(plines):
@@ -1337,7 +1337,7 @@ class FrozenRunAdapter:
                        provenance=D.PROV_TEXT_LAYER if text_layer else D.PROV_OCR,
                        words=_words(lines), flags=flags, score=score)
 
-    def _table(self, phys, t, meta, sel_entry, sum_entry, sel) -> D.TableData:
+    def _table(self, phys, t, meta, sel_entry, sum_entry, sel, lines=()) -> D.TableData:
         readings: dict[str, D.Reading] = {}
         s1 = t["stage1"]
         rb = meta["rebuild"] if meta is not None and "rebuild" in meta else None
@@ -1389,6 +1389,8 @@ class FrozenRunAdapter:
             if head and 0 < body_w < n2:
                 head = _fit_header_to_body(head, body_w)
                 n2 = body_w              # the cut columns hold no body value
+            body, moved = _names_beside_their_rows(rows2[head_n:], lines)
+            flags += moved
             cols2: list[str | None] = [None] * n2
             starts: set[int] = set()    # columns where a row above starts a cell
             for cells in head:
@@ -1408,7 +1410,7 @@ class FrozenRunAdapter:
             r2 = D.Reading(name="stage2", reader=s2["reader"], provenance=D.PROV_STAGE2,
                            columns=cols2, label_header=lh,
                            headers_complete=n2 > 0 and all(bool(c) for c in cols2),
-                           rows=[_row(r, n2, stage=2) for r in rows2[head_n:]],
+                           rows=[_row(r, n2, stage=2) for r in body],
                            arithmetic=s2["arithmetic"]["status"])
             if "stage2" in sel_entry:
                 r2.passes = sel_entry["stage2"]["passes"]
@@ -1554,6 +1556,75 @@ def _printed_lines(lines: list[dict]) -> list[list[dict]]:
     return [sorted(x, key=lambda l: l["box"][0]) for x in out]
 
 
+def _printed_words(lines: list[dict]) -> list[tuple[str, list[float]]]:
+    """The word tokens of these lines with the box of their word, in the order given."""
+    return [(tok, w["box"]) for l in lines for w in (l["words"] if "words" in l and l["words"] else [l]) for tok in _tokens(w["text"])]
+
+
+def _found(want: list[str], words: list[tuple[str, list[float]]], at: int = 0) -> tuple[int, list[float]] | None:
+    """Where these tokens stand one after the other: the index after the last, and the box around them."""
+    hit = next((i for i in range(at, len(words) - len(want) + 1) if [t for t, _ in words[i:i + len(want)]] == want), None) if want else None
+    if hit is None:
+        return None
+    boxes = [b for _, b in words[hit:hit + len(want)]]
+    return hit + len(want), [min(b[0] for b in boxes), min(b[1] for b in boxes), max(b[2] for b in boxes), max(b[3] for b in boxes)]
+
+
+def _names_beside_their_rows(rows: list[dict], lines: list[dict]) -> tuple[list[dict], list[str]]:
+    """A total row whose name stands in the second column is named by it. If the reader gave that row the name printed
+    in the first column beside the row below, the name goes back there; if its place is not certain it is left off.
+    Only a total row is checked: with any other row the same picture can be one name for several rows."""
+    def total(r: dict) -> int | None:
+        """The column of the total's name."""
+        k = next((i for i, c in enumerate(r["reading_by_x"]) if c is not None and c["raw"]), None)
+        return k if k is not None and re.match(r"total\b", r["reading_by_x"][k]["raw"], re.I) \
+            and any(c is not None and c["value"] is not None for c in r["reading_by_x"][k + 1:]) else None
+
+    def middle(b: list[float]) -> float:
+        return (b[1] + b[3]) / 2
+    rows, flags = [dict(r) for r in rows], []
+    suspects = [i for i, r in enumerate(rows[:-1]) if r["label"] and not rows[i + 1]["label"] and total(r) is not None]
+    printed = _printed_lines(lines) if suspects else []
+    at, n = [], 0                        # per row with values: its printed line; all or nothing, else a row could take the next one's
+    for r in rows if suspects else []:
+        values = [_tokens(c["raw"]) for c in r["reading_by_x"] if c is not None and c["value"] is not None]
+        if any(values):
+            while n < len(printed) and not all(_found(v, _printed_words(printed[n])) for v in values if v):
+                n += 1
+            n += 1
+        at.append(n - 1 if any(values) and n <= len(printed) else None)
+    sure = n <= len(printed)
+    for i in suspects:
+        r, below = rows[i], rows[i + 1]
+        beside = None                    # 0: on the total row, 1: on the row below, None: not certain
+        if sure and at[i] is not None and at[i + 1] is not None:
+            name = _tokens(r["reading_by_x"][total(r)]["raw"])
+            y = [middle(_found(next(v for c in x["reading_by_x"] if c is not None and c["value"] is not None
+                                    and (v := _tokens(c["raw"]))), _printed_words(printed[k]))[1]) for x, k in ((r, at[i]), (below, at[i + 1]))]
+            tall = statistics.median(l["box"][3] - l["box"][1] for l in lines)
+            start = _found(name[:2], [w for x in printed for w in _printed_words(x) if abs(middle(w[1]) - y[0]) <= tall])
+            column = [w for x in printed for w in _printed_words(x) if w[1][2] <= start[1][0] and w[1][3] > y[0] - 2 * tall] if start else []
+            hit = _found(_tokens(r["label"]), column)
+            if hit and not _found(_tokens(r["label"]), column, hit[0]):
+                b = hit[1]
+                near = [k for k in (0, 1) if abs(middle(b) - y[k]) <= tall / 2]
+                beside = near[0] if len(near) == 1 else None
+        if beside == 0:
+            continue
+        if beside == 1:
+            below["label"] = r["label"]
+            flags.append(f"row name {r['label']!r} moved from a total row to the row below, beside which it is printed")
+        else:
+            flags.append(f"row name {r['label']!r} left off: it is not certain which row it stands beside")
+        r["label"] = ""
+    for r in rows:
+        k = total(r) if not r["label"] else None
+        if k is not None:
+            r["label"] = r["reading_by_x"][k]["raw"]
+            r["reading_by_x"] = [None if j == k else c for j, c in enumerate(r["reading_by_x"])]
+    return rows, flags
+
+
 def _heading_line_again(lines: list[dict]) -> bool:
     printed = [_tokens(" ".join(l["text"] for l in x)) for x in _printed_lines(lines)]
     return bool(printed) and len(printed[0]) > 2 and printed[0] in printed[1:]
@@ -1561,16 +1632,13 @@ def _heading_line_again(lines: list[dict]) -> bool:
 
 def _heading_names(cells: list[dict | None], heading: list[list[dict]], ranges: list, columns: list[int]) -> list[str | None]:
     """The heading printed over each column (its x-range); None where that is not certain."""
-    words = [(tok, w["box"]) for x in heading for l in x
-             for w in (l["words"] if "words" in l and l["words"] else [l]) for tok in _tokens(w["text"])]
+    words = _printed_words([l for x in heading for l in x])
     spans, at = [], 0
     for c in cells:
-        want = _tokens(c["raw"]) if c is not None and c["raw"] else []
-        hit = next((i for i in range(at, len(words) - len(want) + 1)
-                    if [t for t, _ in words[i:i + len(want)]] == want), None) if want else None
+        hit = _found(_tokens(c["raw"]) if c is not None and c["raw"] else [], words, at)
         if hit is not None:
-            at = hit + len(want)
-            spans.append((min(b[0] for _, b in words[hit:at]), max(b[2] for _, b in words[hit:at]), c["raw"]))
+            at = hit[0]
+            spans.append((hit[1][0], hit[1][2], c["raw"]))
     names = []
     for k in columns:
         over = [s for s in spans if k < len(ranges) and min(s[1], ranges[k][1]) > max(s[0], ranges[k][0])]

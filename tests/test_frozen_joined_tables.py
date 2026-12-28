@@ -247,3 +247,68 @@ def test_columns_that_do_not_add_up_are_flagged_not_trusted():
 
 def test_other_headings_lower_down_do_not_split():
     assert len(_split(second_head=(("In £m", 0, 20), ("Gross", 40, 100), ("Net", 110, 170)))) == 1
+
+
+# -- row names and group headings against the printed positions -----------------------
+
+def _stage2(rows, lines, ranges=()):
+    """The table built from these stage-2 rows and printed lines."""
+    t = {"table_id": 0, "title": None, "unit": {"unit": None, "raw": None, "source": None},
+         "decision": {"decision": "d", "triggered": []}, "stage1": {"reader": "s1", "rows": None, "arithmetic": None},
+         "stage2": {"reader": "s2", "rows": [{"label": r[0], "reading_by_x": _cells(r[1:])} for r in rows],
+                    "arithmetic": {"status": "PARTIAL"}, "unresolved": False, "row_check": []}}
+    return A.FrozenRunAdapter("unused")._table(1, t, {"rebuild": {"column_x_ranges": [list(x) for x in ranges]}},
+                                               {"class": "stage 2 selected", "selected": "stage2"}, None, {"rule": "r"}, lines)
+
+
+PLANT = ("Plant", "What it does", "May 2031", "May 2030")
+X2, V1, V2 = (60, 150), (200, 220), (240, 260)
+
+
+def _plants(*rows):
+    """Rows of (y, name or None, text or None, value, value); the name and the text may be lists of (line y, text)."""
+    lines = _line(0, ("Plant", 0, 30), ("What it does", *X2), ("May 2031", *V1), ("May 2030", *V2))
+    for y, name, text, a, b in rows:
+        for part, x in ((name, (0, 50)), (text, X2)):
+            for py, s in part if isinstance(part, list) else [(y, part)] if part else []:
+                lines += _line(py, (s, *x))
+        lines += _line(y, (a, *V1), (b, *V2))
+    return lines
+
+
+def test_a_name_read_one_row_too_high_goes_back_to_its_row():
+    lines = _plants((20, "North mill", "Grinds.", "7", "8"), (40, None, "Total for mills", "7", "8"),
+                    (72, [(66, "Gizmo"), (78, "works")], [(60, "Builds gizmos"), (72, "and widgets"), (84, "all day.")], "1,640", "240"),
+                    (100, None, "Total for works", "1,640", "240"))
+    t = _stage2([PLANT, ("North mill", "Grinds.", "7", "8"), ("Gizmo works", "Total for mills", "7", "8"),
+                 ("", "Builds gizmos and widgets all day.", "1,640", "240"), ("", "Total for works", "1,640", "240")], lines)
+    assert _rows(t) == [("North mill", "Grinds.", "7", "8"), ("Total for mills", None, "7", "8"),
+                        ("Gizmo works", "Builds gizmos and widgets all day.", "1,640", "240"),
+                        ("Total for works", None, "1,640", "240")]
+    assert any("Gizmo works" in f for f in t.flags)
+
+
+def test_a_name_whose_place_is_not_certain_is_left_off_and_said():
+    rows = [PLANT, ("Gizmo works", "Total for mills", "7", "8"), ("", "Builds gizmos.", "16", "24")]
+    for lines in (_plants((40, None, "Total for mills", "7", "8"), (90, [(65, "Gizmo works")], "Builds gizmos.", "16", "24")),
+                  _plants((40, None, "Total for mills", "7", "8"), (90, "Gizmo works", "Builds gizmos.", "1b", "24"))):
+        t = _stage2(rows, lines)
+        assert _rows(t) == [("Total for mills", None, "7", "8"), ("", "Builds gizmos.", "16", "24")]
+        assert any("'Gizmo works'" in f and "not certain" in f for f in t.flags)
+
+
+def test_names_that_are_right_stay():
+    # a name printed on the total row itself, also when it is wrapped
+    rows = [PLANT, ("Gizmo works", "Total for mills", "7", "8"), ("", "Builds gizmos.", "16", "24")]
+    for name in ("Gizmo works", [(34, "Gizmo"), (46, "works")]):
+        t = _stage2(rows, _plants((40, name, "Total for mills", "7", "8"), (90, None, "Builds gizmos.", "16", "24")))
+        assert _rows(t) == [tuple(r) for r in rows[1:]] and not t.flags
+    rows[1] = ("Total works", *rows[1][1:])
+    t = _stage2(rows, _plants((40, "Total works", "Total for mills", "7", "8"), (90, None, "Builds gizmos.", "16", "24")))
+    assert _rows(t)[0][0] == "Total works" and not t.flags
+    # one name for three rows, printed beside the middle one; a wrapped name on its own row
+    rows = [PLANT, ("Gizmo works", "Builds.", "7", "8"), ("", "Paints.", "16", "24"), ("", "Packs.", "3", "4"),
+            ("Old mill", "Grinds.", "5", "6")]
+    t = _stage2(rows, _plants((40, None, "Builds.", "7", "8"), (60, "Gizmo works", "Paints.", "16", "24"),
+                              (80, None, "Packs.", "3", "4"), (110, [(104, "Old"), (116, "mill")], "Grinds.", "5", "6")))
+    assert _rows(t) == [tuple(r) for r in rows[1:]] and not t.flags
