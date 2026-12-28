@@ -15,6 +15,7 @@ import re
 import time
 
 from ticketgate import answer as A
+from ticketgate import asked as K
 from ticketgate import facts as F
 from ticketgate import llm as L
 from ticketgate import quality as QI
@@ -22,6 +23,9 @@ from ticketgate import verify as V
 
 FALLBACK_RULE = ("\n8. You are a fallback model working with reduced evidence: when the evidence does not "
                  "clearly support an answer, abstain rather than guess.")
+
+
+FLAG_UNLISTED = "the latest message also asks this, and it is not answered here: "
 
 
 class AnsweringError(Exception):
@@ -326,15 +330,17 @@ def run(*, conn, user_id: str, ticket_id: str, retriever, client: L.LLMClient,
     t0 = time.perf_counter()
     res = client.call("extract", A.SYSTEM_EXTRACT, A.EXTRACT_SCHEMA, _extract_prompt_fn(thread, None))
     calls.append(_call_info(res, "extract"))
-    ext, parse_problem = _parse_extract(res.text, thread)
-    if parse_problem or ext.problems:
+    ext, parse_problem = _parse_extract(res.text, thread, unlisted=earlier_questions == "skip")
+    # a typed question is known without the model: only a reply that cannot be read is worth asking again
+    typed = A.typed_message(thread) is not None and K.pointer(A.typed_message(thread)["text"]) is None
+    if parse_problem or (ext.problems and not typed):
         note = ("Your previous output had these problems; output a corrected JSON object:\n- "
                 + "\n- ".join(([parse_problem] if parse_problem else []) + ext.problems[:30]))
         log(f"extraction: {len(ext.problems) + bool(parse_problem)} problems; one repair call")
         res2 = client.call("extract_repair", A.SYSTEM_EXTRACT, A.EXTRACT_SCHEMA,
                            _extract_prompt_fn(thread, note))
         calls.append(_call_info(res2, "extract_repair"))
-        ext2, parse_problem2 = _parse_extract(res2.text, thread)
+        ext2, parse_problem2 = _parse_extract(res2.text, thread, unlisted=earlier_questions == "skip")
         if parse_problem2 is None and ext2.questions and (
             parse_problem is not None
             or not ext.questions
@@ -342,8 +348,12 @@ def run(*, conn, user_id: str, ticket_id: str, retriever, client: L.LLMClient,
             or (len(ext2.problems) == len(ext.problems) and len(ext2.questions) >= len(ext.questions))
         ):
             ext, parse_problem = ext2, None
+    unlisted = []
     if earlier_questions == "skip":
+        unlisted = A.unlisted_requests(ext.questions, thread)
         ext.questions, ext.earlier = A.select_questions(ext.questions, thread)
+    if unlisted:
+        log(f"extraction: {len(unlisted)} request(s) of the latest message could not be taken up as questions")
     if ext.earlier:
         log(f"extraction: {len(ext.earlier)} question(s) from earlier messages not answered separately: "
             + ", ".join(q["qid"] for q in ext.earlier))
@@ -695,12 +705,14 @@ def run(*, conn, user_id: str, ticket_id: str, retriever, client: L.LLMClient,
             return chart_reader.read_back(ids, chunks)
     rb = V.readback(conn, user_id, ticket_id, retriever.build_id, pack, answers, read_derived=read_derived)
     QI.flag_answers(answers, quality_issues or [], chunks)
+    for a in answers if unlisted else []:
+        a["flags"].append(FLAG_UNLISTED + "; ".join(f'"{s[:160]}"' for s in unlisted))
     tick("verify_readback", t0)
     times["answering_total"] = round(time.perf_counter() - t_all, 3)
     combined_prompt_sha = L.sha256_text(prompts_used[0]) if len(prompts_used) == 1 else L.sha256_text("\n---\n".join(prompts_used))
     return {"thread": thread, "extraction": {"questions": ext.questions, "instructions": ext.instructions,
                                              "dropped": ext.dropped, "problems": ext.problems,
-                                             "earlier_questions": ext.earlier},
+                                             "earlier_questions": ext.earlier, "unlisted_requests": unlisted},
             "retrieval": retrieval, "pack": pack, "prompt_sha256": combined_prompt_sha,
             "answers": answers, "schema_status": schema_status, "readback": rb, "calls": calls,
             "answer_model": ({"provider": final_res.provider, "model": final_res.model,
@@ -824,16 +836,19 @@ def _picked_answers(client, questions: list[dict], ranked: dict, chunks: dict, t
     return answers, why
 
 
-def _parse_extract(text: str, thread):
+def _parse_extract(text: str, thread, unlisted: bool = False):
     try:
         obj = A.parse_json(text)
     except (json.JSONDecodeError, ValueError) as exc:
-        return A.Extraction([], [], []), f"output is not JSON ({exc})"
+        return A.Extraction(A.typed_questions([], thread), [], []), f"output is not JSON ({exc})"
     # the other row names only help the search: missing or malformed ones are no reason to ask again
     errs = [e for e in A.schema_errors(obj, A.EXTRACT_SCHEMA) if ".names" not in e]
     ext = A.validate_extraction(obj, thread)
     if errs:
         ext.problems = errs[:20] + ext.problems
+    if unlisted:
+        ext.problems += [f"questions: the latest message asks this and no question holds it: {s[:200]!r}"
+                         for s in A.unlisted_requests(ext.questions, thread)]
     return ext, None
 
 
