@@ -128,7 +128,9 @@ def test_table_quality_is_said(quality, status):
 def test_a_figure_that_is_not_read_makes_the_page_partly_and_a_picture_does_not():
     words = [("Pier north and pier south and the long outer wall", 0.99, 300, 20)]
     text = _block(D.KIND_PARAGRAPH, "Ferries ran daily.")
-    r = _row(_page(text, _figure(words, box=(50, 280, 1200, 500))))
+    r = _row(_page(_figure(words, box=(50, 280, 1200, 500), label="image")))
+    assert r["Status"] == "Extracted" and "1 picture checked, no data" in r["Extracted"] and not r["What is missing"]
+    r = _row(_page(text, _figure(words, box=(50, 280, 1200, 500), label="chart")))
     assert r["Status"] == "Partly" and "1 figure not read" in r["What is missing"]
     r = _row(_page(text, _figure([], box=(50, 280, 1200, 500))))
     assert r["Status"] == "Extracted" and "1 picture" in r["On the page"]

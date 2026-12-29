@@ -228,12 +228,15 @@ def page_row(page: D.Page, chunks: list[dict], own_page: D.Page | None) -> list:
               if furniture(b) and WORD.search(b.text)]
 
     read = {c["meta"]["source_chunk_id"] for c in chunks if "source_chunk_id" in c["meta"]}
-    n_unread = sum(1 for c in chunks if c["kind"] == C.K_CHART and c["chunk_id"] not in read)
+    empty = {c["meta"]["block_id"] for c in chunks if c["kind"] == C.K_CHART and ": checked, no data" in c["text"]}      # seen to hold none
+    n_unread = sum(1 for c in chunks if c["kind"] == C.K_CHART and c["chunk_id"] not in read and c["meta"]["block_id"] not in empty)
     stored = [count(n, what) for n, what in (
         (kinds[C.K_PARAGRAPH] + kinds[C.K_HEADING], "text piece"), (kinds[C.K_TABLE], "table"),
         (kinds[C.K_FIGURE_TEXT], "figure reading")) if n]
     if n_unread:
         stored.append(count(n_unread, "picture") + " or figure" + ("" if n_unread == 1 else "s") + " noted, not read")
+    if empty:
+        stored.append(count(len(empty), "picture") + " checked, no data")
     own, section, loose_lines = stored_lines(page, chunks)
 
     def row(shown: str, status: str, missing: str = "") -> list:
@@ -289,7 +292,7 @@ def page_row(page: D.Page, chunks: list[dict], own_page: D.Page | None) -> list:
             lost_text.append('"' + " ".join(b.text.split())[:80] + '"')
 
     read_blocks = {c["meta"]["block_id"] for c in chunks if c["kind"] == C.K_CHART and c["chunk_id"] in read}
-    not_read = [b for b in fig if b.block_id not in read_blocks]
+    not_read = [b for b in fig if b.block_id not in read_blocks | empty]
     unlinked = [u for c in chunks if c["kind"] == C.K_FIGURE_TEXT and "unpaired" in c["meta"]
                 for u in c["meta"]["unpaired"] if LOOSE_VALUE.fullmatch(u) and not D.is_period_label(u) and len(numbers(u)) <= 3]
     quality = Counter(c["quality_class"] for c in chunks if c["kind"] == C.K_TABLE)
