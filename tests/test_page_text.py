@@ -51,6 +51,17 @@ def test_a_page_with_a_drawn_chart_is_looked_at_and_a_shaded_table_is_not():
     assert routes(text() + bars([30, 60, 90, 45]), text() + pie, text() + rows + rules) == ["MIXED", "MIXED", "TEXT"]
 
 
+def test_a_page_with_joined_boxes_is_looked_at_and_a_ruled_table_is_not():
+    def box(x, y):
+        return b"%d %d 90 24 re S\n" % (x, y)
+    def line(*p):
+        return b"%d %d m %d %d l S\n" % p
+    diagram = box(200, 120) + box(100, 40) + box(300, 40) + line(245, 120, 245, 90) + line(145, 90, 345, 90) + line(145, 90, 145, 64) + line(345, 90, 345, 64)
+    table = b"".join(box(100 + 90 * i, 40 + 24 * j) for i in range(3) for j in range(3))
+    tiles = box(100, 40) + box(210, 40) + box(320, 40) + line(100, 20, 410, 20)
+    assert routes(text() + diagram, text() + table, text() + tiles) == ["MIXED", "TEXT", "TEXT"]
+
+
 def test_letters_printed_as_shapes_are_read_as_a_picture():
     letter = b"".join(b"%d 100 m %d 104 %d 108 %d 108 c h f\n" % (x, x, x + 2, x + 4) for x in range(20, 420, 5))
     assert routes(letter, b"") == ["SCANNED", "BLANK"]

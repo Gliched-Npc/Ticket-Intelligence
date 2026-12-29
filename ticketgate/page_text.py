@@ -53,6 +53,7 @@ def drawings(page):
     x, y = ctypes.c_float(), ctypes.c_float()
     fill, stroke, c = ctypes.c_int(), ctypes.c_int(), [ctypes.c_uint() for _ in range(4)]
     area, sizes, big, curved = page.get_size()[0] * page.get_size()[1], set(), 0, 0
+    boxes, lines = [], []
     for o in page.get_objects(filter=[r.FPDF_PAGEOBJ_PATH], max_depth=6):
         if curved >= ENOUGH and (big or len(sizes) >= 4):
             break                                    # both answers are known: a page can hold thousands of shapes
@@ -67,6 +68,10 @@ def drawings(page):
             kinds.append(r.FPDFPathSegment_GetType(s)); at.append((x.value, y.value))
         bent = r.FPDF_SEGMENT_BEZIERTO in kinds
         curved += bent
+        if min(w, h) <= 3 and max(w, h) > 8:
+            lines.append((a, b, right, top))
+        elif n <= 6 and w > 35 and 12 < h < 150:
+            boxes.append((a, b, right, top))
         if w * h > 0.6 * area or max(w, h) < 8:
             continue
         slanted = any(k == r.FPDF_SEGMENT_LINETO and abs(p[0] - q[0]) > 3 and abs(p[1] - q[1]) > 1 for k, p, q in zip(kinds[1:], at, at[1:]))
@@ -74,4 +79,18 @@ def drawings(page):
             big += 1                                 # a slice, a ring, the line of a chart
         elif fill.value and min(w, h) > 3 and r.FPDFPageObj_GetFillColor(o.raw, *c) and max(v.value for v in c[:3]) - min(v.value for v in c[:3]) > 25:
             sizes.add((round(w / 4), round(h / 4)))  # coloured bars: many sizes (the rows of a table have one)
-    return big > 0 or len(sizes) >= 4, curved
+    return big > 0 or len(sizes) >= 4 or _joined_boxes(boxes, lines), curved
+
+
+def _joined_boxes(boxes, lines):
+    """Three boxes or more that stand apart, each met from outside by the end of a line: a diagram. The cells of a table touch."""
+    boxes = list({tuple(round(v) for v in b) for b in boxes})[:200]
+    def near(p, q, by):
+        return p[0] - by <= q[2] and q[0] - by <= p[2] and p[1] - by <= q[3] and q[1] - by <= p[3]
+    def met(box, line):
+        x0, y0, x1, y1 = line
+        ends = ((x0, (y0 + y1) / 2), (x1, (y0 + y1) / 2)) if x1 - x0 > y1 - y0 else (((x0 + x1) / 2, y0), ((x0 + x1) / 2, y1))
+        inside = [box[0] + 3 < x < box[2] - 3 and box[1] + 3 < y < box[3] - 3 for x, y in ends]
+        return not any(inside) and any(near(box, (x, y, x, y), 3) for x, y in ends)
+    apart = [b for b in boxes if not any(o != b and near(b, o, 2) for o in boxes)]
+    return sum(any(met(b, l) for l in lines[:500]) for b in apart) >= 3
