@@ -1195,6 +1195,25 @@ def _fill_empty(r: D.Reading, other: D.Reading) -> list[str]:
     return done
 
 
+def _names_from_other(r: D.Reading, other: D.Reading) -> bool:
+    """A reading built from positions can tie half of a section title to the row beside it. Where the other reading has the
+    same words and the same rows of values, its row names and section titles are taken; the values stay."""
+    words = lambda *texts: Counter(w for t in texts for w in re.findall(r"\w+", D.clean_text(t or "").casefold()))
+    said, printed = words(*(x.label for x in r.rows)), words(*(x.label for x in other.rows))
+    mine, theirs = ([x for x in y.rows if any(c.value is not None for c in x.cells)] for y in (r, other))
+    if [x.label for x in r.rows] == [x.label for x in other.rows] or len(mine) != len(theirs) \
+            or said - printed or printed - said - words(r.label_header) \
+            or any(2 * sum((Counter(_values(a)) & Counter(_values(b))).values()) < len(_values(a)) for a, b in zip(mine, theirs)):
+        return False
+    if any(_values(x) for x in r.rows if x not in mine):        # a row of dashes has no partner to be sure of
+        return False
+    left = iter(mine)
+    if printed - said:                                          # the first section title was taken for a column heading
+        r.label_header = other.label_header
+    r.rows = [replace(next(left), label=y.label) if any(c.value is not None for c in y.cells) else replace(y) for y in other.rows]
+    return True
+
+
 def _settled(q: str, readings: dict[str, D.Reading], primary: str) -> tuple[str, str | None]:
     """The quality class once the numbers were held against the print, and why it changes (None: it does not). A reading with
     all printed numbers and no other stands when the other reading has the same rows, or has the numbers wrong itself. A total
@@ -1652,6 +1671,9 @@ class FrozenRunAdapter:
             # otherwise at most MAX_HEAD_ROWS header rows
             if head_n >= len(rows2) and rows2:
                 head_n = 1 if len(rows2) > 1 else 0
+            filled = [[i for i, c in enumerate(r["reading_by_x"]) if c is not None] for r in rows2]
+            if 1 < head_n < len(rows2) and len(filled[head_n - 1]) == 1 and filled[head_n - 1] in filled[head_n:]:
+                head_n -= 1          # one lone text, as further down again: the first section title, not a heading
             head_n = min(head_n, MAX_HEAD_ROWS)
             head = [list(r["reading_by_x"]) + [None] * (n2 - len(r["reading_by_x"])) for r in rows2[:head_n]]
             body_w = max((i + 1 for r in rows2[head_n:] for i, c in enumerate(r["reading_by_x"])
@@ -1737,6 +1759,9 @@ class FrozenRunAdapter:
         if len(readings) == 2:
             filled = _fill_empty(readings[primary], readings["stage1" if primary == "stage2" else "stage2"])
             flags += ["left out by the reading shown, taken from the other one: " + "; ".join(filled)] * bool(filled)
+            if "stage1" in readings and "stage2" in readings and readings["stage1"].columns and len(readings["stage1"].columns) == len(readings["stage2"].columns) \
+                    and _names_from_other(readings["stage1"], readings["stage2"]):
+                flags.append("stage1: row names and section titles as in the other reading, which has the same words and values")
         for name, r in readings.items():
             off = _against_print(r, list(lines))
             if off is None:

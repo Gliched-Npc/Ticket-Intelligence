@@ -151,6 +151,25 @@ def inside(box, region, slack=4):
     return region[0] - slack <= cx <= region[2] + slack and region[1] - slack <= cy <= region[3] + slack
 
 
+def in_reading_order(toks):
+    """The words of one row name: line by line; a line letter or number standing left of all other lines comes first."""
+    yc = lambda t: (t["box"][1] + t["box"][3]) / 2
+    lines = {}
+    for t in toks:
+        lines.setdefault(t["line_id"], []).append(t)
+    lines = [sorted(ts, key=lambda t: t["box"][0]) for ts in lines.values()]
+    first = [ts for ts in lines if len(lines) > 1 and all(ts[-1]["box"][2] <= o[0]["box"][0] for o in lines if o is not ts)]
+    lines = [ts for ts in lines if ts not in first]
+    rows = []                       # pieces of one printed line, read as lines of their own
+    for ts in sorted(lines, key=lambda ts: _median([yc(t) for t in ts])):
+        tall = _median([t["box"][3] - t["box"][1] for t in ts])
+        if rows and _median([yc(t) for t in ts]) - _median([yc(t) for t in rows[-1]]) < 0.3 * tall:
+            rows[-1] = sorted(rows[-1] + ts, key=lambda t: t["box"][0])
+        else:
+            rows.append(ts)
+    return [t for ts in first + rows for t in ts]
+
+
 def _median(xs):
     xs = sorted(xs)
     return xs[len(xs) // 2] if xs else 0
@@ -391,7 +410,7 @@ def rebuild(table_box, lines, pred_html=None, gray=None):
     # 6. readings + cell-count check
     rows_out = []
     for i, r in enumerate(allrows):
-        label = " ".join(t["text"] for t in sorted(r.get("label_toks", []), key=lambda t: (round(yc(t) / h), t["box"][0])))
+        label = " ".join(t["text"] for t in in_reading_order(r["label_toks"] if "label_toks" in r else []))
         by_x = [[] for _ in cols]
         for t in r["vals"]:
             by_x[col_of(t)].append(t)
@@ -680,6 +699,9 @@ def grid_header_labels(rows):
         head_n += 1
     if head_n == len(rows):       # nothing but text: no header/body split to make
         head_n = 0
+    filled = [[j for j, c in enumerate(r["reading_by_x"]) if c is not None] for r in rows]
+    if head_n > 1 and len(filled[head_n - 1]) == 1 and filled[head_n - 1] in filled[head_n:]:
+        head_n -= 1                # one lone text, as further down again: the first section title, not a heading
     labels = [""] * width
     head = [list(r["reading_by_x"]) + [None] * (width - len(r["reading_by_x"])) for r in rows[:head_n]]
     body_w = max((j + 1 for r in rows[head_n:] for j, c in enumerate(r["reading_by_x"]) if c is not None), default=0)

@@ -37,3 +37,20 @@ def test_a_cell_that_starts_with_a_smaller_than_sign_keeps_its_text():
     assert T.otsl_grid("<otsl><fcel><£10,000<fcel>5<nl><fcel>a < b<ecel><nl></otsl>") == [[["<£10,000", "5"], ["a < b", ""]]]
     assert T.otsl_grid("<otsl><fcel>one\ntwo<fcel>5<nl></otsl>") == [[["one\ntwo", "5"]]]        # a cell of two lines
     assert T.html_grid("<table><tr><td><5%</td><td>a<br/>b</td></tr></table>") == [["<5%", "a b"]]
+
+
+def test_the_words_of_a_row_name_stand_line_by_line():
+    from tables_rebuild import in_reading_order
+    tok = lambda text, x, y, line: {"text": text, "box": [x, y, x + 10 * len(text), y + 16], "line_id": line}
+    toks = [tok("Agreement", 60, 10, 1), tok("Settlement", 90, 26, 2), tok("EU", 30, 10, 1), tok("Final", 30, 27, 2), tok("V", 5, 18, 3)]
+    assert " ".join(t["text"] for t in in_reading_order(toks)) == "V EU Agreement Final Settlement"
+
+
+def test_a_section_title_right_under_the_headings_is_no_heading():
+    from tables_rebuild import grid_header_labels
+    text, value = (lambda t: {"raw": t, "kinds": ["text"]}), {"raw": "7", "kinds": ["number"]}
+    row = lambda *cells: {"label": "", "reading_by_x": list(cells)}
+    title, line = row(text("Group"), None, None), row(text("Loans"), value, value)
+    head = row(None, text("2025"), text("2024"))
+    assert grid_header_labels([head, title, line, row(text("Core"), None, None), line]) == (1, ["", "2025", "2024"])
+    assert grid_header_labels([head, title, line, line]) == (2, ["Group", "2025", "2024"])

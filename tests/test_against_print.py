@@ -56,3 +56,13 @@ def test_a_reading_with_the_printed_numbers_stands():
     assert A._settled(D.Q_UNRESOLVED, {"stage2": good, "stage1": bad}, "stage2") == (D.Q_UNRESOLVED, None)
     good.flags.clear()
     assert A._settled(D.Q_FAILED, {"stage2": good, "stage1": same}, "stage2") == (D.Q_FAILED, None)
+
+
+def test_names_and_section_titles_come_from_the_reading_that_keeps_them_apart():
+    r = reading(("value one Shares Assets: fair", "7", "8"), ("value two Loans", "5", "6"))
+    r.label_header = "In m Assets: fair"
+    other = reading(("Assets: fair value one", None, None), ("Shares", "7", "8"), ("Assets: fair value two", None, None), ("Loans", "5", "9"))
+    assert A._names_from_other(r, other) and r.label_header == "£m"
+    assert [(x.label, [c.raw for c in x.cells]) for x in r.rows] == [
+        ("Assets: fair value one", [None, None]), ("Shares", ["7", "8"]), ("Assets: fair value two", [None, None]), ("Loans", ["5", "6"])]
+    assert not A._names_from_other(reading(("Shares", "7", "8")), reading(("Bonds", "7", "8")))
