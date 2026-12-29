@@ -1,12 +1,13 @@
 """Bar charts the layout model did not mark. Without a region nothing reads them and nothing says so. Three or more solid blocks
 as thick as each other, on one foot line and not all as long, are bars; the region takes in the words and numbers around them."""
-import missed_tables, visual_read
+import missed_tables
 
 HELD = missed_tables.HELD
 
 
 def find(img, lines, taken):
     """[[x0, y0, x1, y1]] of the bar charts outside the taken boxes."""
+    import visual_read                       # needs OpenCV, which only the page reader's venv has
     def free(b):
         x, y = (b["x0"] + b["x1"]) / 2, (b["y0"] + b["y1"]) / 2
         return not any(t[0] <= x <= t[2] and t[1] <= y <= t[3] for t in taken)
