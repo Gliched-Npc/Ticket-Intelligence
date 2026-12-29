@@ -177,6 +177,11 @@ def pictures(page: D.Page, pics: list[D.Block]) -> str:
         for what in dict.fromkeys(w for w, _ in seen))
 
 
+def open_notes(page: D.Page) -> list[str]:
+    """The notes of the reading that say something of the page is missing or unproven."""
+    return [n for n in page.notes if "is not read" in n or "could not be checked" in n]
+
+
 def doubts(page: D.Page, chunks: list[dict]) -> tuple[list[str], list[str]]:
     """(what is stored but not certain, notes that say nothing against what is stored)."""
     unclear, notes, marks = [], [], []
@@ -191,7 +196,7 @@ def doubts(page: D.Page, chunks: list[dict]) -> tuple[list[str], list[str]]:
             marks.append(f"\"{c['meta']['row_label'] or 'no name'}\"")
     if marks:
         unclear.append(f"a printed mark was not read in {count(len(marks), 'table row')}: " + some(marks))
-    unclear += [n for n in page.notes if "is not read" in n or "could not be checked" in n]
+    unclear += open_notes(page)
     return list(dict.fromkeys(unclear)), list(dict.fromkeys(notes))
 
 
@@ -265,6 +270,8 @@ def page_row(page: D.Page, chunks: list[dict], own_page: D.Page | None) -> list:
             shown += ", page number"
         if extra:
             return row(shown, CHECK, "; ".join(filter(None, ["The PDF's own text has words the image reading does not: " + some(extra), seen])))
+        if open_notes(page):
+            return row(shown, CHECK, "; ".join(filter(None, ["Not certain: " + "; ".join(open_notes(page)), seen])))
         if unclear:
             return row(shown, CHECK, "; ".join(filter(None, ["Unclear marks that may be words: " + some(unclear), seen])))
         lost = [l["text"] for l in content if not has_words(l["text"], own + section)]

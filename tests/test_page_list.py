@@ -233,6 +233,16 @@ def test_a_picture_that_holds_no_data_says_so_and_one_that_may_does_not():
         assert "not read." in said(*lines)["text"]
 
 
+def test_a_failed_reading_is_said_also_on_a_page_with_only_a_title():
+    said = "print in 1 place is not read (top left)"
+    for page, status in ((_page(_block(D.KIND_HEADING, "Annual report", label="doc_title")), "Check needed"),
+                         (_page(_block(D.KIND_PARAGRAPH, "The ferries ran every day of the year and carried many people.")), "Partly")):
+        assert _row(page)["What is missing"] == ""
+        page.notes = [said]
+        r = _row(page)
+        assert r["Status"] == status and said in r["What is missing"]
+
+
 def test_lines_the_letter_check_could_not_confirm_are_said():
     from ticketgate.adapters import _letters_unsure
     sure, open_ = {"text": "Ferries ran daily", "spelled": True}, {"text": "Quay  slde", "score": 0.9}

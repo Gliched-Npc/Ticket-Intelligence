@@ -443,8 +443,11 @@ def test_mixed_page_words_merge_ocr_regions_and_text_layer():
            {"id": 1, "text": "ocr outside", "score": 0.9, "box": [10, 300, 90, 320], "words": []}]
     tl = {"words": [_tl_word("caption", 5, 5, 40, 15), _tl_word("dup", 60, 60, 80, 70)]}
     lines = S.merge_text_layer(ocr, [[100, 100, 200, 200]], tl)   # region in 150-DPI px
-    assert [(l["text"], l["source"]) for l in lines] == [("caption", "text_layer"), ("in image", "ocr")]
-    assert len({l["id"] for l in lines}) == 2
+    # text printed over the picture stays, too: what the PDF hides never gets into the text layer (page_text)
+    assert [(l["text"], l["source"]) for l in lines] == [("caption", "text_layer"), ("in image", "ocr"), ("dup", "text_layer")]
+    assert len({l["id"] for l in lines}) == 3
+    ocr.append({"id": 2, "text": "dvp", "score": 0.9, "box": [120, 120, 170, 150], "words": []})
+    assert "dvp" not in [l["text"] for l in S.merge_text_layer(ocr, [[100, 100, 200, 200]], tl)]      # the same word read from the picture
 
 
 def test_text_page_gets_words_stage1_and_result(tmp_path):
@@ -464,7 +467,21 @@ def test_text_page_gets_words_stage1_and_result(tmp_path):
     assert w["source"] == "text_layer" and w["lines"] and "lorem" in w["lines"][0]["text"]
     res = A.finalise_page(run, 1)
     assert res["ocr"]["source"] == "text_layer" and res["ocr"]["n_lines"] == len(w["lines"])
-    assert res["tables"] == [] and res["charts"] == []
+    assert res["tables"] == [] and res["charts"] == [] and res["problems"] == []
+
+
+def test_what_failed_while_a_page_was_read_is_in_its_result(tmp_path):
+    import analyse as A
+    import common as C
+    s1 = {"source": "ocr", "size_upright_150": [900, 900]}
+    C.atomic_write(tmp_path / "letter_shapes.json", {"stage1_hash": C.stage1_hash()})
+    C.atomic_write(C.page_dir(tmp_path, 1) / "visual.json", {"found": {}, "failed": None, "unread": []})
+    assert A.problems(tmp_path, 1, s1, {"charts": [{"region": 0, "local_read": None}]}) == []
+    C.atomic_write(C.page_dir(tmp_path, 1) / "visual.json", {"found": {}, "failed": "ValueError: x", "unread": [[0, 0, 90, 20], [800, 800, 890, 820]]})
+    (tmp_path / "letter_shapes.json").unlink()
+    got = A.problems(tmp_path, 1, s1, {"charts": [{"region": 3, "local_read": {"checked": None, "check_failed": True}}]})
+    assert len(got) == 4 and "failed" in got[0] and got[1] == "print in 2 places is not read (top left, bottom right)"
+    assert all("is not read" in g or "could not be checked" in g for g in got)            # the words the page list looks for
 
 
 # --- local stage-2 chart reads -----------------------------------------------

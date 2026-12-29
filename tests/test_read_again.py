@@ -115,3 +115,25 @@ def test_a_line_read_as_nonsense_is_taken_word_by_word():
     l = {"text": "3rc", "score": R.IN_DOUBT, "box": [0, 0, 60, 20], "words": [{"text": "3rc", "box": [0, 0, 60, 20]}]}
     assert R.look_closer(lambda cuts: [{"rec_text": said[len(R._marks(c)[1])], "rec_score": 0.9} for c in cuts], l, page)
     assert l["text"] == "31 March" and l["first_read"] == "3rc"
+
+
+def test_a_point_a_comma_or_a_minus_nobody_confirms_is_told_by_its_shape_or_in_doubt():
+    import numpy as np
+    def print_of(text):                                     # digits as blocks, a point on the line, a comma below it
+        img, x = np.full((60, 24 * len(text) + 20, 3), 255, "uint8"), 10
+        for ch in text:
+            sign = {".": (34, 40, 6), ",": (34, 47, 6), "-": (24, 28, 12)}
+            top, foot, wide = sign[ch] if ch in sign else (10, 40, 16)
+            img[top:foot, x:x + wide] = 0
+            x += wide + 6
+        return img
+    def settled(first, printed, later):
+        l = line(first)
+        R._settle_signs(l, later, later, print_of(printed))
+        assert l["words"][0]["text"] == l["text"]
+        return l["text"], l["score"]
+    assert settled("1.234", "1,234", "1,234") == ("1,234", 0.95) and settled("12,5", "12.5", "12.5") == ("12.5", 0.95)
+    assert settled("1.234", "1.234", "1,234") == ("1.234", R.IN_DOUBT)            # the shape is against both later readings
+    assert settled("1,234", "1,234", "1234") == ("1,234", 0.95)                   # a comma they left out
+    assert settled("45", "-45", "-45") == ("45", R.IN_DOUBT) and settled("(45)", "(45)", "45") == ("(45)", R.IN_DOUBT)
+    assert settled("5\u20137", "5-7", "5-7") == ("5\u20137", 0.95)                    # another kind of dash is the same

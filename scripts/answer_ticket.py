@@ -14,8 +14,8 @@ Stages:
                  a frozen run whose pinned PDF hash matches -> bound as is;
                  else every page has a text layer -> NativeTextAdapter (in stage 3);
                  per-page routes from the PDF screen (page_routes, when stored)
-                 decide which pages are scanned: TEXT/MIXED/BLANK pages are text
-                 pages, only SCANNED pages need OCR; screens without the field
+                 decide: SCANNED pages need OCR, MIXED ones for their pictures and
+                 drawn charts; TEXT/BLANK pages are text pages; screens without the field
                  use the text-layer check as before;
                  else (scanned pages) -> the extraction controller (work/extract)
                  runs on it as a detached process with a time budget; its progress
@@ -235,8 +235,8 @@ def screen_page_routes(conn, user: str, ticket: str, part_id: str) -> dict | Non
 def hybrid_pages(info: dict, page_routes) -> dict:
     """Which pages need OCR. A valid page_routes from the screen ({"n_pages",
     "pages": [{"page", "route"}, ...], ...}, one known route per page) decides
-    per page: only SCANNED pages need OCR, TEXT/MIXED/BLANK pages are read from
-    the text layer. Anything else (absent, None, other page count, unknown
+    per page: SCANNED pages need OCR, and MIXED ones for their pictures and drawn
+    charts; TEXT and BLANK pages are read from the text layer. Anything else (absent, None, other page count, unknown
     route): the text-layer check's own pages_needing_ocr, exactly as before."""
     n = info["n_pages"]
     if not (isinstance(page_routes, dict) and "n_pages" in page_routes and page_routes["n_pages"] == n
@@ -250,7 +250,7 @@ def hybrid_pages(info: dict, page_routes) -> dict:
     if sorted(by_page) != list(range(1, n + 1)):
         return info
     routes = [by_page[i] for i in range(1, n + 1)]
-    ocr = [i for i in range(1, n + 1) if by_page[i] == "SCANNED"]
+    ocr = [i for i in range(1, n + 1) if by_page[i] in ("SCANNED", "MIXED")]
     return dict(info, pages_needing_ocr=ocr, page_routes=routes,
                 text_pages=[i for i in range(1, n + 1) if i not in ocr])
 

@@ -1638,6 +1638,7 @@ class FrozenRunAdapter:
                                          "ocr_lines": [{"text": l["text"], "box": [float(v) for v in l["box"]],
                                                         "score": l["score"]} for l in
                                                        sorted(lines, key=lambda l: (l["box"][1], l["box"][0]))]}))
+        page.notes += res["problems"] if "problems" in res else []      # what failed or was left unread while this page was read
         page.notes += _letters_unsure([l for ls in assigned.values() for l in ls], self._known_words())
         reading_order(blocks, size[0])
         blocks = _large_lines(blocks, *([l for (what, _), ls in assigned.items() if what in w for l in ls] for w in (("region", "none"), ("chart",))), size[1])

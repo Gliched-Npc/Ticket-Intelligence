@@ -58,6 +58,8 @@ import time
 import warnings
 from collections import deque
 
+from ticketgate import page_text
+
 LANE_GREEN = "GREEN"
 LANE_AMBER = "AMBER"
 
@@ -722,14 +724,15 @@ ROUTE_BLANK = "BLANK"      # no text, no images
 # Same thresholds as the extraction router (extraction/common.py ROUTE_*); a test keeps them equal.
 ROUTE_TEXT_MIN_CHARS = 100
 ROUTE_MIXED_MIN_IMAGE_FRAC = 0.05
+ROUTE_DRAWN_LETTERS = 50   # this many small curved shapes and next to no text: letters printed as shapes ("Print to PDF")
 _ROUTE_GRID = 100          # image cover is measured on a 100 x 100 grid, as the extraction router does
 
 
-def page_route(text_chars: int, image_objects: int, image_area_frac: float) -> str:
-    """One page's route from its text-layer size and embedded images."""
+def page_route(text_chars: int, image_objects: int, image_area_frac: float, drawn_figure: bool = False, curved_shapes: int = 0) -> str:
+    """One page's route from its readable text, its embedded images and what is drawn on it."""
     if text_chars >= ROUTE_TEXT_MIN_CHARS:
-        return ROUTE_MIXED if image_area_frac >= ROUTE_MIXED_MIN_IMAGE_FRAC else ROUTE_TEXT
-    if image_objects:
+        return ROUTE_MIXED if image_area_frac >= ROUTE_MIXED_MIN_IMAGE_FRAC or drawn_figure else ROUTE_TEXT
+    if image_objects or drawn_figure or curved_shapes >= ROUTE_DRAWN_LETTERS:
         return ROUTE_SCANNED
     return ROUTE_TEXT if text_chars else ROUTE_BLANK
 
@@ -764,13 +767,12 @@ def page_routes(pdf_bytes: bytes) -> dict:
         for i in range(len(doc)):
             pg = doc[i]
             w, h = pg.get_size()
-            tp = pg.get_textpage()
-            chars = sum(1 for ch in tp.get_text_range() if not ch.isspace())
-            tp.close()
+            chars = page_text.visible_count(pg)
+            drawn, curved = page_text.drawings(pg)
             boxes = [obj.get_bounds() for obj in pg.get_objects(filter=[pdfium.raw.FPDF_PAGEOBJ_IMAGE],
                                                                 max_depth=4)]
             frac = image_area_frac(boxes, w, h)
-            pages.append({"page": i + 1, "route": page_route(chars, len(boxes), frac),
+            pages.append({"page": i + 1, "route": page_route(chars, len(boxes), frac, drawn, curved),
                           "text_chars": chars, "image_objects": len(boxes),
                           "image_area_frac": round(frac, 4)})
             pg.close()

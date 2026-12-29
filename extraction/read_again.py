@@ -35,6 +35,13 @@ def _changes(a, b):
     return out
 
 
+def _signs(s):
+    """The numbers of a text with their minus, brackets, points and commas. The commas of thousands are left out: the later readings
+    drop them now and then, and 1,234 and 1234 are one number."""
+    s = re.sub(r"\s+(?=[.,)])|(?<=[(.,])\s+", "", re.sub("[\u2010-\u2015\u2212]", "-", unicodedata.normalize("NFKC", s)))
+    return [(re.sub("[£$€]", "", m.group(1)), m.group(2).replace(",", "") if re.fullmatch(r"\d{1,3}(?:,\d{3})+(?:\.\d+)?", m.group(2)) else m.group(2)) for m in re.finditer(r"((?:(?<![^\s(])-|\()?[£$€]?-?)(\d+(?:[.,]\d+)*)", s)]
+
+
 def _gaps(s):
     """Where a text has its spaces: after how many characters."""
     out, n = set(), 0
@@ -86,6 +93,40 @@ def _is_seven(part, text, at):
     rows = np.nonzero(glyph.any(axis=1))[0]
     high = rows[-1] - rows[0] + 1
     return bool(glyph[rows[0]:rows[0] + max(2, round(0.2 * high))].sum(axis=1).max() >= 0.42 * high)
+
+
+def _hangs(part, text, at):
+    """Does the sign at this place (spaces not counted) hang below the digits beside it, as a comma does and a point does not? None: not to be told."""
+    ink, marks = _marks(part)
+    if len(marks) != len(text) or not 0 < at < len(text) - 1:
+        return None
+    foot = [ink[:, m[0]:m[-1] + 1].any(axis=1).nonzero()[0] for m in marks[at - 1:at + 2]]
+    high = foot[0][-1] - foot[0][0] + 1
+    return None if high < 14 or len(foot[1]) > 0.6 * high else bool(foot[1][-1] - max(foot[0][-1], foot[2][-1]) >= 0.1 * high)
+
+
+def _settle_signs(line, b, c, sharp):
+    """A point, comma, minus or bracket of a number that neither later reading has: a comma or a point is told by its shape, for the
+    rest the line is in doubt. b, c: the later readings; sharp: the line in the sharper image."""
+    if _signs(line["text"]) in (_signs(b), _signs(c)) or _digits(line["text"]) not in (_digits(b), _digits(c)):
+        return                                              # (other digits are the business of merge)
+    bare = _bare(line["text"])
+    told = {}
+    for i, ch in enumerate(bare):
+        if ch in ".," and bare[i - 1:i].isdigit() and bare[i + 1:i + 2].isdigit():
+            hangs = _hangs(sharp, bare, i)
+            if hangs is not None and hangs != (ch == ","):
+                told[i] = "," if hangs else "."
+    if told:
+        n = 0
+        for w in line["words"]:
+            out = ""
+            for ch in w["text"]:
+                out, n = out + (ch if ch.isspace() else told[n] if n in told else ch), n + (not ch.isspace())
+            w["text"] = out
+        line.update(first_read=line["first_read"] if "first_read" in line else line["text"], text="".join(w["text"] for w in line["words"]).strip())
+    if _signs(line["text"]) not in (_signs(b), _signs(c)):
+        line["score"] = min(line["score"], IN_DOUBT)
 
 
 def _left_out(part, text):
@@ -249,6 +290,7 @@ def read_again(rec, page, sharp, scale, lines, keep=()):
             for w in l["words"]:
                 w["text"], n = now[n:n + len(w["text"])], n + len(w["text"])
             l.update(first_read=l["text"], text=now)
+    signs = []
     for l, b, c in zip(todo, read(page, 1), read(sharp, scale)):
         b, c = (_numbers(b[0]), b[1]), (_numbers(c[0]), c[1])
         if l["score"] < 0.5 and max(b[1], c[1]) < 0.5:
@@ -261,9 +303,14 @@ def read_again(rec, page, sharp, scale, lines, keep=()):
             l["score"] = min(l["score"], IN_DOUBT)
         if id(l) not in specks and _left_out(cut(l, sharp, scale, 1), l["text"]):
             l["score"] = min(l["score"], IN_DOUBT)
+        if id(l) not in specks and min(b[1], c[1]) >= 0.85:
+            signs.append((l, b[0], c[0]))
     for l in todo:
         if l["score"] == IN_DOUBT:
             look_closer(rec, l, cut(l, sharp, scale, 1))
+    for l, b, c in signs:
+        if _bare("".join(w["text"] for w in l["words"])) == _bare(l["text"]):
+            _settle_signs(l, b, c, cut(l, sharp, scale, 1))
     lines[:] = [l for l in lines if id(l) not in specks]
     for i, l in enumerate(lines):
         l["id"] = i

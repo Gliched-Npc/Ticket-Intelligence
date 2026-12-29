@@ -15,6 +15,7 @@ import common as C
 import missed_tables
 import read_again
 import tables_rebuild as T
+import unread
 
 os.environ.setdefault("PADDLE_PDX_DISABLE_MODEL_SOURCE_CHECK", "True")
 M = C.MODELS / "paddle_classic"
@@ -95,12 +96,14 @@ def estimate_skew(ink, max_deg=5.0, step=0.25, min_gain=0.02):
 
 
 def merge_text_layer(ocr_lines, regions, text_layer):
-    """MIXED page, one words.json: OCR lines inside the image regions plus the
-    text-layer lines outside them (each line keeps "source"), top to bottom."""
-    ocr = [dict(l, source="ocr") for l in ocr_lines if any(T.inside(l["box"], r) for r in regions)]
+    """MIXED page, one words.json: the text-layer lines, and inside the image regions the OCR
+    lines where the PDF has no text of its own (each line keeps "source"), top to bottom."""
     tl = T.text_layer_lines(text_layer["words"] if text_layer else [], C.STAGE1_DPI / 72,
                             first_id=max([l["id"] for l in ocr_lines], default=-1) + 1)
-    tl = [l for l in tl if not any(T.inside(l["box"], r) for r in regions)]
+    def printed(l):                          # the middle of a text-layer word stands in it
+        b = l["box"]
+        return any(b[0] <= (w["box"][0] + w["box"][2]) / 2 <= b[2] and b[1] <= (w["box"][1] + w["box"][3]) / 2 <= b[3] for t in tl for w in t["words"] if w["text"].strip())
+    ocr = [dict(l, source="ocr") for l in ocr_lines if any(T.inside(l["box"], r) for r in regions) and not printed(l)]
     return sorted(ocr + tl, key=lambda l: (l["box"][1], l["box"][0]))
 
 
@@ -360,10 +363,12 @@ def process(page_no, run, pdf, pipe, clf, vs, base):
     try:
         import visual_read               # needs OpenCV, which only this venv has
         visual = visual_read.read(np.asarray(up), lines, [c["box_upright_150"] for c in charts])
+        failed = None
     except Exception as e:
-        visual = {}
+        visual, failed = {}, f"{type(e).__name__}: {e}"
         C.log_event(run, f"p{page_no} visual reading failed {type(e).__name__}: {e}")
-    C.atomic_write(pdir / "visual.json", {"page": page_no, "stage1_hash": C.stage1_hash(), "found": visual})
+    C.atomic_write(pdir / "visual.json", {"page": page_no, "stage1_hash": C.stage1_hash(), "found": visual, "failed": failed,
+                                          "unread": unread.areas(np.asarray(up.convert("L")), lines, [c["box_upright_150"] for c in charts])})
     tm["visual_s"] = round(time.perf_counter() - t, 3)
     s1 = {"page": page_no, "stage1_hash": C.stage1_hash(), "finished": C.now_iso(), "source": "ocr",
           "route": rec["route"], "orientation": orient, "size_upright_150": [W, H],

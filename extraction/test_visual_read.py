@@ -661,6 +661,22 @@ def test_drawn_at_random_nothing_is_wrong():
     assert right >= 40
 
 
+def test_a_line_of_print_without_words_is_named_and_a_drawing_is_not():
+    import unread
+    page, lines = np.full((900, 1200), 255, np.uint8), []
+    for i, t in enumerate(("The harbour board met nine times", "and agreed the budget of 4,250", "for the coming year")):
+        cv2.putText(page, t, (100, 200 + 60 * i), cv2.FONT_HERSHEY_SIMPLEX, 0.8, 30, 2, cv2.LINE_AA)
+        lines.append({"text": t, "box": [98, 178 + 60 * i, 100 + 15 * len(t), 208 + 60 * i]})
+    for i in range(5):                                                     # rules, a ring and a row of equal dots
+        cv2.line(page, (700, 100 + 9 * i), (1100, 100 + 9 * i), 0, 1)
+        cv2.circle(page, (720 + 30 * i, 600), 6, 60, -1)
+    cv2.circle(page, (900, 400), 60, 0, 3)
+    assert unread.areas(page, lines) == []
+    [found] = unread.areas(page, [lines[0], lines[2]])
+    assert found[0] < 130 and found[2] > 400 and 230 < (found[1] + found[3]) / 2 < 270
+    assert unread.areas(page, [lines[0], lines[2]], skip=[[90, 220, 700, 280]]) == []
+
+
 if __name__ == "__main__":
     tests = [f for n, f in list(globals().items()) if n.startswith("test_")]
     for f in tests:

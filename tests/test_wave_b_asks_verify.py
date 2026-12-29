@@ -38,14 +38,14 @@ def test_one_scanned_cover_page_is_the_only_ocr_page():
     AT = _at()
     info = {"n_pages": 5, "pages_needing_ocr": [1]}
     out = AT.hybrid_pages(info, _screen_routes(["SCANNED", "TEXT", "MIXED", "TEXT", "BLANK"]))
-    assert out["pages_needing_ocr"] == [1]
-    assert out["text_pages"] == [2, 3, 4, 5]
+    assert out["pages_needing_ocr"] == [1, 3]                 # the pictures of the mixed page are read, too
+    assert out["text_pages"] == [2, 4, 5]
     assert out["page_routes"] == ["SCANNED", "TEXT", "MIXED", "TEXT", "BLANK"]
 
 
 def test_all_text_page_routes_mean_no_ocr():
     AT = _at()
-    out = AT.hybrid_pages({"n_pages": 3, "pages_needing_ocr": []}, _screen_routes(["TEXT", "MIXED", "TEXT"]))
+    out = AT.hybrid_pages({"n_pages": 3, "pages_needing_ocr": []}, _screen_routes(["TEXT", "TEXT", "BLANK"]))
     assert out["pages_needing_ocr"] == [] and out["text_pages"] == [1, 2, 3]
 
 

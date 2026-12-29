@@ -19,7 +19,7 @@ ABOUT = 0.03         # a measured value agrees when within 3% of the scale
 
 
 def _norm(s):
-    return re.sub(r"[^a-z0-9%£$€&]+", "", (s or "").lower())
+    return re.sub(r"[^a-z0-9%£$€&]+", "", (s or "").lower()).replace("l", "i")      # a capital I is read as l: "lsland"
 
 
 def number(text):

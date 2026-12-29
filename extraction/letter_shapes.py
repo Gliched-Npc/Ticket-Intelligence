@@ -467,7 +467,7 @@ def as_lines(text, now):
 
 
 def main():
-    import common as C, pypdfium2 as pdfium, numpy as np, visual_read
+    import common as C, pypdfium2 as pdfium, numpy as np, unread, visual_read
     from PIL import Image
     run = pathlib.Path(sys.argv[1]); pdf = pdfium.PdfDocument(C.read_json(run / "manifest.json")["pdf"])
     found = []
@@ -499,11 +499,15 @@ def main():
             s1["printed_label"] = now[s1["printed_label"]]
             C.save_record(run, dict(C.load_record(run, p), printed_label_ocr=s1["printed_label"]))
         if did["changed"] or did["added"] or did["not there"]:
+            img, pictures = np.asarray(Image.open(d / "page150_upright.png").convert("RGB")), [c["box_upright_150"] for c in s1["charts"]]
+            seen = dict(C.read_json(d / "visual.json") or {"found": {}}, page=p, stage1_hash=s1["stage1_hash"], failed=None,
+                        unread=unread.areas(np.asarray(Image.fromarray(img).convert("L")), w["lines"], pictures))
             try:
-                seen = visual_read.read(np.asarray(Image.open(d / "page150_upright.png").convert("RGB")), w["lines"], [c["box_upright_150"] for c in s1["charts"]])
-                C.atomic_write(d / "visual.json", {"page": p, "stage1_hash": s1["stage1_hash"], "found": seen})
+                seen["found"] = visual_read.read(img, w["lines"], pictures)
             except Exception as e:
-                C.log_event(run, f"p{p} visual reading failed {type(e).__name__}: {e}")
+                seen["failed"] = f"{type(e).__name__}: {e}"
+                C.log_event(run, f"p{p} visual reading failed {seen['failed']}")
+            C.atomic_write(d / "visual.json", seen)
         C.atomic_write(d / "words.json", w)
         C.atomic_write(d / "stage1.json", s1)
         (d / "tables.json").unlink(missing_ok=True)          # made from the lines as they were

@@ -138,7 +138,7 @@ def finalise_page(run, p, stage2_all=False):
             r = S2.chart_read_valid(run, p, c)
             res["charts"].append(dict(c, local_read=None if r is None else {
                 "source": "ocr", "model": r["model"], "prompt": r["prompt"], "rows": r["rows"], "raw": r["raw"],
-                "flags": r["flags"], "unresolved": r["unresolved"], "checked": checked_chart(run, p, c, r, words), "file": f"charts/region{c['region']}_read.json",
+                "flags": r["flags"], "unresolved": r["unresolved"], **checked_chart(run, p, c, r, words), "file": f"charts/region{c['region']}_read.json",
                 "quality": "approximate, local model read"}))
         res["tables"] = []
         lines = C.read_json(C.page_dir(run, p) / "words.json")["lines"] if an["tables"] else []
@@ -188,23 +188,47 @@ def finalise_page(run, p, stage2_all=False):
                 entry["stage2"] = "skipped: stage 1 accepted, rules passed"
             res["tables"].append(entry)
     res["stage2_missing_tables"] = missing
+    res["problems"] = problems(run, p, s1, res)
     C.atomic_write(C.page_dir(run, p) / "result.json", res)
     return res
 
 
+def problems(run, p, s1, res):
+    """What went wrong while this page was read, in words for the page's own warnings; the log alone is read by nobody."""
+    out = []
+    if not s1 or s1.get("source") == "text_layer":
+        return out
+    visual = C.read_json(C.page_dir(run, p) / "visual.json") or {}
+    if visual.get("failed"):
+        out.append("the reading of colours, diagrams and drawn charts failed: what only they say is not read")
+    lost = visual.get("unread") or []
+    W, H = s1["size_upright_150"] if lost else (1, 1)
+    spots = [f"{('top', 'middle', 'bottom')[min(2, int(3 * (b[1] + b[3]) / 2 / H))]} {('left', 'centre', 'right')[min(2, int(3 * (b[0] + b[2]) / 2 / W))]}"
+             for b in lost]
+    if spots:
+        out.append(f"print in {len(spots)} place{'s' if len(spots) > 1 else ''} is not read ({', '.join(dict.fromkeys(spots))})")
+    letters = C.read_json(run / "letter_shapes.json") or {}
+    if letters.get("stage1_hash") != C.stage1_hash():
+        out.append("the letters could not be checked against their drawn shapes: that step failed")
+    for c in res.get("charts", []):
+        if c["local_read"] and "check_failed" in c["local_read"]:
+            out.append(f"the check of the chart in region {c['region']} failed: its values could not be checked")
+    return out
+
+
 def checked_chart(run, p, chart, read, lines):
-    """The local chart read as far as the page itself confirms it (chart_check), else None. Never costs the page."""
+    """{"checked": the local chart read as far as the page itself confirms it (chart_check), else None}. Never costs the page."""
     if read["unresolved"]:
-        return None
+        return {"checked": None}
     try:
         import numpy as np
         from PIL import Image
         import chart_check
         img = np.asarray(Image.open(C.page_dir(run, p) / "page150_upright.png").convert("RGB"))
-        return chart_check.check(read["rows"], chart["box_upright_150"], lines, img)
+        return {"checked": chart_check.check(read["rows"], chart["box_upright_150"], lines, img)}
     except Exception as e:
         C.log_event(run, f"p{p} chart {chart['region']} not checked {type(e).__name__}: {e}")
-        return None
+        return {"checked": None, "check_failed": True}
 
 
 def compare(s1_rows, s2_rows):

@@ -16,6 +16,7 @@ import argparse, hashlib, json, os, pathlib, re, subprocess, sys, time
 
 sys.path.insert(0, str(pathlib.Path(__file__).parent))
 import common as C
+import page_text
 
 HERE = pathlib.Path(__file__).parent
 PY_PADDLE = C.WORK / ".venv-paddle" / "Scripts" / "python.exe"
@@ -27,9 +28,8 @@ MAX_PAGE_ATTEMPTS = 2
 # ---------------------------------------------------------------- router
 def route_page(pdfium, page):
     W, H = page.get_size()
-    tp = page.get_textpage()
-    text = tp.get_text_range()
-    chars = sum(1 for ch in text if not ch.isspace())
+    chars = page_text.visible_count(page)      # not the text hidden under a scan, not a font without its code table
+    drawn, curved = page_text.drawings(page)
     boxes = []
     for obj in page.get_objects(filter=[pdfium.raw.FPDF_PAGEOBJ_IMAGE], max_depth=4):
         l, b, r, t = obj.get_bounds()
@@ -44,11 +44,13 @@ def route_page(pdfium, page):
     g = np.asarray(page.render(scale=C.ROUTE_INK_DPI / 72, grayscale=True).to_pil())
     ink = float((g < 200).mean())
     d = {"text_layer_chars": chars, "image_objects": len(boxes), "image_area_frac": round(img_frac, 4),
-         "ink_frac_36dpi": round(ink, 5), "image_boxes_px72": [[round(v, 1) for v in b] for b in boxes]}
+         "ink_frac_36dpi": round(ink, 5), "image_boxes_px72": [[round(v, 1) for v in b] for b in boxes], "drawn_figure": drawn}
     if chars >= C.ROUTE_TEXT_MIN_CHARS:
         if img_frac >= C.ROUTE_MIXED_MIN_IMAGE_FRAC:
             return "MIXED", (f"text layer has {chars} chars (>= {C.ROUTE_TEXT_MIN_CHARS}) and embedded images cover "
                              f"{img_frac:.1%} (>= {C.ROUTE_MIXED_MIN_IMAGE_FRAC:.0%}): text layer + OCR of image regions"), d
+        if drawn:
+            return "MIXED", f"text layer has {chars} chars (>= {C.ROUTE_TEXT_MIN_CHARS}) and a figure may be drawn on the page", d
         return "TEXT", f"text layer has {chars} chars (>= {C.ROUTE_TEXT_MIN_CHARS}), images {img_frac:.1%}: read text layer, no OCR", d
     if ink < C.ROUTE_BLANK_MAX_INK and not boxes:
         return "BLANK", f"text layer {chars} chars, ink {ink:.4%} (< {C.ROUTE_BLANK_MAX_INK:.1%}), no images: blank, no OCR", d
@@ -58,8 +60,9 @@ def route_page(pdfium, page):
 def text_layer_words(page):
     tp = page.get_textpage(); n = tp.count_chars(); H = page.get_size()[1]
     words, cur, box = [], "", None
+    shown = set(page_text.visible_chars(tp))
     for i in range(n):
-        ch = tp.get_text_range(i, 1)
+        ch = tp.get_text_range(i, 1) if i in shown else " "
         if ch.isspace():
             if cur: words.append({"text": cur, "box_pt": box}); cur, box = "", None
             continue
@@ -145,7 +148,7 @@ def stage2_jobs(run, pages, force_all, charts=True):
 
 
 def route_key():
-    return C._hash(("controller.py",), ("ROUTE_TEXT_MIN_CHARS", "ROUTE_MIXED_MIN_IMAGE_FRAC", "ROUTE_BLANK_MAX_INK", "ROUTE_INK_DPI"))
+    return C._hash(("controller.py", "page_text.py"), ("ROUTE_TEXT_MIN_CHARS", "ROUTE_MIXED_MIN_IMAGE_FRAC", "ROUTE_BLANK_MAX_INK", "ROUTE_INK_DPI"))
 
 
 # ---------------------------------------------------------------- main
