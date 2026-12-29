@@ -13,6 +13,7 @@ SEEN = 3             # and how many votes: one line where outlines and character
 LIKE = 0.6           # share of its characters a line has to have in common with what the page reader read
 ENOUGH = 0.5         # share of the lines that must have as many outlines as characters, or the outlines are no letters
 CONFIRMED = 0.96     # confidence of a line spelled from its outlines
+DRAWING = 100        # no letter has more points than this: an icon has
 IN_DOUBT = 0.6       # below common.LOW_CONF: flagged further on
 
 
@@ -140,6 +141,23 @@ class Letters:
         self.groups, self.known = collections.defaultdict(list), {}
         self.votes, self.plain = collections.defaultdict(collections.Counter), collections.defaultdict(collections.Counter)
         self.words = collections.Counter()
+        self.gaps = {}                       # how much nearer than usual the next letter stands after (1) and before (0) an outline
+
+    def learn_gaps(self, rows):
+        """The top of an f and the foot of a j lean over their neighbours: beside them a space looks too narrow."""
+        near = collections.defaultdict(list)
+        for line in rows:
+            size = max((s[2][3] - s[2][1] for s in line), default=0)
+            for a, b in zip(line, line[1:]):
+                gap = (b[2][0] - a[2][2]) / size
+                if gap < 0.2:                # within a word
+                    near[self.kind(a), 1].append(gap); near[self.kind(b), 0].append(gap)
+        usual = statistics.median(g for gs in near.values() for g in gs) if near else 0
+        self.gaps = {k: max(0, usual - statistics.median(gs)) for k, gs in near.items() if len(gs) >= 10}
+
+    def leaning(self, a, b):
+        """By how much the gap between two outlines is wider than it looks, as a share of the line's height."""
+        return sum(self.gaps[k] for k in ((self.kind(a), 1), (self.kind(b), 0)) if k in self.gaps)
 
     def kind(self, shape):
         """The number of this outline: one for all that are drawn in the same order through nearly the same points."""
@@ -221,6 +239,7 @@ def _doc_letters(pages):
         letters.words.update(re.findall(r"[^\W\d_]{2,}", text))
         if line:
             letters.learn_joined(line, text)
+    letters.learn_gaps(line for line, _ in rows)
     return letters
 
 
@@ -241,7 +260,7 @@ def respell(line, made, letters, ways):
     """The line as its outlines spell it, in its text and its words. "changed", "same", "doubt" (its numbers differ, and it is
     not certain that the outlines are all of it) or None (nothing to go by)."""
     old = _bare(line["text"])
-    if not made or not old:
+    if not made or not old or all(len(s[0]) > DRAWING for s in made):
         return None
     if is_sideways(line, made):
         return respell_sideways(line, made, letters, ways)
@@ -296,10 +315,10 @@ def respell(line, made, letters, ways):
             if s[2][3] - s[2][1] < 0.75 * high and foot - s[2][3] > 0.2 * high:
                 text = text.translate(RAISED)
         at += len(ch)
-        gap = last is not None and s[2][0] - last[2]     # as wide as a space, or nearly and the page reader saw one
+        gap = last is not None and s[2][0] - last[2][2] + (letters.leaning(last, s) * size if apart_from(text, words) else 0)     # as wide as a space, or nearly and the page reader saw one
         if last is None or gap > (0.2 if at - len(ch) in spaces else 0.38) * size:
             if last is not None:
-                words.append({"text": " ", "box": [last[2], line["box"][1], s[2][0], line["box"][3]]})
+                words.append({"text": " ", "box": [last[2][2], line["box"][1], s[2][0], line["box"][3]]})
             words.append({"text": text, "box": [s[2][0], line["box"][1], s[2][2], line["box"][3]]})
         else:
             words[-1]["text"] += text; words[-1]["box"][2] = max(words[-1]["box"][2], s[2][2])
@@ -310,7 +329,7 @@ def respell(line, made, letters, ways):
             words[-1]["box"][2] = x
             words += [{"text": " ", "box": [x, line["box"][1], x, line["box"][3]]},
                       {"text": text[cut:], "box": [x, line["box"][1], s[2][2], line["box"][3]]}]
-        last = s[2]
+        last = s
     for w in words:
         w["text"] = letters.l_or_i(w["text"])
     text = "".join(w["text"] for w in words)
@@ -319,6 +338,11 @@ def respell(line, made, letters, ways):
         return "same"
     line.update(first_read=line["first_read"] if "first_read" in line else line["text"], text=text, words=words)
     return "changed"
+
+
+def apart_from(text, words):
+    """A closing sign, a footnote mark or what follows an apostrophe or an opening bracket never needs a space made out."""
+    return (text[:1].isalnum() and text[:1] not in "⁰¹²³⁴⁵⁶⁷⁸⁹" or text[:1] in "-–—(“\"") and words[-1]["text"][-1:] not in "('’‘“"
 
 
 def _runs(shapes):
@@ -377,14 +401,40 @@ def respell_page(lines, shapes, letters, visible=lambda box: True):
         lines.append({"id": len(lines), "text": text, "score": CONFIRMED, "box": box, "words": [{"text": text, "box": box}],
                       "spelled": True, "not_seen": True, **({"sideways": True} if up else {})})
         did["added"] += len(group)
+    for l in lines:                             # one drawing of two like parts side by side is no number
+        if "spelled" not in l and len(_bare(l["text"])) < 3 and is_quote_mark([s for s in shapes if _within(s, l["box"])]):
+            l.update(first_read=l["text"], text='"', words=[{"text": '"', "box": l["box"]}], score=CONFIRMED, spelled=True)
+            did["changed"] += 1
     if used:                                    # hardly sure, and nothing is drawn there
-        inside = lambda s, b: s[2][0] < b[2] and s[2][2] > b[0] and s[2][1] < b[3] and s[2][3] > b[1]
-        gone = {id(l) for l in lines if l["score"] < (0.9 if len(_bare(l["text"])) < 3 and not _digits(l["text"]) else 0.5) and any(ch.isalnum() and ch != "一" for ch in l["text"]) and not any(inside(s, l["box"]) for s in shapes)}
+        gone = {id(l) for l in lines if l["score"] < (0.9 if len(_bare(l["text"])) < 3 and not _digits(l["text"]) else 0.5) and any(ch.isalnum() and ch != "一" for ch in l["text"]) and all(len(s[0]) > DRAWING or _around(s, l["box"]) for s in shapes if _within(s, l["box"]))}
         lines[:] = [l for l in lines if id(l) not in gone]
         did["not there"] += len(gone)
         for i, l in enumerate(lines):
             l["id"] = i
     return did
+
+
+def _within(s, b):
+    return s[2][0] < b[2] and s[2][2] > b[0] and s[2][1] < b[3] and s[2][3] > b[1]
+
+
+def _around(s, b):
+    return s[2][0] <= b[0] and s[2][1] <= b[1] and s[2][2] >= b[2] and s[2][3] >= b[3]
+
+
+def is_quote_mark(made):
+    """One outline alone, of two parts that are the same and stand side by side: a double quotation mark."""
+    if len(made) != 1:
+        return False
+    order, at, _ = made[0]
+    n = len(order) // 2
+    if len(order) % 2 or order[:n] != order[n:] or order.count("2") != 2:       # 2: move to
+        return False
+    (ax, ay), (bx, by) = ((at[k:k + 2 * n:2], at[k + 1:k + 2 * n:2]) for k in (0, 2 * n))
+    dx, dy = bx[0] - ax[0], by[0] - ay[0]
+    size = max(max(at[::2]) - min(at[::2]), max(at[1::2]) - min(at[1::2]))
+    alike = all(abs(q - p - d) <= SAME * size for u, v, d in ((ax, bx, dx), (ay, by, dy)) for p, q in zip(u, v))
+    return alike and abs(dx) >= max(ax) - min(ax) and abs(dy) <= SAME * size
 
 
 def usual_spelling(lines):
@@ -440,7 +490,7 @@ def main():
             C.save_record(run, dict(C.load_record(run, p), printed_label_ocr=s1["printed_label"]))
         if did["changed"] or did["added"] or did["not there"]:
             try:
-                seen = visual_read.read(np.asarray(Image.open(d / "page150_upright.png").convert("RGB")), w["lines"])
+                seen = visual_read.read(np.asarray(Image.open(d / "page150_upright.png").convert("RGB")), w["lines"], [c["box_upright_150"] for c in s1["charts"]])
                 C.atomic_write(d / "visual.json", {"page": p, "stage1_hash": s1["stage1_hash"], "found": seen})
             except Exception as e:
                 C.log_event(run, f"p{p} visual reading failed {type(e).__name__}: {e}")

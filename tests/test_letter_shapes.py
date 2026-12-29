@@ -167,3 +167,39 @@ def test_a_word_seen_once_in_an_unsure_line_takes_the_usual_spelling():
     assert usual_spelling(lines) == [lines[4]]
     assert lines[4]["text"] == "the AIIB adjustments" and [w["text"] for w in lines[4]["words"]] == ["the", "AIIB", "adjustments"]
     assert lines[4]["first_read"] == "the AllIB adiustments"
+
+
+def squeezed(text, read, lean=4.0):
+    """The same, but the letter b leans over what follows it: every gap after it is that much smaller."""
+    def draw(t):
+        shapes, line = drawn(t)
+        by, out = 0.0, []
+        for ch, (o, p, b) in zip(t.replace(" ", ""), shapes):
+            out.append((o, p, (b[0] - by, b[1], b[2] - by, b[3])))
+            by += lean * (ch == "b")
+        return out, line
+    known = X._doc_letters([(s, [l]) for s, l in (draw(t) for t in ["0123 456 789", "ab0 1bc 77", "98 a 210", "cb1 2b3", "a0c 1c2c 01", "21 c12 ac31 a3"] * 10)])
+    shapes, line = draw(text)
+    line.update(text=read)
+    X.respell_page([line], shapes, known)
+    return line["text"]
+
+
+def test_a_space_beside_a_letter_that_leans_over_it_is_kept():
+    assert squeezed("0ab c12 98", "0ab c12 98") == "0ab c12 98"        # an f or a j makes the space look too narrow
+    assert squeezed("0abc12 98", "0abc12 98") == "0abc12 98"           # and inside a word there is still none
+    assert not X.apart_from(")", [{"text": "4.0"}]) and not X.apart_from("s", [{"text": "Re'"}]) and not X.apart_from("⁴", [{"text": "Glen"}])
+
+
+def test_a_large_quotation_mark_is_no_number_and_an_icon_no_letter():
+    mark = lambda n: ("20002000", (0.0, 0.0, 4.0, 0.0, 4.0, 9.0, 0.0, 9.0) + (6.0, 0.0, 10.0, 0.0, 10.0, n, 6.0, n), (100, 0, 130, 30))
+    for second, want in ((9.0, '"'), (5.0, "77")):                    # two unlike parts are no quotation mark
+        shapes, line = drawn("abc 98")
+        big = {"id": 1, "text": "77", "score": 0.94, "box": [98, 0, 132, 32], "words": []}
+        X.respell_page([line, big], shapes + [mark(second)], letters())
+        assert big["text"] == want
+    for points, left in ((X.DRAWING + 1, 1), (30, 2)):
+        shapes, line = drawn("abc 98")
+        lines = [line, {"id": 1, "text": "X", "score": 0.67, "box": [100, 0, 120, 20], "words": []}]
+        X.respell_page(lines, shapes + [("2" + "1" * (points - 1), (0.0, 0.0) * points, (101, 1, 119, 19))], letters())
+        assert len(lines) == left
