@@ -68,3 +68,13 @@ def test_a_name_whose_cells_are_all_drawn_dashes_is_a_row_of_its_own():
     r = T.rebuild([0, 0, 600, 300], lines, None, gray)
     assert [x["label"] for x in r["rows"]] == ["Cash", "Help Limited (net)", "Homes"]
     assert [c["kinds"] for c in r["rows"][1]["reading_by_x"]] == [["dash_mark"]] * 2
+
+
+def test_a_line_that_is_only_the_unit_gives_the_table_its_unit():
+    def lines(*texts):
+        return [{"text": t, "box": [10, 20 * i, 100, 20 * i + 15]} for i, t in enumerate(texts)]
+    box, at = [0, 0, 200, 200], lambda *t: T.unit_lines(lines(*t), box)
+    assert T.find_unit(at("A loan of £655bn was made", "In £ bn", "Cash paid", "118.8"))["unit"] == "£bn"
+    assert T.find_unit(at("£000", "£000", "Rent"))["unit"] == "£000"
+    assert at("Rent", "118", "£000", "5") == []                       # the unit of the rows below it only
+    assert at("£m", "£000") == [] == at("A loan of £ bn size", "£5m") and T.unit_lines(lines("£m"), [300, 300, 400, 400]) == []

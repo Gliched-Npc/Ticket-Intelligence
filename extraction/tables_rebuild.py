@@ -784,6 +784,17 @@ def numeric_multiset(rows):
 UNIT_RX = re.compile(r"\(fm\)|£\s*['’]\s*m\b|£\s*['’]?\s*[0o]{3}['’]?s?|£\s*thousands?|£\s*m(?:illion)?\b|£\s*bn|£\s*billion", re.I)
 
 
+def unit_lines(lines, box):
+    """[(source, text)] of the lines in a table that say nothing but its unit ("In £ bn"), when they all say the same: a table
+    printed inside a box of text has its heading in the middle of that box. One with values above it, or printed sideways, is
+    the unit of some rows only."""
+    here = [l for l in lines if inside(l["box"], box)]
+    first = min((l["box"][1] for l in here if classify(l["text"])[0] in NUMERIC_KINDS), default=box[3])
+    said = [l["text"].strip() for l in here if "sideways" not in l and l["box"][1] < first + 5 and
+            re.fullmatch(rf"(?:(?:all )?(?:figures|amounts|values) )?(?:are )?(?:in )?\(?(?:{UNIT_RX.pattern})\)?", l["text"].strip(), re.I)]
+    return [("unit_line", said[0])] if said and len({find_unit([("", t)])["unit"] for t in said}) == 1 else []
+
+
 def find_unit(texts):
     for src, t in texts:
         m = UNIT_RX.search(t or "")

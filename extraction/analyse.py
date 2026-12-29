@@ -33,7 +33,7 @@ def analyse_page(run, p):
         other = [tuple(x) for x in t["title_texts"] if x[0] == "layout:text"]
         hdr = " | ".join(x for x in [tb.get("label_header", "")] + tb.get("header_spanning_labels", [])
                          + tb.get("column_header_labels", []) if x)
-        texts = title_like + [("table_header", hdr)] + other
+        texts = title_like + [("table_header", hdr)] + T.unit_lines(w["lines"], t["box_upright_150"]) + other
         unit = T.find_unit(texts)
         dec = T.escalation(tb, C.LOW_CONF)
         ys = [r["y"] for r in tb["rows"] if r["n_value_cells"]] if "rows" in tb and tb["rows"] else []
