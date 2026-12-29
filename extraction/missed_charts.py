@@ -34,7 +34,7 @@ def find(img, lines, taken):
                     b = l["box"]
                     if len(l["text"].split()) > 6 or "sideways" in l or (box[0] <= b[0] and box[1] <= b[1] and b[2] <= box[2] and b[3] <= box[3]):
                         continue
-                    if max(b[0] - box[2], box[0] - b[2], b[1] - box[3], box[1] - b[3]) <= 1.2 * (b[3] - b[1]):
+                    if max(b[0] - box[2], box[0] - b[2], b[1] - box[3], box[1] - b[3]) <= 2 * (b[3] - b[1]):
                         box = [min(box[0], b[0]), min(box[1], b[1]), max(box[2], b[2]), max(box[3], b[3])]
                         grown = True
             if not any(o[0] <= box[2] and box[0] <= o[2] and o[1] <= box[3] and box[1] <= o[3] for o in out):
