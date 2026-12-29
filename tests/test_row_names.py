@@ -95,7 +95,7 @@ def test_the_colour_reading_names_rows_that_share_a_name_and_confirms_the_table(
 
 def test_a_printed_total_that_does_not_fit_is_named():
     t = _quay(total=("33", "26.9"))
-    assert t.quality_class == D.Q_FAILED and t.selected is None
+    assert t.quality_class == D.Q_UNRESOLVED and t.selected is None
     assert "total row 'Total' does not add up under 'Cost 2030'" in t.flags and not any("2031" in f for f in t.flags)
 
 

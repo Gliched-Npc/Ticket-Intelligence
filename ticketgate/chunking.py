@@ -217,7 +217,8 @@ def table_chunks(ticket_id, part_id, part_sha, doc: D.Document, page: D.Page,
              or f.startswith(("group headings ", "several columns are named")) and "not certain" in f]
     cols = [_col_name(prim, i) for i in range(len(prim.columns))]
     sel_txt = (f"selected reading: {t.selected}" if t.selected else
-               "no reading selected (readings disagree or both fail); "
+               ("read the same two ways, but a printed total is not the sum of its rows; "
+                if any(f.startswith("agrees with the colour reading") for f in flags) else "no reading selected (readings disagree or both fail); ") +
                f"{t.primary} shown first" + (f", {t.alternate} kept" if t.alternate else ""))
     head = [f"Table: {t.title or 'untitled'}",
             f"Location: {_page_ref(page)}, table {t.table_key}",
@@ -345,15 +346,29 @@ def joined_chunks(ticket_id, part_id, part_sha, doc: D.Document, chunks: list[Ch
     return out
 
 
+def _no_data(page: D.Page, block: D.Block) -> str | None:
+    """What a picture holds when it holds no data, so that nobody takes it for something missed; None when it may hold some."""
+    lines = [ln.strip() for ln in block.text.split("\n") if re.search(r"[^\W_]", ln)]
+    lines = [ln for ln in lines if ln != str(page.printed)]
+    if not lines:
+        return "checked, no data: a picture with no words, numbers or scale in it"
+    if any(re.search(r"\d", ln) for ln in lines):
+        return None
+    if block.label != "chart" and statistics.median(len(ln.split()) for ln in lines) >= 4:       # running text, not the names in a figure
+        return "checked, no data besides its text: a picture with a text printed on it, no numbers or scale"
+    return None
+
+
 def chart_chunk(ticket_id, part_id, part_sha, doc, page, block, heading_chain=None) -> Chunk:
     """A chart region: its page, the section it sits in (heading chain), its
     nearby caption and the OCR words inside it, so a question about a figure
     can find it by caption, section or page."""
     ch = block.chart or {}
+    nothing = _no_data(page, block)
     hc = list(heading_chain or [])
     lines = ([("Section: " + " > ".join(hc))] if hc else []) + \
         [f"Chart or image on {_page_ref(page)}, region {ch['region'] if 'region' in ch else '?'}: "
-             f"{'its values are stored in a separate entry' if 'checked' in ch else D.CHART_NOT_READ}.",
+             f"{'its values are stored in a separate entry' if 'checked' in ch else nothing or D.CHART_NOT_READ}.",
              f"Layout class: {block.label}."]
     if "caption" in ch and ch["caption"]:
         lines.append(f"Nearby caption: {ch['caption']}")
@@ -364,7 +379,7 @@ def chart_chunk(ticket_id, part_id, part_sha, doc, page, block, heading_chain=No
                      "guaranteed): " + " ".join(block.text.split()))
     return _mk(ticket_id, part_id, part_sha, f"{block.block_id}:chart", kind=K_CHART,
                text="\n".join(lines), provenance=block.provenance, document_key=doc.document_key,
-               page=page, bbox=block.bbox, quality_class=None, flags=[] if "checked" in ch else ["chart_not_read"],
+               page=page, bbox=block.bbox, quality_class=None, flags=[] if "checked" in ch else ["no_data"] if nothing else ["chart_not_read"],
                meta={"block_id": block.block_id, "chart": {k: v for k, v in ch.items() if k != "ocr_lines"},
                      "heading_chain": hc})
 

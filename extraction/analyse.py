@@ -161,8 +161,9 @@ def finalise_page(run, p, stage2_all=False):
                     entry["stage2"] = None
                 else:
                     raw = (C.page_dir(run, p) / s2["attempts"][s2["final_attempt"]]["raw_file"]).read_text(encoding="utf-8")
-                    g = max(T.otsl_grid(raw) or [[]], key=len)
-                    placed = grid_place.place(T.grid_reading(g), [l for l in lines if T.inside(l["box"], t["box_upright_150"])])
+                    here = [l for l in lines if T.inside(l["box"], t["box_upright_150"])]
+                    g = grid_place.unglue(max(T.otsl_grid(raw) or [[]], key=len), here)
+                    placed = grid_place.place(T.grid_reading(g), here)
                     rows = placed["rows"]
                     leaf = tb.get("header_leaf_value_columns")
                     n_grid = max((len(r) for r in g), default=0)

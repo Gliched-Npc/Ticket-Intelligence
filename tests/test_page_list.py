@@ -217,3 +217,14 @@ def test_each_picture_has_an_entry_with_its_place():
     assert r["Status"] == "Extracted"
     assert r["What is missing"] == 'picture without words, meaning not read (top left, 2 times); ' \
                                    'picture with the words "Quay side", meaning not read (bottom right)'
+
+
+def test_a_picture_that_holds_no_data_says_so_and_one_that_may_does_not():
+    def said(*lines, label="image"):
+        page = _page(_figure([(t, 0.99, 300 + 40 * i, 20) for i, t in enumerate(lines)], label=label))
+        return next(c for c in _chunks(page) if c["kind"] == "chart")
+    assert "checked, no data: a picture with no words" in said()["text"] and "chart_not_read" not in said()["quality_flags"]
+    assert "checked, no data" in said("7", label="chart")["text"]            # "7" is the page number
+    assert "checked, no data besides its text" in said("The harbour report sets out how", "the board met its duties to the town")["text"]
+    for lines in (("Board", "Audit committee", "Risk committee"), ("Sales in the first year 40", "sales in the second year 60")):
+        assert "not read." in said(*lines)["text"]

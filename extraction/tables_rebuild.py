@@ -709,14 +709,15 @@ def numeric_multiset(rows):
 
 
 # ---------------------------------------------------------------- unit + escalation
-UNIT_RX = re.compile(r"\(fm\)|£\s*['’]\s*m\b|£\s*['’]?\s*0{3}['’]?s?|£\s*thousands?|£\s*m(?:illion)?\b|£\s*bn|£\s*billion", re.I)
+UNIT_RX = re.compile(r"\(fm\)|£\s*['’]\s*m\b|£\s*['’]?\s*[0o]{3}['’]?s?|£\s*thousands?|£\s*m(?:illion)?\b|£\s*bn|£\s*billion", re.I)
 
 
 def find_unit(texts):
     for src, t in texts:
         m = UNIT_RX.search(t or "")
         if m:
-            raw = m.group(0)
+            raw = re.sub(r"[oO](?=[0oO]*['’]?s?$)", "0", m.group(0)) if re.search(r"[0oO]{3}['’]?s?$", m.group(0)) else m.group(0)
+            raw = "(£m)" if raw.lower() == "(fm)" else raw           # misread signs: "£o00", "(fm)"; the words as read stay in "text"
             norm = ("£000" if re.search(r"0{3}|thousand", raw, re.I) else
                     "£m" if re.search(r"m", raw, re.I) and not re.search(r"bn|billion", raw, re.I) else "£bn")
             return {"unit": norm, "raw": raw, "source": src, "text": t[:160]}

@@ -528,3 +528,18 @@ def test_a_heading_with_text_of_its_own_is_not_the_title_of_the_table_below():
     assert A.title_of([("layout:paragraph_title", "Whips in office")], wide, box) == "Whips in office"
     lead = [("layout:table_title", "The department also pays these:"), ("layout:table_title", "Additional pay (audited)")]
     assert A.title_of(lead, [], box) == "Additional pay (audited)"
+
+
+def test_a_short_side_label_is_turned_when_it_stands_in_a_column_with_a_long_one():
+    pytest.importorskip("PIL")
+    import stage1_worker as S
+    from types import SimpleNamespace as NS
+    from PIL import Image
+    ln = lambda t, s, box: {"id": 0, "text": t, "score": s, "box": box, "words": []}
+    lines = [ln("Travel by air", 0.99, [60, y, 300, y + 20]) for y in range(20, 380, 40)] + [
+        ln("$", 0.6, [10, 100, 34, 200]), ln("m", 0.97, [12, 230, 32, 258]), ln("I", 0.97, [310, 230, 320, 250])]
+    def predict(sheet, **_):                 # the long one and the short one, in the order they were laid on the sheet
+        return [{"rec_texts": ["Tonnes", "km"], "rec_scores": [0.95, 0.9], "rec_boxes": [[40, 45, 200, 90], [40, 140, 100, 180]]}]
+    pipe = NS(paddlex_pipeline=NS(general_ocr_pipeline=NS(predict=predict)))
+    S.read_sideways(pipe, Image.new("RGB", (400, 400), "white"), lines)
+    assert [l["text"] for l in lines[-3:]] == ["Tonnes", "km", "I"]

@@ -93,3 +93,10 @@ def test_the_line_under_a_heading_gives_its_columns():
     ranges = [[160, 200], [240, 290], [330, 380], [450, 500], [550, 590], [640, 685]]
     out, off, said = H.over_columns(head, line, ranges, rules)
     assert H.spread(out)[0] == ["Company"] * 3 + ["Group"] * 3 and not off and not said
+
+
+def test_a_space_lost_at_the_end_of_a_line_in_a_cell_comes_back():
+    ln = lambda t, y, x=0: {"text": t, "box": [x, y, x + 200, y + 20]}
+    lines = [ln("Risks faces", 0), ln("increasing costs", 24), ln("over", 48), ln("head", 0, 400), ln("overhead", 72)]
+    lines[3]["box"] = [0, 60, 200, 80]
+    assert G.unglue([["Risks facesincreasing costs", "overhead", "12"]], lines) == [["Risks faces increasing costs", "overhead", "12"]]

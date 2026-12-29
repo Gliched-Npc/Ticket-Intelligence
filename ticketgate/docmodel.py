@@ -325,12 +325,17 @@ _UNIT_RE = re.compile("(" + _UNIT + "|%)", re.I)
 _TITLE_UNIT = re.compile(r"(?:^|[,(:;\u2013-]|\bin)\s*(?:in\s+)?(" + _UNIT + r")\s*(?:$|[),:;])", re.I)
 
 
+def _unit_signs(t: str) -> str:
+    """OCR's usual misreadings of a unit's signs put right: "(fm)" for (£m), "£o00" for £000. Nothing else is written so."""
+    return re.sub(r"([£$€¥₹]\s?['’]?)[0oO]{3}(?=['’]?s?\b)", r"\g<1>000", re.sub(r"\(fm\)", "(£m)", t))
+
+
 def find_unit(texts: list[str]) -> tuple[str | None, str | None]:
     """First unit marker in the given texts (title, header). (normalised, raw)."""
     for t in texts:
         if not t:
             continue
-        t = re.sub(r"\(fm\)", "(£m)", t)            # OCR's usual misreading of the sign; no other unit is written so
+        t = _unit_signs(t)
         m = _UNIT_RE.search(t)
         if m:
             raw = m.group(1)
@@ -341,7 +346,7 @@ def find_unit(texts: list[str]) -> tuple[str | None, str | None]:
 
 def title_unit(title: str | None) -> tuple[str | None, str | None]:
     """The unit a table title states: "Investment projects, NOK thousand", "Costs (€m)", "in millions"."""
-    m = _TITLE_UNIT.search(title or "")
+    m = _TITLE_UNIT.search(_unit_signs(title or ""))
     return find_unit([m.group(1)]) if m else (None, None)
 
 
@@ -352,6 +357,7 @@ _UNIT_LINE_REST = re.compile(r"\W*(?:(?:all|amounts?|figures?|values?|are|is|sho
 def unit_line(line: str) -> tuple[str | None, str | None]:
     """The unit of a line that states nothing but a unit: "(In Thousands)", "Amounts in £'000",
     "(in millions, except per share amounts)". A sentence that mentions a unit is not one."""
+    line = _unit_signs(line)
     unit, raw = find_unit([line])
     if unit is None or unit == "%" or not _UNIT_LINE_REST.fullmatch(line.replace(raw, " ", 1)):
         return None, None

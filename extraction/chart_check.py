@@ -261,8 +261,8 @@ def _measure(img, at, step, scale, colours, thin, edge):
     for x in at:
         row = []
         for j, c in enumerate(colours):
-            if thin[j]:
-                h = _heights(img, x, colours, (top, bottom))
+            if thin[j]:                  # a line can begin or end just beside the middle of its period's name
+                h = next((h for d in range(max(1, int(0.1 * step))) for s in (d, -d) for h in [_heights(img, x + s, colours, (top, bottom))] if j in h), {})
                 row.append((h[j] - b) / a if j in h else None)
                 continue
             x0, x1 = int(x - 0.48 * step), int(x + 0.48 * step)
@@ -303,7 +303,7 @@ def _shade(img, at, step, colours, j, edge):
 
 
 def check(rows, box, lines, img):
-    if not rows or len(rows) < 3 or len({len(r) for r in rows}) != 1 or len(rows[0]) < 2:
+    if not rows or len({len(r) for r in rows}) != 1 or min(len(rows), len(rows[0])) < 2:
         return None
     inside = [l for l in lines if T.inside(l["box"], box)]
     words = []

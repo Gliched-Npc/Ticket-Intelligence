@@ -290,3 +290,18 @@ def _place_block(rows, at, out, line, headings=None):
             elif not (len(_norm(t["text"])) == 1 and k < len(cells) and cells[k] is not None and cells[k]["kinds"] == ["dash_empty"]):
                 # (OCR reads a dash as "1" now and then)
                 out["wrong"].append({"row": rows[i]["row"], "label": rows[i]["label"], "flag": "printed_number_left_out", "value": t["text"]})
+
+
+def unglue(grid, lines):
+    """The table model leaves out the space where a text goes on in the next line of its cell ("facesincreasing"). The page's
+    own lines say where one ended: the last word of a line and the first of the line under it, printed as one word nowhere."""
+    text = [(l["text"].split(), l["box"]) for l in lines if l["text"].strip()]
+    known = {w for ws, _ in text for w in ws}
+    pairs = {}
+    for ws, a in text:
+        under = [(b[1], vs) for vs, b in text if a[1] < b[1] and b[1] - a[3] < a[3] - a[1] and min(a[2], b[2]) > max(a[0], b[0])]
+        if under and not ws[-1].endswith("-"):
+            vs = min(under, key=lambda u: u[0])[1]
+            if ws[-1] + vs[0] not in known and re.search(r"[^\W\d_]", ws[-1] + vs[0]):
+                pairs[ws[-1] + vs[0]] = f"{ws[-1]} {vs[0]}"
+    return [[" ".join(pairs[w] if w in pairs else w for w in c.split(" ")) for c in r] for r in grid]

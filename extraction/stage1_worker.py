@@ -12,6 +12,7 @@ import json, os, pathlib, re, sys, time, traceback
 
 sys.path.insert(0, str(pathlib.Path(__file__).parent))
 import common as C
+import read_again
 import tables_rebuild as T
 
 os.environ.setdefault("PADDLE_PDX_DISABLE_MODEL_SOURCE_CHECK", "True")
@@ -136,6 +137,10 @@ def read_sideways(pipe, up, lines):
     todo = [l for l in lines if tall(l) and l["box"][3] - l["box"][1] > 1.5 * high]
     if not todo:
         return 0
+    # a short one ("km", "No") is told from an upright letter by standing in one column with a long one
+    short = [l for l in lines if tall(l) and not any(l is t for t in todo) and any(
+        abs(l["box"][0] + l["box"][2] - t["box"][0] - t["box"][2]) < t["box"][2] - t["box"][0] for t in todo)]
+    todo = todo + short
     ways = []
     for turn in (Image.Transpose.ROTATE_270, Image.Transpose.ROTATE_90):       # most are read from below upwards
         cuts = [up.crop([int(l["box"][0]) - 3, int(l["box"][1]) - 6, int(l["box"][2]) + 4, int(l["box"][3]) + 7]).transpose(turn) for l in todo]
@@ -158,7 +163,7 @@ def read_sideways(pipe, up, lines):
         ways.append(best)
     best = max(ways, key=lambda w: sum(score for _, score in w.values()))      # one way for the page: upside down, "000" still reads well
     for n, l in enumerate(todo):
-        if n in best and best[n][1] >= 0.75 and best[n][1] > l["score"]:
+        if n in best and best[n][1] >= 0.75 and (best[n][1] > l["score"] or any(l is s for s in short) and len(re.findall(r"[^\W\d_]", best[n][0])) > 1):
             l.update(text=best[n][0], score=best[n][1], words=[{"text": best[n][0], "box": l["box"]}], sideways=True)
     return 2
 
@@ -249,8 +254,6 @@ def process(page_no, run, pdf, pipe, clf, vs, base):
     lines = lines_from_ocr(ocr)
     calls += read_swallowed(pipe, up, lines)
     calls += read_sideways(pipe, up, lines)
-    if regions is not None and fix is None:
-        lines = merge_text_layer(lines, regions, C.read_json(pdir / "text_layer.json"))
     tm["ocr_s"] = round(time.perf_counter() - t, 3)
     # layout + table structure, fed the same OCR
     t = time.perf_counter()
@@ -260,6 +263,14 @@ def process(page_no, run, pdf, pipe, clf, vs, base):
     tm["layout_table_s"] = round(time.perf_counter() - t, 3)
     layout = [{"label": b["label"], "score": round(float(b["score"]), 4), "coordinate": [float(x) for x in b["coordinate"]]}
               for b in tj["layout_det_res"]["boxes"]]
+    t = time.perf_counter()
+    sharp = page.render(scale=read_again.AGAIN_DPI / 72).to_pil().convert("RGB")
+    sharp = np.asarray(sharp.transpose(fix) if fix is not None else sharp)[:, :, ::-1]
+    calls += read_again.read_again(pipe.paddlex_pipeline.general_ocr_pipeline.text_rec_model, np.asarray(up)[:, :, ::-1], sharp, read_again.AGAIN_DPI / C.STAGE1_DPI, lines,
+                                   keep=[b["coordinate"] for b in layout if b["label"] == "table"])
+    tm["read_again_s"] = round(time.perf_counter() - t, 3)
+    if regions is not None and fix is None:
+        lines = merge_text_layer(lines, regions, C.read_json(pdir / "text_layer.json"))
     tres = tj.get("table_res_list") or []
     # tables
     t = time.perf_counter()

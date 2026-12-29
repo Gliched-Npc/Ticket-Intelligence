@@ -1499,6 +1499,7 @@ class FrozenRunAdapter:
             else:
                 flags += [f"total row {r1.rows[x['row']].label!r} does not add up under {r1.columns[x['column']]!r}"
                           for x in D.total_row_checks(r1) if not x["ok"] and not D.subtotals_explain(r1, x)]
+                q = D.Q_UNRESOLVED       # read the same two ways: what is open is the printed sum, not the reading
         others = [k for k in readings if k != primary]
         decision = t["decision"]["decision"] if isinstance(t["decision"], dict) else str(t["decision"])
         if t["decision"]["triggered"] if isinstance(t["decision"], dict) else False:
