@@ -128,3 +128,12 @@ def test_a_key_printed_as_one_row_is_not_taken_for_the_axis():
     got = K.check(rows, BOX, lines, img)
     assert [r["name"] for r in got["rows"]] == YEARS and got["series"] == list(parts)
     assert _texts(got) == [list(r) for r in zip(*(r[1:] for r in rows[1:]))]
+
+
+def test_bars_are_measured_from_the_lines_not_from_numbers_printed_a_little_above_them():
+    img, lines = _bars(A, B, printed=False)
+    for l in lines:
+        if l["text"].isdigit() and l["box"][2] < 60:
+            l["box"][1:] = l["box"][1] - 6, l["box"][2], l["box"][3] - 6       # its word has the same box
+    got = K.check(_read([125, 85, 140, 165], [65, 110, 95, 40]), BOX, lines, img)
+    assert all(abs(int(v[6:]) - x) <= 2 for row, true in zip(_texts(got), zip(A, B)) for v, x in zip(row, true))

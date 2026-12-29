@@ -246,6 +246,27 @@ def _scale(tokens, k, at, step):
     return (a, b), edge
 
 
+def _on_the_lines(img, at, step, scale, edge):
+    """The scale moved to the grid lines drawn beside the axis numbers: a number may stand a little above or below its line."""
+    import numpy as np
+    a, b = scale
+    x0, x1 = max(0, int(min(at) - 0.45 * step)), int(max(at) + 0.45 * step)
+    tall = statistics.median(t[1][3] - t[1][1] for t in edge)
+    grey, off = img[:, x0:x1].astype(int).mean(axis=2), []
+    for t in edge:
+        y, best = a * t[2] + b, None
+        for q in range(max(4, round(y - 0.5 * tall)), min(len(grey) - 4, round(y + 0.5 * tall) + 1)):
+            # thin: it differs from what is above and from what is below it, along a good part of the plot
+            seen = np.minimum(np.abs(grey[q] - grey[q - 4]), np.abs(grey[q] - grey[q + 4])) > 15
+            if seen.mean() >= 0.15:
+                best = (best or []) + [q]
+        if best and best[-1] - best[0] <= 4:
+            off.append(statistics.mean(best) + 0.5 - y)
+    if len(off) < 3 or 2 * len(off) < len(edge) or max(off) - min(off) > 3 or abs(statistics.median(off)) <= 1.5:       # within the thickness of a line
+        return scale
+    return a, b + statistics.median(off)
+
+
 def _span(edge):
     """The rows between the ends of the scale: no title, legend or frame, and no other chart."""
     ys = [_mid(t[1], 1) for t in edge]
@@ -374,6 +395,7 @@ def _held(rows, box, lines, img):
     if found_n < MIN_FOUND * total:
         if found_n or k or scale is None or not colours:
             return None
+        scale = _on_the_lines(img, at, step, scale, edge)
         got = _measure(img, at, step, scale, colours, thin, edge)
         # a series whose colour is nowhere in the plot was not measured: "no bar seen" says nothing about it
         unseen = [j for j in range(len(series)) if not any(g[j] for g in got) and any(v[j] for v in values)]
