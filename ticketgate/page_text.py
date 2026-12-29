@@ -6,6 +6,7 @@ import re
 
 UNREADABLE = 0.1         # share of characters with no meaning (a font without its code table) from which the text is no text
 VOWELS = 0.5             # and the share of longer words that must hold a vowel: a shifted code gives letters, but no words
+ENOUGH = 50              # curved shapes that settle that letters are drawn (pdf_screen.ROUTE_DRAWN_LETTERS)
 INVISIBLE = 3            # render mode of the text laid under a scan
 
 
@@ -53,6 +54,8 @@ def drawings(page):
     fill, stroke, c = ctypes.c_int(), ctypes.c_int(), [ctypes.c_uint() for _ in range(4)]
     area, sizes, big, curved = page.get_size()[0] * page.get_size()[1], set(), 0, 0
     for o in page.get_objects(filter=[r.FPDF_PAGEOBJ_PATH], max_depth=6):
+        if curved >= ENOUGH and (big or len(sizes) >= 4):
+            break                                    # both answers are known: a page can hold thousands of shapes
         n = r.FPDFPath_CountSegments(o.raw)
         a, b, right, top = o.get_bounds()
         w, h = right - a, top - b

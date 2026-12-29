@@ -59,3 +59,5 @@ def test_letters_printed_as_shapes_are_read_as_a_picture():
 def test_both_programs_have_the_same_rules():
     with open(os.path.join(ROOT, "extraction", "page_text.py"), "rb") as a, open(P.__file__, "rb") as b:
         assert a.read() == b.read()
+    from ticketgate.pdf_screen import ROUTE_DRAWN_LETTERS
+    assert P.ENOUGH == ROUTE_DRAWN_LETTERS
