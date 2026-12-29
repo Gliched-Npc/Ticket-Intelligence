@@ -160,12 +160,12 @@ def test_the_points_of_a_list_are_no_column_names():
 
 def test_a_row_name_that_lost_a_letter_is_the_printed_one():
     row = lambda name: {"label": name, "reading_by_x": []}
-    line = lambda text, score=0.99: {"text": text, "score": score, "box": [0, 0, 9, 9]}
+    line = lambda text, sure=True: {"text": text, "score": 0.99, "box": [0, 0, 9, 9], **({"spelled": True} if sure else {})}
     rows = [row("UK Investments Limited"), row("UK Government Investments Limited")]
     page = [line("IUK Investments Limited"), line("UK Government"), line("Investments Limited")]
     got, flags = N.as_printed(rows, page)
     assert [r["label"] for r in got] == ["IUK Investments Limited", "UK Government Investments Limited"] and len(flags) == 1
-    assert N.as_printed(rows, [line("IUK Investments Limited", 0.7)] + page[1:]) == (rows, [])          # not a sure line
+    assert N.as_printed(rows, [line("IUK Investments Limited", False)] + page[1:]) == (rows, [])          # its letters are not confirmed
     assert N.as_printed([row("Note 11")], [line("Note 12")]) == ([row("Note 11")], [])                  # a number is no slip
     assert N.as_printed([row("Bond A"), row("Bond B")], [line("Bond A"), line("Bond B")])[1] == []
 

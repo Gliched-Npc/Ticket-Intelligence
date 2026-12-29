@@ -118,7 +118,7 @@ def as_printed(rows: list[dict], lines: list[dict]) -> tuple[list[dict], list[st
     names = [A._tokens(r["label"] or "") for r in rows]
     printed = [(A._tokens(l["text"]), l) for l in lines]
     every = " " + " ".join(x for words, _ in printed for x in words) + " "
-    free = [(words, l) for words, l in printed if words and words not in names and l["score"] >= 0.96]
+    free = [(words, l) for words, l in printed if words and words not in names and "spelled" in l]     # every letter known by its outline
     out, flags = [], []
     for r, name in zip(rows, names):
         hits = [l["text"] for words, l in free if _one_letter(name, words)] if name and f" {' '.join(name)} " not in every else []
