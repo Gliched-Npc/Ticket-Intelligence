@@ -101,3 +101,17 @@ def test_a_closer_look_puts_numbers_right_and_leaves_the_words():
     assert R.look_closer(rec, l, page) and l["text"] == "111 X"
     said[3] = "42"
     assert not R.look_closer(rec, l, page) and l["text"] == "111 X"
+    for text, right in (("1", "1111"), ("4", "4")):                     # strokes alone need no reading, and change only 1s
+        l = {"text": text, "score": R.IN_DOUBT, "box": [0, 0, 60, 20], "words": [{"text": text, "box": [0, 0, 60, 20]}]}
+        assert R.look_closer(lambda cuts: [{"rec_text": "(cid:1)", "rec_score": 0.8} for _ in cuts], l, page) is (text == "1")
+        assert l["text"] == right
+
+
+def test_a_line_read_as_nonsense_is_taken_word_by_word():
+    import numpy as np
+    page = np.full((20, 60, 3), 255, "uint8")
+    page[3:17, 6:9] = page[3:17, 11:18] = page[5:17, 40:47] = 0
+    said = {2: "31", 1: "March"}
+    l = {"text": "3rc", "score": R.IN_DOUBT, "box": [0, 0, 60, 20], "words": [{"text": "3rc", "box": [0, 0, 60, 20]}]}
+    assert R.look_closer(lambda cuts: [{"rec_text": said[len(R._marks(c)[1])], "rec_score": 0.9} for c in cuts], l, page)
+    assert l["text"] == "31 March" and l["first_read"] == "3rc"

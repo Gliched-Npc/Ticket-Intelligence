@@ -216,7 +216,7 @@ def table_chunks(ticket_id, part_id, part_sha, doc: D.Document, page: D.Page,
     about = [f[0].upper() + f[1:] for f in flags if f.startswith("column names carried over")
              or f.startswith(("group headings ", "several columns are named")) and "not certain" in f]
     cols = [_col_name(prim, i) for i in range(len(prim.columns))]
-    sel_txt = (f"selected reading: {t.selected}" if t.selected else
+    sel_txt = (f"selected reading: {t.selected}" + (f"; {D.TOTAL_OFF}" if D.TOTAL_OFF in flags else "") if t.selected else
                ("read the same two ways, but a printed total is not the sum of its rows; "
                 if any(f.startswith("agrees with the colour reading") for f in flags) else "no reading selected (readings disagree or both fail); ") +
                f"{t.primary} shown first" + (f", {t.alternate} kept" if t.alternate else ""))

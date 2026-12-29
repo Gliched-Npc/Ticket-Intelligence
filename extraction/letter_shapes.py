@@ -1,0 +1,372 @@
+"""Letters that are drawn, read by their shape. A PDF made with "Print to PDF" holds no text, but every letter in it is an
+outline of its own, the same one wherever that letter stands. The page reader's own lines teach which outline is which letter
+(the lines with as many outlines as characters vote); then every line is spelled from its outlines, which cannot take 111 for
+11 or 1 for 7. A photographed page has no outlines and is left as it was read.
+
+python letter_shapes.py RUN: corrects words.json, the table titles and visual.json of the run's OCR pages, once per run."""
+import collections, ctypes, difflib, pathlib, re, statistics, sys, unicodedata
+
+SAME = 0.09          # two outlines drawn in the same order are one letter when no point is further off than this share of its size
+SURE = 0.6           # share of the votes the commonest letter needs
+RAISED = str.maketrans("0123456789", "⁰¹²³⁴⁵⁶⁷⁸⁹")
+SEEN = 3             # and how many votes: one line where outlines and characters only happen to be as many teaches nothing
+LIKE = 0.6           # share of its characters a line has to have in common with what the page reader read
+ENOUGH = 0.5         # share of the lines that must have as many outlines as characters, or the outlines are no letters
+CONFIRMED = 0.96     # confidence of a line spelled from its outlines
+IN_DOUBT = 0.6       # below common.LOW_CONF: flagged further on
+
+
+def outlines(page, transpose, dpi):
+    """[(drawing order, points, box)] of the filled outlines of letter size on this page, box in pixels of the upright image."""
+    import pypdfium2.raw as r
+    W, H = page.get_size()
+    left, bottom = page.get_mediabox()[:2] if page.get_cropbox() is None else page.get_cropbox()[:2]
+    k, out = dpi / 72, []
+    if page.get_rotation():                  # shortcut: a page with a /Rotate entry is left as read, until one turns up
+        return out
+    x, y, fill, stroke = ctypes.c_float(), ctypes.c_float(), ctypes.c_int(), ctypes.c_int()
+    for o in page.get_objects(filter=[r.FPDF_PAGEOBJ_PATH], max_depth=6):
+        a, b, c, d = o.get_bounds()
+        n = r.FPDFPath_CountSegments(o.raw)
+        r.FPDFPath_GetDrawMode(o.raw, fill, stroke)
+        if max(c - a, d - b) > 60 or not 4 <= n <= 400 or not fill.value or stroke.value:
+            continue
+        order, points = [], []
+        for i in range(n):
+            s = r.FPDFPath_GetPathSegment(o.raw, i)
+            r.FPDFPathSegment_GetPoint(s, x, y)
+            order.append(str(r.FPDFPathSegment_GetType(s))); points += [round(x.value, 3), round(y.value, 3)]
+        a, b, c, d = a - left, H - (d - bottom), c - left, H - (b - bottom)
+        box = {"none": (a, b, c, d), "ROTATE_90": (b, W - c, d, W - a), "ROTATE_180": (W - c, H - d, W - a, H - b),
+               "ROTATE_270": (H - d, a, H - b, c)}[transpose]
+        out.append(("".join(order), tuple(points), tuple(v * k for v in box)))
+    return out
+
+
+def _bare(text):
+    return re.sub(r"\s", "", text)
+
+
+def _digits(text):
+    return re.findall(r"\d", text)
+
+
+_LOOKS = str.maketrans({"I": "l", "|": "l", "’": "'", "‘": "'", "“": '"', "”": '"', "–": "-", "—": "-", "−": "-", "一": "-", "º": "°", **dict(zip("⁰¹²³⁴⁵⁶⁷⁸⁹", "0123456789"))})
+
+
+def _fold(ch):
+    """The same for characters whose outlines are alike: the page reader's word on them stands."""
+    return ch.translate(_LOOKS).lower()
+
+
+def by_line(shapes, boxes):
+    """For each line's box the outlines it is made of, from left to right, each once. An outline within reach of two lines
+    belongs to the one whose middle is nearer."""
+    out = [[] for _ in boxes]
+    for s in shapes:
+        x, y, wide, high = (s[2][0] + s[2][2]) / 2, (s[2][1] + s[2][3]) / 2, s[2][2] - s[2][0], s[2][3] - s[2][1]
+        near = []
+        for n, b in enumerate(boxes):
+            size = min(b[3] - b[1], b[2] - b[0]) if b[3] - b[1] > 2.5 * (b[2] - b[0]) else b[3] - b[1]      # (a lone 1 is tall, too)
+            aside = max(b[0] - x, x - b[2], 0) / size          # the reader's boxes cut a little off at the ends and below
+            if aside <= 0.3 and b[1] - 0.1 * size <= y <= b[3] + 0.1 * size and high <= 1.1 * size and not (len(s[0]) <= 5 and wide > 1.2 * size):
+                near.append((abs(2 * y - b[1] - b[3]) / (b[3] - b[1]) + 4 * aside, n))                        # (no rules, no shading)
+        if near:
+            line = out[min(near)[1]]
+            if not any(s[0] == t[0] and max(abs(u - v) for u, v in zip(s[2], t[2])) < 1 for t in line):
+                line.append(s)
+    return [sorted(line, key=lambda s: s[2][0]) for line in out]
+
+
+def is_sideways(line, made):
+    if "sideways" in line or len(made) < 2:
+        return "sideways" in line
+    x, y = ([(s[2][k] + s[2][k + 2]) / 2 for s in made] for k in (0, 1))
+    return max(y) - min(y) > 2 * (max(x) - min(x))
+
+
+def respell_sideways(line, made, letters, ways):
+    """Letters standing one above the other: read from below upwards or from above down, whichever is the more like what was
+    read, or as the other such lines of the page (ways: how many of them went up, -1, and down, 1)."""
+    old = _bare(line["text"])
+    both = {way: _fill(letters.spell(sorted(made, key=lambda s: way * s[2][1]), alone=True), old) for way in (-1, 1)}
+    both = {way: "".join(t) for way, t in both.items() if None not in t}
+    if not both:
+        return None
+    like = lambda t: difflib.SequenceMatcher(None, _fold(old), _fold(t), autojunk=False).ratio()
+    way = max(both, key=lambda w: (like(both[w]), ways[w]))
+    new = both[way]
+    if like(new) < LIKE:
+        return None
+    if len(both) == 2 and like(both[-way]) == like(new) and both[-way] != new:
+        if ways[way] == ways[-way]:
+            return None
+    elif like(new) > 0.8 and len(new) > 1:
+        ways[way] += 1
+    if _digits(new) == _digits(old):
+        return "same"
+    text = line["text"] if _fold(new) == _fold(old) else new
+    line.update(first_read=line["first_read"] if "first_read" in line else line["text"], text=text, sideways=True,
+                score=max(line["score"], CONFIRMED), words=[{"text": text, "box": line["box"]}])
+    return "changed"
+
+
+class Letters:
+    def __init__(self):
+        self.groups, self.known = collections.defaultdict(list), {}
+        self.votes, self.plain = collections.defaultdict(collections.Counter), collections.defaultdict(collections.Counter)
+
+    def kind(self, shape):
+        """The number of this outline: one for all that are drawn in the same order through nearly the same points."""
+        if shape[:2] not in self.known:
+            xs, ys = shape[1][::2], shape[1][1::2]
+            size = max(max(xs) - min(xs), max(ys) - min(ys)) or 1
+            at = [v for x, y in zip(xs, ys) for v in ((x - min(xs)) / size, (y - min(ys)) / size)]
+            off, n = min(((max(abs(a - b) for a, b in zip(at, other)), n) for other, n in self.groups[shape[0]]), default=(1, 0))
+            if off > SAME:
+                n = len(self.known)
+                self.groups[shape[0]].append((at, n))
+            self.known[shape[:2]] = n
+        return self.known[shape[:2]]
+
+    def keys(self, line):
+        """(kind, height, foot) of each outline, the last two against the line: they tell s from S and a comma from an apostrophe."""
+        size, foot = max(s[2][3] - s[2][1] for s in line) or 1, statistics.median(s[2][3] for s in line)
+        return [(self.kind(s), round((s[2][3] - s[2][1]) / size * 3), round((foot - s[2][3]) / size * 3)) for s in line]
+
+    def learn(self, line, text, which=None):
+        for i, (key, ch) in enumerate(zip(self.keys(line), _bare(text))):
+            if which is None or which[i]:
+                ch = unicodedata.normalize("NFKC", ch) if ch.isdigit() else ch
+                self.votes[key][ch] += 1
+                self.plain[key[0]][ch] += 1
+
+    def spell(self, line, alone=False):
+        """What each outline stands for; None where that is not known. alone: whatever its place in the line."""
+        out = []
+        for key in self.keys(line) if line else []:
+            v = self.plain[key[0]] if alone else self.votes[key] if key in self.votes and sum(self.votes[key].values()) >= SEEN else self.plain[key[0]] if key[0] in self.plain else None
+            ch, n = v.most_common(1)[0] if v else (None, 0)
+            out.append(ch if v and n >= max(SEEN, SURE * sum(v.values())) else None)
+        return out
+
+    def learn_joined(self, line, text):
+        """An outline that is several letters ("fi"): what the page reader has where only this one is unknown."""
+        said, old = self.spell(line), _bare(text)
+        for i, ch in enumerate(said):
+            if ch is None and all(said[max(0, i - 3):i]) and all(said[i + 1:i + 4]):
+                before, after = "".join(said[max(0, i - 3):i]), "".join(said[i + 1:i + 4])
+                m = re.search(re.escape(before) + r"([^\s\d]{2,3})" + re.escape(after), old)
+                if m and len(before) + len(after) >= 3:
+                    for votes in (self.votes[self.keys(line)[i]], self.plain[self.kind(line[i])]):
+                        votes[m.group(1)] += 1
+
+
+def _doc_letters(pages):
+    """The letters of a document, or None if its outlines are no letters. pages: [(outlines, lines)]."""
+    letters, rows = Letters(), []
+    for shapes, lines in pages:
+        flat = [l for l in lines if "sideways" not in l and _bare(l["text"])]
+        rows += zip(by_line(shapes, [l["box"] for l in flat]), [l["text"] for l in flat])
+    even = [(line, text) for line, text in rows if len(line) == len(_bare(text))]
+    if len(even) < 20 or len(even) < ENOUGH * len(rows):
+        return None
+    for line, text in even:
+        letters.learn(line, text)
+    first, letters.votes, letters.plain = [letters.spell(line) for line, _ in even], collections.defaultdict(collections.Counter), collections.defaultdict(collections.Counter)
+    for (line, text), said in zip(even, first):          # again, only where the neighbours fit: a line may happen to have as many of both
+        fits = [True, *(a is not None and _fold(a) == _fold(b) for a, b in zip(said, _bare(text))), True]
+        letters.learn(line, text, [fits[i] and fits[i + 2] and sum(fits) > 0.8 * len(fits) for i in range(len(line))])
+    for line, text in rows:
+        if line:
+            letters.learn_joined(line, text)
+    return letters
+
+
+def _fill(said, old):
+    """Outlines that are not known (a bullet, a % in a rare type) take the page reader's characters from the same place, never digits."""
+    new = "".join(ch or "\0" for ch in said)
+    at = [i for i, ch in enumerate(said) for _ in (ch or "\0")]
+    out = list(said)
+    for how, a, b, c, d in difflib.SequenceMatcher(None, _fold(old), _fold(new), autojunk=False).get_opcodes():
+        part = old[a:b]
+        if how == "replace" and set(new[c:d]) == {"\0"} and not _digits(part) and (d - c == b - a or d - c == 1 and b - a <= 3):
+            for q in range(c, d):
+                out[at[q]] = part if d - c == 1 else part[q - c]
+    return out
+
+
+def respell(line, made, letters, ways):
+    """The line as its outlines spell it, in its text and its words. "changed", "same", "doubt" (its numbers differ, and it is
+    not certain that the outlines are all of it) or None (nothing to go by)."""
+    old = _bare(line["text"])
+    if not made or not old:
+        return None
+    if is_sideways(line, made):
+        return respell_sideways(line, made, letters, ways)
+    said = _fill(letters.spell(made), old)
+    new = "".join(ch or "\0" for ch in said)
+    agree = difflib.SequenceMatcher(None, _fold(old), _fold(new), autojunk=False)
+    if None in said and _fold(new.replace("\0", "")) == _fold(old):       # drawn among the letters, and none of them (an arrow)
+        line["score"] = max(line["score"], CONFIRMED)
+        return "same"
+    if None in said or agree.ratio() < LIKE and not (line["score"] < 0.9 and len(new) == len(old) <= 2) and not (_bare(new).isdigit() and _bare(old).isdigit() and abs(len(new) - len(old)) <= 1):
+        if _digits(old) != _digits(new) and agree.ratio() >= LIKE and not any(ch is None for ch in said):
+            line["score"] = min(line["score"], IN_DOUBT)
+            return "doubt"
+        return None
+    keep = {}                                # where both have the same character but for case and the like, the reader's stands
+    for a, b, n in agree.get_matching_blocks():
+        keep.update({b + q: old[a + q] for q in range(n)})
+    owner = [s for s, ch in zip(made, said) for _ in ch]
+    size = max(s[2][3] - s[2][1] for s in made)
+    for how, a, b, c, d in agree.get_opcodes():
+        if how == "delete" and old[a:b].isdigit() and (owner[c][2][0] if c < len(owner) else line["box"][2]) - (owner[c - 1][2][2] if c else line["box"][0]) < 0.6 * size * (b - a):
+            continue                         # no room for it on the page
+        if how == "replace" and any({old[a:b], new[c:d]} <= alike for alike in ({",", "'"}, {".", "•", "·"})):    # one outline, told apart by height or size
+            keep[c] = old[a:b]
+        elif how == "delete" and len(new) < len(old) and any(ch.isalnum() for ch in old[a:b]):
+            if _digits(old[a:b]):        # an outline may be missing here
+                line["score"] = min(line["score"], IN_DOUBT)
+                return "doubt"
+            return None
+    at, words, last = 0, [], None
+    high = max((s[2][3] - s[2][1] for s, ch in zip(made, said) if ch.isalnum()), default=0)
+    foot = statistics.median(s[2][3] for s in made)
+    spaces = {len(_bare(line["text"][:m.start()])) for m in re.finditer(r"\s+", line["text"])}
+    spaces = {b + spot - a for a, b, n in agree.get_matching_blocks() for spot in spaces if a < spot <= a + n}
+    for s, ch in zip(made, said):
+        text = "".join(keep[at + q] if at + q in keep else c for q, c in enumerate(ch))
+        if ch.isdigit():                                 # the mark of a footnote: small, and standing higher than the rest
+            text = unicodedata.normalize("NFKC", text)
+            if s[2][3] - s[2][1] < 0.75 * high and foot - s[2][3] > 0.2 * high:
+                text = text.translate(RAISED)
+        at += len(ch)
+        gap = last is not None and s[2][0] - last[2]     # as wide as a space, or nearly and the page reader saw one
+        if last is None or gap > (0.2 if at - len(ch) in spaces else 0.38) * size:
+            if last is not None:
+                words.append({"text": " ", "box": [last[2], line["box"][1], s[2][0], line["box"][3]]})
+            words.append({"text": text, "box": [s[2][0], line["box"][1], s[2][2], line["box"][3]]})
+        else:
+            words[-1]["text"] += text; words[-1]["box"][2] = max(words[-1]["box"][2], s[2][2])
+        cut = next((q for q in range(1, len(ch)) if at - len(ch) + q in spaces), None)
+        if cut:                                          # "l I" drawn in one go
+            words[-1]["text"] = words[-1]["text"][:cut - len(ch)]
+            x = (s[2][0] + s[2][2]) / 2
+            words[-1]["box"][2] = x
+            words += [{"text": " ", "box": [x, line["box"][1], x, line["box"][3]]},
+                      {"text": text[cut:], "box": [x, line["box"][1], s[2][2], line["box"][3]]}]
+        last = s[2]
+    text = "".join(w["text"] for w in words)
+    line["score"] = max(line["score"], CONFIRMED)
+    if text == line["text"]:
+        return "same"
+    line.update(first_read=line["first_read"] if "first_read" in line else line["text"], text=text, words=words)
+    return "changed"
+
+
+def _runs(shapes):
+    """Letters standing close together, side by side or one above the other, as groups in reading order."""
+    groups = []
+    for s in sorted(shapes, key=lambda s: (s[2][0], s[2][1])):
+        size = max(s[2][2] - s[2][0], s[2][3] - s[2][1])
+        near = [g for g in groups if any(max(o[2][0], s[2][0]) - min(o[2][2], s[2][2]) <= 0.6 * size and max(o[2][1], s[2][1]) - min(o[2][3], s[2][3]) <= 0.6 * size for o in g)]
+        groups = [g for g in groups if not any(g is n for n in near)] + [[o for g in near for o in g] + [s]]
+    return groups
+
+
+def respell_page(lines, shapes, letters, visible=lambda box: True):
+    """All lines of a page, in place. How many ended how; letters and digits that are in none
+    of its lines become lines of their own ("added"), unless they cannot be seen on the page ("hidden")."""
+    for l in [l for l in lines if l["box"][3] - l["box"][1] > 1.25 * (l["box"][2] - l["box"][0])]:
+        made = sorted(by_line(shapes, [l["box"]])[0], key=lambda s: s[2][1])
+        rows = [[s] for s in made[:1]]
+        for s in made[1:]:
+            low, size = max(o[2][3] for o in rows[-1]), max(max(o[2][2] - o[2][0], o[2][3] - o[2][1]) for o in made)
+            rows.append([s]) if s[2][1] - low > 0.6 * size else rows[-1].append(s)
+        said = [letters.spell(sorted(r, key=lambda s: s[2][0]), alone=True) for r in rows]
+        if len(rows) > 1 and not any(None in t for t in said):       # no word on its side: values of a column, one under the other
+            was = l["first_read"] if "first_read" in l else l["text"]
+            for n, (r, t) in enumerate(zip(rows, said)):
+                box = [min(s[2][0] for s in r) - 2, min(s[2][1] for s in r) - 2, max(s[2][2] for s in r) + 2, max(s[2][3] for s in r) + 2]
+                one = {"text": "".join(t), "score": CONFIRMED, "box": box, "words": [{"text": "".join(t), "box": box}], "first_read": was}
+                if n:
+                    lines.append({"id": len(lines), **one})
+                else:
+                    l.pop("sideways", None); l.update(one)
+    ways, did, per_line = collections.Counter(), collections.Counter(), by_line(shapes, [l["box"] for l in lines])
+    for i in sorted(range(len(lines)), key=lambda i: -len(lines[i]["text"])):          # long ones first: they show which way a page is read
+        how = respell(lines[i], per_line[i], letters, ways)
+        did[how] += 1
+        if how in ("same", "changed"):
+            lines[i]["spelled"] = True           # every letter known by its outline: its numbers are the printed ones
+    used = {id(s) for made in per_line for s in made}
+    left = [s for s in shapes if id(s) not in used and len(s[0]) > 5 and (letters.spell([s], alone=True)[0] or "").isalnum()]      # no rules, no dashes
+    for group in _runs(left):
+        box = [f(s[2][k] for s in group) for k, f in enumerate((min, min, max, max))]
+        up = len(group) > 1 and box[3] - box[1] > 1.25 * (box[2] - box[0])
+        if not visible(box) or up and ways[-1] == ways[1]:
+            did["hidden"] += len(group)
+            continue
+        if up:
+            group = sorted(group, key=lambda s: (1 if ways[1] > ways[-1] else -1) * s[2][1])
+        text = "".join(letters.spell(group, alone=True))
+        box = [box[0] - 2, box[1] - 2, box[2] + 2, box[3] + 2]
+        lines.append({"id": len(lines), "text": text, "score": CONFIRMED, "box": box, "words": [{"text": text, "box": box}],
+                      "spelled": True, "not_seen": True, **({"sideways": True} if up else {})})
+        did["added"] += len(group)
+    if used:                                    # hardly sure, and nothing is drawn there
+        inside = lambda s, b: s[2][0] < b[2] and s[2][2] > b[0] and s[2][1] < b[3] and s[2][3] > b[1]
+        gone = {id(l) for l in lines if l["score"] < 0.5 and any(ch.isalnum() and ch != "一" for ch in l["text"]) and not any(inside(s, l["box"]) for s in shapes)}
+        lines[:] = [l for l in lines if id(l) not in gone]
+        did["not there"] += len(gone)
+        for i, l in enumerate(lines):
+            l["id"] = i
+    return did
+
+
+def main():
+    import common as C, pypdfium2 as pdfium, numpy as np, visual_read
+    from PIL import Image
+    run = pathlib.Path(sys.argv[1]); pdf = pdfium.PdfDocument(C.read_json(run / "manifest.json")["pdf"])
+    found = []
+    for p in range(1, C.n_pages(run) + 1):
+        s1, w = C.stage1_valid(run, p), C.read_json(C.page_dir(run, p) / "words.json")
+        if s1 and w and w["source"] == "ocr" and s1["route"] == "SCANNED":
+            found.append((p, s1, w, outlines(pdf[p - 1], s1["orientation"]["applied_transpose"], C.STAGE1_DPI)))
+    letters = _doc_letters([(shapes, w["lines"]) for _, _, w, shapes in found])
+    total = collections.Counter()
+    for p, s1, w, shapes in found if letters else []:
+        before = [(l, l["text"]) for l in w["lines"]]
+        d = C.page_dir(run, p)
+
+        def visible(box):
+            part = np.asarray(Image.open(d / "page150_upright.png").convert("L").crop([round(v) for v in box])).astype(int)
+            return part.size > 0 and part.max() - part.min() > 60
+        did = respell_page(w["lines"], shapes, letters, visible)
+        total += did
+        if not did["changed"] and not did["same"] and not did["doubt"] and not did["added"] and not did["not there"]:
+            continue
+        s1["n_ocr_lines"] = len(w["lines"])
+        now = {was: l["text"] for l, was in before}
+        for t in s1["tables"]:
+            t["title_texts"] = [[src, now[x] if x in now else x] for src, x in t["title_texts"]]
+        if s1["printed_label"] in now and now[s1["printed_label"]].isdigit():
+            s1["printed_label"] = now[s1["printed_label"]]
+            C.save_record(run, dict(C.load_record(run, p), printed_label_ocr=s1["printed_label"]))
+        if did["changed"] or did["added"] or did["not there"]:
+            try:
+                seen = visual_read.read(np.asarray(Image.open(d / "page150_upright.png").convert("RGB")), w["lines"])
+                C.atomic_write(d / "visual.json", {"page": p, "stage1_hash": s1["stage1_hash"], "found": seen})
+            except Exception as e:
+                C.log_event(run, f"p{p} visual reading failed {type(e).__name__}: {e}")
+        C.atomic_write(d / "words.json", w)
+        C.atomic_write(d / "stage1.json", s1)
+        (d / "tables.json").unlink(missing_ok=True)          # made from the lines as they were
+    C.atomic_write(run / "letter_shapes.json", {"stage1_hash": C.stage1_hash(), "letters": bool(letters), "lines": {str(k): v for k, v in total.items()}})
+    C.log_event(run, f"letter shapes: {dict(total) if letters else 'the pages hold none'}")
+
+
+if __name__ == "__main__":
+    sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
+    main()

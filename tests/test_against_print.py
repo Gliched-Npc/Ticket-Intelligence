@@ -1,0 +1,58 @@
+"""ticketgate/adapters.py: the numbers of a table reading held against the printed ones."""
+from ticketgate import adapters as A
+from ticketgate import docmodel as D
+
+
+def reading(*rows):
+    return D.Reading(name="stage2", reader="x", provenance="x", columns=["2025", "2024"], label_header="£m", headers_complete=True, arithmetic="PASS",
+                     rows=[D.Row(label=name, cells=[D.Cell(raw=c, kinds=D.parse_number(c)[0] if c else ["missing"], value=D.parse_number(c)[1] if c else None) for c in cells]) for name, *cells in rows])
+
+
+def printed(*texts, spelled=True):
+    return [{"text": t, "score": 0.9, **({"spelled": True} if spelled else {})} for t in texts]
+
+
+PAGE = ["In £m", "2025", "2024", "Cash69", "41", "(1,047)", "Other", "-", "£0.6"]
+
+
+def test_numbers_are_held_against_the_print():
+    good = reading(("Cash \\(^{69}\\)", "41", "-1,047"), ("Other", "_", "0.6"))
+    assert A._against_print(good, printed(*PAGE)) == ({}, {})
+    missing, extra = A._against_print(reading(("Cash69", "47", "1,047"), ("Other", "-", "0.6")), printed(*PAGE))
+    assert set(missing) == {"41", "-1,047"} and set(extra) == {"47", "1,047"}
+
+
+def test_without_drawn_letters_nothing_is_said():
+    assert A._against_print(reading(("Cash", "41", "2")), printed(*PAGE, spelled=False)) is None
+
+
+def test_an_underscore_is_a_dash():
+    assert D.parse_number("_")[0] == ["dash_empty"]
+
+
+def test_a_cell_one_reading_left_out_comes_from_the_other():
+    shown = reading(("Cash", "41", None), ("", "7", "12"), ("Other", None, None))
+    for r in shown.rows:
+        r.cells.append(D.Cell(raw="9", kinds=["number"], value=9.0))
+    other = reading(("Cash", "41", "(10)"), ("Stock", "7", "12"), ("Rest", "3", "4"))
+    for r in other.rows:
+        r.cells.append(D.Cell(raw="9", kinds=["number"], value=9.0))
+    assert A._fill_empty(shown, other) == ["Cash / 2024: (10)", "Stock"]
+    assert [r.label for r in shown.rows] == ["Cash", "Stock", "Other"] and shown.rows[0].cells[1].raw == "(10)" and shown.rows[2].cells[0].raw is None
+
+
+def test_the_mark_of_a_footnote_is_no_part_of_a_value():
+    assert D.parse_number("(1,234)⁵")[1] == -1234 and D.parse_number("£91,346³⁹")[1] == 91346
+    assert A._numbers(["15–20³⁸"]) == {"15": 1, "-20": 1, "38": 1}
+
+
+def test_a_reading_with_the_printed_numbers_stands():
+    good, same, bad = (reading(("Cash", "41", "7"), ("Total", "50", "7")) for _ in range(3))
+    good.flags.append(A.PRINT_OK); same.rows[0].label = "Cash Total"; bad.flags.append("in this reading, not printed: 47")
+    assert A._settled(D.Q_FAILED, {"stage2": good, "stage1": same}, "stage2")[0] == D.Q_AGREED
+    bad.rows[0].cells[0].raw = "47"
+    assert A._settled(D.Q_UNRESOLVED, {"stage2": good, "stage1": bad}, "stage2")[0] == D.Q_STAGE2_SELECTED
+    bad.flags.clear()
+    assert A._settled(D.Q_UNRESOLVED, {"stage2": good, "stage1": bad}, "stage2") == (D.Q_UNRESOLVED, None)
+    good.flags.clear()
+    assert A._settled(D.Q_FAILED, {"stage2": good, "stage1": same}, "stage2") == (D.Q_FAILED, None)

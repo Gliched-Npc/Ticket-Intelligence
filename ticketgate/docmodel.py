@@ -48,6 +48,7 @@ Q_FAILED = "failed"                    # every reading fails its checks
 QUALITY_CLASSES = (Q_AGREED, Q_STAGE1_ONLY, Q_STAGE1_SELECTED, Q_STAGE2_SELECTED,
                    Q_UNRESOLVED, Q_FAILED)
 
+TOTAL_OFF = "every number is as printed, but a printed total is not the sum of its rows"
 FLAG_RUNNING = "running_header_footer"
 # Layout labels for page furniture (B3): kept as metadata of the page's
 # chunks, never chunk text and never a heading.
@@ -275,10 +276,10 @@ _NUM_RE = re.compile(r"^\(?[-−–]?[£$€]?(?:\d{1,3}(?: \d{3})+|\d[\d,]*)(\.
 
 def parse_number(raw: str) -> tuple[list[str], float | None]:
     """Kinds and value of a table cell. '(300)' -> -300, '-' -> dash, '1,200' -> 1200."""
-    s = clean_text(raw)
+    s = re.sub(r"(?<=[\d)%])[⁰¹²³⁴⁵⁶⁷⁸⁹]+$", "", clean_text(raw))     # the mark of a footnote is no part of the value
     if s == "":
         return ["empty"], None
-    if s in ("-", "--", "—"):
+    if s in ("-", "--", "—", "_"):
         return ["dash_empty"], None
     if _NUM_RE.match(s):
         neg = False

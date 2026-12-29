@@ -250,6 +250,11 @@ def _main(a, run):
         C.update_progress(run)
     for p in stage1_needed(run, subset):
         rec = C.load_record(run, p); rec["status"] = f"error: stage1 not completed after {starts} worker starts"; C.save_record(run, rec)
+    # 2a. a PDF whose letters are drawn: every line spelled from its letters' outlines (CPU, needs all pages to learn from)
+    done = C.read_json(run / "letter_shapes.json")
+    if starts or not done or done["stage1_hash"] != C.stage1_hash():
+        if run_worker(run, PY_PADDLE, "letter_shapes.py", [], "letters", {}):
+            C.log_event(run, "WARNING letter shapes: not used, the pages stay as the page reader read them")
     # 2b. table analysis (CPU, recomputed only when the rules change) + printed labels
     for p in subset:
         if C.stage1_valid(run, p) and not C.analysis_valid(run, p):

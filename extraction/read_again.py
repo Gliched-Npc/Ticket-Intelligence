@@ -94,6 +94,18 @@ def _left_out(part, text):
     return bool(re.search(r"\d", text)) and not re.search(r"[^\w£$€.,()+\u2013-]", text) and len(_marks(part)[1]) > len(text)
 
 
+def _strokes(part):
+    """How many marks, if each is a plain upright stroke as high as the others, like the 1s of 111; else 0."""
+    ink, marks = _marks(part)
+    boxes = [(rows[0], rows[-1], m[-1] - m[0] + 1) for m in marks for rows in [ink[:, m[0]:m[-1] + 1].any(axis=1).nonzero()[0]]]
+    if not boxes or any(max(b[k] for b in boxes) - min(b[k] for b in boxes) > 2 for k in (0, 1)):
+        return 0
+    high = boxes[0][1] - boxes[0][0] + 1
+    plain = all(w <= 0.5 * high and ink[:, m[-1] - max(1, w // 3) + 1:m[-1] + 1].any(axis=1).sum() >= 0.9 * high
+                for (_, _, w), m in zip(boxes, marks))
+    return len(marks) if high >= 8 and plain and all(_is_seven(part, "1" * len(marks), q) is False for q in range(len(marks))) else 0
+
+
 def _pieces(part):
     """The words of this image of a line, each cut out alone: [(image, how many marks it holds)]."""
     ink, marks = _marks(part)
@@ -110,24 +122,39 @@ def _pieces(part):
 
 def look_closer(rec, line, part):
     """A line in doubt, its words read one by one and stretched, so that the strokes of 111 come apart. A number counts when it
-    has as many characters as there are marks, in two of the readings alike. True when every number of the line is settled."""
+    has as many characters as there are marks, in two of the readings alike, or all three say the same and marks only touch (fewer
+    of them than characters: nothing is left out). True when every number of the line is settled."""
     import numpy as np
+    ones = _strokes(part)
+    if ones and re.fullmatch("[1lI]+", _bare(line["text"])):         # nothing but strokes, which the reader makes nonsense of
+        if line["text"].strip() != "1" * ones:
+            line.update(first_read=line["first_read"] if "first_read" in line else line["text"], text="1" * ones,
+                        words=[{"text": "1" * ones, "box": line["box"]}])
+        line["score"] = 0.95
+        return True
     cuts = _pieces(part)
     if not cuts:
         return False
     wide = [np.repeat(p, 2, axis=0).repeat(k, axis=1).copy() for p, _ in cuts for k in (2, 3, 4)]
-    got = [(_numbers(r["rec_text"].strip()), float(r["rec_score"])) for r in rec(wide)]
-    words, sure = [], True
+    got = [(_numbers(re.sub(r"\bf(?=[\dlI][\d,oO]+)", "£", r["rec_text"].strip())), float(r["rec_score"])) for r in rec(wide)]      # stretched, a £ looks like an f
+    words, sure, clear = [], True, True
     for n, (cut, marks) in enumerate(cuts):
-        said = [t for t, score in got[3 * n:3 * n + 3] if score >= 0.7]
-        if any(re.fullmatch("1+", t) for t in said) and all(_is_seven(cut, "1" * marks, q) is False for q in range(marks)):
-            said = ["1" * marks] * 2           # strokes only: as many as there are
+        said = [t for t, score in got[3 * n:3 * n + 3] if score >= 0.7 and "cid:" not in t]
+        if any(re.fullmatch("1+", t) for t in said) and _strokes(cut):
+            said = ["1" * marks] * 2
         good = [t for t in said if len(_bare(t)) == marks and said.count(t) > 1]
+        if not good and len(said) == 3 and all(_digits(t) == _digits(said[0]) for t in said) and marks < min(len(_bare(t)) for t in said):
+            good = sorted(said, key=said.count, reverse=True)
+        clear = clear and len(said) >= 2
         words.append(good[0] if good else said[0] if said else "")
         sure = sure and (bool(good) or not any(_digits(t) for t in said))
     text = " ".join(words)
     if not sure or not _digits(text):
         return False
+    if clear and difflib.SequenceMatcher(None, _bare(line["text"]), _bare(text), autojunk=False).ratio() < 0.8:
+        line.update(first_read=line["first_read"] if "first_read" in line else line["text"], text=text, score=0.95,
+                    words=[{"text": text, "box": line["box"]}])      # read as nonsense in one piece, clear word by word
+        return True
     score, line["score"] = line["score"], 1.0
     merge(line, text, text, [part], numbers=True)
     settled = _digits(line["text"]) == _digits(text)
@@ -148,7 +175,7 @@ def merge(line, b, c, images=(), numbers=False):
     settled = any(v is not None for v in seven.values())
     def worse(i, j, new):
         old = a[i:j]
-        if numbers and not (re.fullmatch(r"[\d.,]+", new) and re.fullmatch(r"[\dlIoO]*", old)):
+        if numbers and not (re.fullmatch(r"[.,]*\d[\d.,]*", new) and re.fullmatch(r"[\dlIoOº°³]*", old)):
             return True
         if {old, new} == {"1", "7"}:
             return seven[i] is not (new == "7")

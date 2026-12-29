@@ -19,6 +19,7 @@ import json
 import os
 import re
 import statistics
+import unicodedata
 from collections import Counter
 from dataclasses import dataclass, replace
 
@@ -985,6 +986,64 @@ _CLASS_MAP_PREFIX = [
 ]
 
 
+PRINT_OK = "every number checked against the drawn letters"
+_NUMBER = re.compile(r"([(\-]?)[£$€]?(\d+(?:[.,]\d+)*)")
+
+
+def _numbers(texts) -> Counter:
+    """The numbers of some texts with their signs, brackets and minus alike."""
+    return Counter(("-" if m[1] else "") + m[2] 
+                   for t in texts for m in _NUMBER.finditer(re.sub("[⁰¹²³⁴⁵⁶⁷⁸⁹]+", lambda r: f" {unicodedata.normalize('NFKC', r[0])} ", re.sub(r"(\d{4})- (\d\d)\b", r"\1-\2", D.clean_text(t or "")))))
+
+
+def _against_print(r: D.Reading, lines: list[dict]) -> tuple[Counter, Counter] | None:
+    """(printed numbers the reading does not have, numbers of its cells that are not printed), where the letters' outlines
+    say for certain what is printed; None where they do not."""
+    lines = [l for l in lines if any(ch.isdigit() for ch in l["text"])]
+    if not lines or not all("spelled" in l or l["score"] >= 0.95 for l in lines) or not any("spelled" in l for l in lines):
+        return None
+    printed = _numbers(l["text"] for l in lines)
+    cells = _numbers(c.raw for x in r.rows for c in x.cells)
+    named = _numbers([r.label_header, *r.columns, *(x.label for x in r.rows)])
+    return printed - cells - named, cells - printed
+
+
+def _fill_empty(r: D.Reading, other: D.Reading) -> list[str]:
+    """Cells and row names one reading left out, taken from the one row of the other that has the same values at all other places."""
+    done = []
+    if len(r.columns) != len(other.columns):
+        return done
+    said = lambda c: "-" if {"dash_empty", "dash_mark"} & set(c.kinds) else D.clean_text(c.raw or "")
+    for x in r.rows:
+        have = {i: said(c) for i, c in enumerate(x.cells) if said(c)}
+        same = [y for y in other.rows if all(said(y.cells[i]) == v for i, v in have.items())]
+        if sum(v != "-" for v in have.values()) < 2 or len(same) != 1:
+            continue
+        for i, c in enumerate(same[0].cells):
+            if i not in have and said(c):
+                x.cells[i] = replace(c)
+                done.append(f"{x.label} / {r.columns[i]}: {c.raw or '-'}")
+        if not x.label.strip() and same[0].label.strip():
+            x.label = same[0].label
+            done.append(x.label)
+    return done
+
+
+def _settled(q: str, readings: dict[str, D.Reading], primary: str) -> tuple[str, str | None]:
+    """The quality class once the numbers were held against the print, and why it changes (None: it does not). A reading with
+    all printed numbers and no other stands when the other reading has the same rows, or has the numbers wrong itself. A total
+    that does not add up is then the document's."""
+    other = next((r for k, r in readings.items() if k != primary), None)
+    if q not in (D.Q_UNRESOLVED, D.Q_FAILED) or other is None or PRINT_OK not in readings[primary].flags:
+        return q, None
+    rows = [Counter(tuple(_values(x)) for x in r.rows if any(c.value is not None for c in x.cells)) for r in (readings[primary], other)]
+    if rows[0] and rows[0] == rows[1]:
+        return D.Q_AGREED, "both readings have the same rows, with the printed numbers"
+    if any("not printed" in f or "not in this reading" in f for f in other.flags):
+        return D.Q_STAGE2_SELECTED if primary == "stage2" else D.Q_STAGE1_SELECTED, "its numbers are the printed ones, those of the other reading are not"
+    return q, None
+
+
 def quality_class(entry: dict) -> str:
     raw = entry["class"]
     for prefix, q in _CLASS_MAP_PREFIX:
@@ -1500,6 +1559,34 @@ class FrozenRunAdapter:
                 flags += [f"total row {r1.rows[x['row']].label!r} does not add up under {r1.columns[x['column']]!r}"
                           for x in D.total_row_checks(r1) if not x["ok"] and not D.subtotals_explain(r1, x)]
                 q = D.Q_UNRESOLVED       # read the same two ways: what is open is the printed sum, not the reading
+        if q == D.Q_UNRESOLVED and len(readings) == 2 and all(r.passes for r in readings.values()):
+            said = [[(sorted(_tokens(r.label)), *_values(r)) for r in x.rows if any(c.raw for c in r.cells)] for x in readings.values()]
+            if said[0] and said[0] == said[1]:
+                q = D.Q_AGREED           # every row has the same name and the same printed values in both readings
+        if len(readings) == 2:
+            filled = _fill_empty(readings[primary], readings["stage1" if primary == "stage2" else "stage2"])
+            flags += ["left out by the reading shown, taken from the other one: " + "; ".join(filled)] * bool(filled)
+        for name, r in readings.items():
+            off = _against_print(r, list(lines))
+            if off is None:
+                continue
+            if not any(off):
+                r.flags.append(PRINT_OK)
+            else:
+                r.flags += [f"printed in the table, not in this reading: {', '.join(sorted(off[0].elements()))}"] * bool(off[0]) \
+                    + [f"in this reading, not printed: {', '.join(sorted(off[1].elements()))}"] * bool(off[1])
+        other = next((k for k in readings if k != primary), None)
+        if other and PRINT_OK in readings[other].flags and any("not printed" in f or "not in this reading" in f for f in readings[primary].flags) \
+                and readings[other].arithmetic != "FAIL" and readings[other].headers_complete \
+                and all(r.label.strip() for r in readings[other].rows if any(c.raw for c in r.cells)):
+            primary = selected = other           # the only one of the two that has the printed numbers
+            q = D.Q_STAGE1_SELECTED if other == "stage1" else D.Q_STAGE2_SELECTED
+            rule = "its numbers are the printed ones, those of the other reading are not"
+        q, why = _settled(q, readings, primary)
+        if why:
+            selected, rule = primary, why
+            if readings[primary].arithmetic == "FAIL":
+                flags.append(D.TOTAL_OFF)
         others = [k for k in readings if k != primary]
         decision = t["decision"]["decision"] if isinstance(t["decision"], dict) else str(t["decision"])
         if t["decision"]["triggered"] if isinstance(t["decision"], dict) else False:

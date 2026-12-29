@@ -100,3 +100,13 @@ def test_a_space_lost_at_the_end_of_a_line_in_a_cell_comes_back():
     lines = [ln("Risks faces", 0), ln("increasing costs", 24), ln("over", 48), ln("head", 0, 400), ln("overhead", 72)]
     lines[3]["box"] = [0, 60, 200, 80]
     assert G.unglue([["Risks facesincreasing costs", "overhead", "12"]], lines) == [["Risks faces increasing costs", "overhead", "12"]]
+
+
+def test_words_glued_inside_a_printed_line_come_apart():
+    lines = [{"text": "spend more on defence from 2027.", "box": [0, 0, 100, 20]}, {"text": "funded by a budget", "box": [0, 22, 90, 42]}]
+    assert G.unglue([["more ondefence from 2027,funded by a budget"]], lines) == [["more on defence from 2027, funded by a budget"]]
+
+
+def test_the_mark_of_a_footnote_comes_from_the_page():
+    lines = [{"text": t, "box": [0, 40 * i, 90, 40 * i + 20]} for i, t in enumerate(["Rishi Sunak⁵²", "15–20³⁸", "Fees⁶⁹", "Total 7"])]
+    assert G.unglue([["Rishi Sunak", "15-2038", "Fees\\(^{69}\\)", "Total 7"]], lines) == [["Rishi Sunak⁵²", "15–20³⁸", "Fees⁶⁹", "Total 7"]]

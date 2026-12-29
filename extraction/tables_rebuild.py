@@ -35,7 +35,7 @@ import html as _html, re
 DASHES = "-\u2013\u2014\u2212\u4e00\uff0d"  # incl. CJK one-stroke and fullwidth dash: PP-OCRv5 (multilingual) reads some dashes as these
 NUM = r"\d{1,3}(?:,\d{3})+(?:\.\d+)?|\d+(?:\.\d+)?"
 RX = {
-    "dash_empty": re.compile(rf"^[{DASHES}]$|^nil$", re.I),
+    "dash_empty": re.compile(rf"^[{DASHES}_]$|^nil$", re.I),
     "year": re.compile(rf"^(?:19|20)\d\d(?:[{DASHES}/]\d{{2,4}})?$"),
     "printed_minus": re.compile(rf"^[{DASHES}]({NUM})%?$"),
     "bracket_negative": re.compile(rf"^\(({NUM})\)%?$"),
@@ -53,7 +53,7 @@ LABEL_ATTACH = 1.2   # a label line within 1.2 heights of a value row belongs to
 
 
 def classify(text: str):
-    t = text.strip()
+    t = re.sub(r"(?<=[\d)%])[⁰¹²³⁴⁵⁶⁷⁸⁹]+$", "", text.strip())     # the mark of a footnote is no part of the value
     for kind in ("dash_empty", "year", "printed_minus", "bracket_negative", "number", "range", "range_bracketed", "number_bracketed"):
         m = RX[kind].match(t)
         if m:
@@ -129,6 +129,23 @@ def text_layer_lines(words, scale, first_id=0):
     return lines
 
 
+def _join_dashes(toks, h):
+    """A dash a mere word space away from the words on both its sides ("£10,000 - £25,000", "funding - drawn down") is
+    punctuation, not an empty cell: the three become one token."""
+    out, i = [], 0
+    while i < len(toks):
+        t = toks[i]
+        while i + 2 < len(toks) and toks[i + 1]["kind"] == "dash_empty" and "dash_empty" not in (t["kind"], toks[i + 2]["kind"]) \
+                and toks[i + 1]["box"][0] - t["box"][2] <= 0.6 * h and toks[i + 2]["box"][0] - toks[i + 1]["box"][2] <= 0.6 * h:
+            a, b = t["box"], toks[i + 2]["box"]
+            text = f'{t["text"]} {toks[i + 1]["text"]} {toks[i + 2]["text"]}'
+            k, v, d = classify(text)
+            t = dict(t, text=text, kind=k, value=v, dec=d, box=[a[0], min(a[1], b[1]), b[2], max(a[3], b[3])])
+            i += 2
+        out.append(t); i += 1
+    return out
+
+
 def inside(box, region, slack=4):
     cx, cy = (box[0] + box[2]) / 2, (box[1] + box[3]) / 2
     return region[0] - slack <= cx <= region[2] + slack and region[1] - slack <= cy <= region[3] + slack
@@ -192,6 +209,7 @@ def rebuild(table_box, lines, pred_html=None, gray=None):
         # Also "Within 1 year", "30 June 2030" (number then word, in the value area) and
         # "Phase 1 results" (number between two words, anywhere).
         lh = (l["box"][3] - l["box"][1]) or 10
+        lt = _join_dashes(lt, lh)
         word = lambda t: t is not None and t["kind"] == "text" and re.search(r"[A-Za-z]{2,}", t["text"])
         close = lambda a, b: b["box"][0] - a["box"][2] <= 1.0 * lh
         for i, b in enumerate(lt):
@@ -331,9 +349,15 @@ def rebuild(table_box, lines, pred_html=None, gray=None):
             return [j for j, o in enumerate(ov) if o > 0.3 * min(t["box"][2] - t["box"][0], cols[j][1] - cols[j][0])]
         units = []
         for q in phrases:  # a phrase over >= 2 columns is an OCR line run across cells: map its words
-            units.extend(q["toks"] if len(hits(q)) >= 2 and len(q["toks"]) > 1 else [q])
+            if len(hits(q)) < 2 or len(q["toks"]) < 2:
+                units.append(q); continue
+            ts = q["toks"]
+            for k, t in enumerate(ts):          # a word over no column goes with the word next to it, it is no heading of its own
+                near = [(max(a["box"][0], t["box"][0]) - min(a["box"][2], t["box"][2]), hits(a)) for a in ts[max(k - 1, 0):k + 2] if a is not t]
+                near = [(gap, j) for gap, j in near if gap <= 0.5 * h and len(j) == 1]
+                units.append(dict(t, over=min(near)[1]) if near and not hits(t) else t)
         for t in sorted(units, key=lambda t: (t["box"][1], t["box"][0])):
-            hit = hits(t)
+            hit = t["over"] if "over" in t else hits(t)
             if len(hit) >= 2:
                 spanning.append(t["text"]); span_cols.append((t["text"], hit))
             elif len(hit) == 1:
