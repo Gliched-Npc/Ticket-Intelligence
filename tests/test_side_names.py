@@ -89,3 +89,26 @@ def test_an_outer_name_over_several_rows_holds_until_the_next_and_for_its_total(
     rows = [_row("Tonnes of carbon", "Gas boilers", "11"), _row("", "Vans", "9"), _row("Total emissions", None, "20"), _row("£ thousand", "Bills", "7")]
     assert S.outer_names(cols, None, rows)
     assert [r["label"] for r in rows] == ["Gas boilers (Tonnes of carbon)", "Vans (Tonnes of carbon)", "Total emissions (Tonnes of carbon)", "Bills (£ thousand)"]
+
+
+def test_a_side_name_on_two_lines_is_one_name():
+    rows = [_row("Paper used", "9", y=100)]
+    ream, equiv = _side("ream", 80, 120), _side("equiv.", 78, 122)
+    equiv["box"][0], equiv["box"][2] = 31, 50
+    assert S.sideways(rows, _names(rows) + [equiv, ream]) == [] and rows[0]["label"] == "Paper used (ream equiv.)"
+
+
+def test_a_unit_read_upside_down_is_read_as_the_page_prints_it_elsewhere():
+    lines = [_side("000.J", 100, 160, read=False), _side("£'000", 300, 360)]
+    S.units_again(lines)
+    assert lines[0]["text"] == "£'000" and lines[0]["sideways"]
+    alone = [_side("000.J", 100, 160, read=False)]
+    S.units_again(alone)
+    assert alone[0]["text"] == "000.J"
+
+
+def test_an_outer_name_the_reader_cut_short_is_the_whole_printed_one():
+    rows = [_row("A4", "Paper used", "12")]
+    a4, ream = _side("A4", 85, 115), _side("ream equiv.", 78, 122)
+    ream["box"][0], ream["box"][2] = 31, 50
+    assert S.outer_names([None, "2024-25"], None, rows, [a4, ream]) and rows[0]["label"] == "Paper used (A4 ream equiv.)"

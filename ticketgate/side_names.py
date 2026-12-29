@@ -29,6 +29,7 @@ def outer_names(columns: list[str | None], label_header: str | None, rows: list[
         return False
     names = [r["reading_by_x"][0] if r["reading_by_x"] else None for r in rows]
     labels = [(r["label"] or "").strip() for r in rows]
+    whole = [l["text"] for l in _whole_names(list(lines)) if "sideways" in l]       # the reader may see its first word only: "A4" of "A4 ream equiv."
     if any(not c and not label for c, label in zip(names, labels)) \
             or any(c is not None and ("text" not in c["kinds"] or not re.search(r"[^\W\d_]{3}", c["raw"])) for c in names) \
             or any(c is None and not _TOTAL.match(label) for c, label in zip(names, labels)):
@@ -38,6 +39,7 @@ def outer_names(columns: list[str | None], label_header: str | None, rows: list[
     spans_rows = any(c is not None and not label for c, label in zip(names, labels)) and names[0] is not None and labels[0]
     if not outer or not (max(map(len, outer)) <= 12 or spans_rows or all(x.lower() in printed for x in outer)):
         return False
+    labels = [next((w for w in whole if x and w.lower().startswith(x.lower() + " ")), x) for x in labels]
     now = ""
     for r, c, label in zip(rows, names, labels):
         now = label if c is not None and label else now if c is None or spans_rows else ""
@@ -46,10 +48,34 @@ def outer_names(columns: list[str | None], label_header: str | None, rows: list[
     return True
 
 
+def _whole_names(lines: list[dict]) -> list[dict]:
+    """A name printed sideways on two lines ("ream" and "equiv." side by side) as one."""
+    out: list[dict] = []
+    for l in sorted(lines, key=lambda l: l["box"][0]):
+        b = l["box"]
+        a = next((o for o in out if "sideways" in l and "sideways" in o and b[0] - o["box"][2] < 0.5 * (b[2] - b[0])
+                  and min(b[3], o["box"][3]) - max(b[1], o["box"][1]) > 0.6 * min(b[3] - b[1], o["box"][3] - o["box"][1])), None)
+        if a:
+            out[out.index(a)] = {**a, "text": f"{a['text']} {l['text']}", "box": [f(p, q) for f, p, q in zip((min, min, max, max), a["box"], b)]}
+        else:
+            out.append(l)
+    return out
+
+
+def units_again(lines: list[dict]) -> None:
+    """A unit printed sideways that was read upside down ("000.J" for "£'000"), where the page prints that unit sideways again."""
+    known = {l["text"] for l in lines if "sideways" in l and re.fullmatch(r"[£$€]\W?000", l["text"])}
+    for l in lines if len(known) == 1 else []:
+        b = l["box"]
+        if "sideways" not in l and b[3] - b[1] > 1.5 * (b[2] - b[0]) and re.fullmatch(r"000\W?\w?", l["text"]):
+            l.update(first_read=l["text"], text=next(iter(known)), words=[{"text": next(iter(known)), "box": b}], sideways=True)
+
+
 def sideways(rows: list[dict], lines: list[dict]) -> list[str]:
     """Each name printed sideways left of the row names goes to the rows it stands along: the rows are shared out in order
     so that every name stands at the middle of its rows. A total closes the rows above it, so none starts with one, and the
     name may be centred with or without it. Returns what is to be said when that is not certain."""
+    lines = _whole_names(lines)
     named = [l for l in lines if "sideways" in l and re.search(r"[^\W\d_]|[£$€]", l["text"])]
     if not named:
         return []
@@ -59,7 +85,7 @@ def sideways(rows: list[dict], lines: list[dict]) -> list[str]:
     if not first or not names or right > min(first) + 12:
         return []                        # not in a strip of its own beside the names: a page header, a chart's axis
     # everything in that strip is a name, also what could not be read
-    side = sorted((l for l in lines if l["box"][2] <= right + 6 and l["box"][3] - l["box"][1] > 1.2 * (l["box"][2] - l["box"][0])),
+    side = sorted((l for l in lines if l["box"][2] <= right + 6 and ("sideways" in l or l["box"][3] - l["box"][1] > 1.2 * (l["box"][2] - l["box"][0]))),
                   key=lambda l: l["box"][1] + l["box"][3])
     said = [f"printed sideways beside the rows, not certain for which: {', '.join(l['text'] for l in named)}"]
     at = [r["y"] if "y" in r else None for r in rows]

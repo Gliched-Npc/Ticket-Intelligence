@@ -720,7 +720,13 @@ def continues(prev: str, nxt: str) -> bool:
 
 
 def _line_height(b: D.Block) -> float:
-    return (b.bbox[3] - b.bbox[1]) / (b.text.count("\n") + 1) if b.bbox else 0.0
+    text = re.sub(r"^\W*[\d.]+\W*\n", "", b.text)          # the number of a heading stands beside it, not above
+    return (b.bbox[3] - b.bbox[1]) / (text.count("\n") + 1) if b.bbox else 0.0
+
+
+def _names_a_part(text: str) -> bool:
+    """A title in form, not a sentence or the end of one that a layout model took for a title."""
+    return bool(re.match(r"[A-Z0-9(]", text)) and text[-1] not in ".:;,-" and len(text.split()) <= 15
 
 
 def page_titles(doc: D.Document) -> set[str]:
@@ -754,6 +760,7 @@ def document_chunks(ticket_id: str, part_id: str, part_sha: str, doc: D.Document
     doc_heading: str | None = None
     section: str | None = None
     doc_height = 0.0                     # printed size of doc_heading
+    section_height, last_title = 0.0, ""
     pending_heading: tuple[D.Page, D.Block] | None = None
 
     def chain() -> list[str]:
@@ -809,6 +816,13 @@ def document_chunks(ticket_id: str, part_id: str, part_sha: str, doc: D.Document
                                   document_key=doc.document_key, page=page, bbox=b.bbox,
                                   flags=b.flags, meta={"block_id": b.block_id, "label": b.label,
                                                        "heading_chain": chain()}))
+                # printed as large as the heading it would stand under, or that heading was the last word of the title before
+                # ("... Group", now "... Core"): that section is over
+                if section and b.label == "table_title" and _names_a_part(one_line) and (
+                        _line_height(b) >= 0.9 * section_height > 0 or last_title.endswith(" " + section) and not one_line.endswith(" " + section)):
+                    flush_heading()
+                    section, section_height = one_line, _line_height(b)
+                last_title = one_line if b.label == "table_title" else last_title
                 continue
             flush_heading()
             if b.label in DOC_HEADING_LABELS:
@@ -818,7 +832,7 @@ def document_chunks(ticket_id: str, part_id: str, part_sha: str, doc: D.Document
                 # title at the top of a page may be a little smaller; a cover title is far larger and stays.
                 if _line_height(b) >= (0.8 if b.block_id in titles else 1.0) * doc_height > 0:
                     doc_heading = None
-                section = one_line
+                section, section_height = one_line, _line_height(b)
             pending_heading = (page, b)
             continue
         if b.kind == D.KIND_PARAGRAPH:

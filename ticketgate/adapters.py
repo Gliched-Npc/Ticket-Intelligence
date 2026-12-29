@@ -249,6 +249,12 @@ def _large_lines(blocks: list[D.Block], lines: list[dict], inner: list[dict], he
         """b is printed right under a, in the same size and from the same edge."""
         return (0 <= b.bbox[1] - a.bbox[3] + 0.5 * tall(a) <= tall(a) and abs(a.bbox[0] - b.bbox[0]) < 2 * body
                 and abs(tall(a) - tall(b)) < 0.25 * tall(b))
+    def in_a_list(b) -> bool:
+        """As close to the text above it as to the text below, all from one edge: a point of a list, not the start of a part."""
+        level = [o for o in blocks if o is not b and o.bbox and o.kind == D.KIND_PARAGRAPH and abs(o.bbox[0] - b.bbox[0]) < 0.5 * body]
+        up = min((b.bbox[1] - o.bbox[3] for o in level if o.bbox[3] <= b.bbox[1]), default=height)
+        down = min((o.bbox[1] - b.bbox[3] for o in level if o.bbox[1] >= b.bbox[3]), default=height)
+        return max(up, down) < body and abs(up - down) < 0.2 * body
     for b in plain:
         text, x0, y0, x1, y1 = b.text.strip(), *b.bbox
         letters = [c for c in text if c.isalpha()]
@@ -258,6 +264,8 @@ def _large_lines(blocks: list[D.Block], lines: list[dict], inner: list[dict], he
         others = [o for o in blocks if o is not b and o.bbox and o.block_id not in gone]
         if any(min(y1, o.bbox[3]) - max(y0, o.bbox[1]) > 0.5 * (y1 - y0) and tall(o) < 2 * tall(b) and "\n" not in o.text and 0 <= o.bbox[0] - x1 < 15 * body for o in others):
             continue                                                       # a name with its value beside it
+        if in_a_list(b):
+            continue
         above = next((o for o in others if o.kind == D.KIND_HEADING and under(o, b)), None)
         if above:
             above.text += "\n" + text
@@ -1534,6 +1542,7 @@ class FrozenRunAdapter:
             for t in tables_file["tables"]:
                 tables_meta[t["table_id"]] = t
 
+        SN.units_again(all_lines)
         regions = _one_box_per_text(regions)
         assigned: dict[tuple, list[dict]] = {}
         for ln in all_lines:
@@ -1561,6 +1570,16 @@ class FrozenRunAdapter:
                 key = ("region", best) if best is not None and best_frac >= 0.5 else ("none", None)
             assigned.setdefault(key, []).append(ln)
 
+        # an amount alone that no region holds goes to the one short line it stands beside ("Tax covenant  £290m")
+        for ln in list(assigned.get(("none", None), [])):
+            if re.search(r"\d", ln["text"]) and not re.search(r"[^\W\d_]{3}", ln["text"]):
+                a, b = ln["box"][1], ln["box"][3]
+                beside = [(k, l) for k, ls in assigned.items() for l in ls if l is not ln and l["box"][1] < (a + b) / 2 < l["box"][3]
+                          and l["box"][2] <= ln["box"][0] and ln["box"][0] - l["box"][2] < 0.25 * size[0]]
+                k, near = max(beside, key=lambda x: x[1]["box"][2], default=(None, None))
+                if k and k[0] == "region" and len(assigned[k]) == 1 and regions[k[1]]["label"] == "text" and re.search(r"[^\W\d_]{3}", near["text"]):
+                    assigned[k].append(ln)
+                    assigned[("none", None)].remove(ln)
         # text regions -> heading / paragraph / other blocks
         for ri, r in enumerate(regions):
             lines = assigned[("region", ri)] if ("region", ri) in assigned else []
@@ -1725,6 +1744,11 @@ class FrozenRunAdapter:
             # header rows: leading rows whose every filled cell has words or a
             # period label (a date such as "31 March 2025" is a header, not a value)
             head_n = 0
+            if len(rows2) > 2 and not any(rows2[0]["reading_by_x"]):       # the title of the table stands above its column names
+                names = [c["raw"] if c else "" for c in rows2[1]["reading_by_x"]]
+                if len(names) == n2 > 1 and all(c and c["value"] is None and len(c["raw"].split()) > 1 for c in rows2[1]["reading_by_x"]) \
+                        and not any(c and c["raw"] in names for r in rows2[2:] for c in r["reading_by_x"]):
+                    rows2 = [rows2[1], rows2[0], *rows2[2:]]
             for r in rows2:
                 cells = [c for c in r["reading_by_x"] if c is not None]
                 if not cells:
@@ -1754,7 +1778,8 @@ class FrozenRunAdapter:
             head, off, said = H.over_columns(head, list(lines), ranges2, t["stage1"]["head_rules"] if "head_rules" in t["stage1"] else [])
             body, moved = _names_beside_their_rows(rows2[head_n:], lines)
             body, apart = _dates_beside_their_names(body, lines)
-            moved += apart
+            body, spelled = N.as_printed(body, list(lines))
+            moved += apart + spelled
             flags += said + moved + N.names_elsewhere(body, list(lines))
             cols2: list[str | None] = [None] * n2
             levels = H.spread(head)
@@ -1864,8 +1889,8 @@ class FrozenRunAdapter:
         if unit["unit"] is None:
             prim = readings[primary]
             u, raw = D.find_unit([prim.label_header or ""] + [c or "" for c in prim.columns])
-            if u == "%" and not all("%" in (c or "") for c in prim.columns):
-                u = None                 # a share in one column ("Movement %", "Median (50%)") is not the unit of the table
+            if u == "%" and not all("%" in re.sub(r"\d\s*%", "", c or "") for c in prim.columns):
+                u = None                 # a share in one column ("Movement %"), or one that names it ("Median (50%)"), is not the unit of the table
             if u is not None:
                 unit = {"unit": u, "raw": raw, "source": "column or label header (derived)"}
             else:

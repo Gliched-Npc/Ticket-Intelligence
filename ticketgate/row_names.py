@@ -2,6 +2,7 @@
 
 place_names      gives stage-1 rows the names that the reader took for unread marks.
 names_elsewhere  finds a stage-2 row name printed beside another row's values.
+as_printed       gives a stage-2 row name the letter it lost or was given.
 
 Only positions are used. Nothing is guessed: what stands beside no row is said, not placed.
 """
@@ -99,6 +100,33 @@ def place_names(rows: list[dict], ranges: list, lines: list[dict], matrix: dict 
     return {"rows": out, "cut": cut, "matched": len(names), "loose": loose,
             "agrees": bool(matrix) and len(names) == len(matrix["rows"]),
             "header": " ".join(" / ".join(l["text"] for l in x) for x in A._printed_lines(header)) or None}
+
+
+def _one_letter(a: list[str], b: list[str]) -> bool:
+    """The same words but for one letter in one of them, dropped, added or changed. A number is no such word."""
+    odd = [(x, y) for x, y in zip(a, b) if x != y]
+    if len(a) != len(b) or len(odd) != 1 or not (odd[0][0] + odd[0][1]).isalpha():
+        return False
+    x, y = sorted(odd[0], key=len)
+    k = next((i for i, (p, q) in enumerate(zip(x, y)) if p != q), len(x))
+    return x[k:] == y[k + 1:] or len(x) == len(y) and x[k + 1:] == y[k + 1:]
+
+
+def as_printed(rows: list[dict], lines: list[dict]) -> tuple[list[dict], list[str]]:
+    """A row name that is printed nowhere, while one sure line that is no row's name differs from it by a letter
+    ("UK Investments Limited" for a printed "IUK Investments Limited"): the line is the name. Returns the rows and flags."""
+    names = [A._tokens(r["label"] or "") for r in rows]
+    printed = [(A._tokens(l["text"]), l) for l in lines]
+    every = " " + " ".join(x for words, _ in printed for x in words) + " "
+    free = [(words, l) for words, l in printed if words and words not in names and l["score"] >= 0.96]
+    out, flags = [], []
+    for r, name in zip(rows, names):
+        hits = [l["text"] for words, l in free if _one_letter(name, words)] if name and f" {' '.join(name)} " not in every else []
+        if len(hits) == 1 and names.count(name) == 1:
+            flags.append(f"row name {r['label']!r} put right from the printed line {hits[0]!r}")
+            r = {**r, "label": hits[0]}
+        out.append(r)
+    return out, flags
 
 
 def names_elsewhere(rows: list[dict], lines: list[dict]) -> list[str]:

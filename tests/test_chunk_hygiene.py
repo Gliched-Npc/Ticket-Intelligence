@@ -122,3 +122,21 @@ def test_a_long_list_is_split_at_its_items_and_every_piece_keeps_the_intro():
         assert c.text.startswith("List: The works finished in the year were:\n• lock gate"), c.text[:80]
     assert all(c.token_count <= 60 + 10 for c in paras)
     assert K.check_chunks(doc, chunks, report["skipped_blocks"])["n_problems"] == 0
+
+
+def _sections(*blocks):
+    return {c.text.split("\n")[-1]: c.text.split("\n")[0] for c in _chunks(_doc([list(blocks)]))[0] if c.kind == C.K_PARAGRAPH}
+
+
+def test_a_table_title_as_large_as_the_heading_above_it_ends_that_section():
+    got = _sections(_b("b1", D.KIND_HEADING, "paragraph_title", "8. Cash", 100), _b("b2", D.KIND_PARAGRAPH, "text", "Cash rose.", 140),
+                    _b("b3", D.KIND_HEADING, "table_title", "9. Trade payables", 200), _b("b4", D.KIND_PARAGRAPH, "text", "Payables fell.", 400),
+                    _b("b5", D.KIND_HEADING, "table_title", "the amounts are shown below:", 500), _b("b6", D.KIND_PARAGRAPH, "text", "Other text.", 600))
+    assert got == {"Cash rose.": "Section: 8. Cash", "Payables fell.": "Section: 9. Trade payables", "Other text.": "Section: 9. Trade payables"}
+
+
+def test_a_small_table_title_stays_under_its_section():
+    big = _b("b1", D.KIND_HEADING, "paragraph_title", "8. Cash", 100)
+    big.bbox[3] = 160.0
+    got = _sections(big, _b("b2", D.KIND_HEADING, "table_title", "Cash by year", 200), _b("b3", D.KIND_PARAGRAPH, "text", "Cash rose.", 400))
+    assert got == {"Cash rose.": "Section: 8. Cash"}
