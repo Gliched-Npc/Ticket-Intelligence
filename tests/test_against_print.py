@@ -58,6 +58,19 @@ def test_a_reading_with_the_printed_numbers_stands():
     assert A._settled(D.Q_FAILED, {"stage2": good, "stage1": same}, "stage2") == (D.Q_FAILED, None)
 
 
+def test_a_reading_that_holds_all_rows_of_the_other_stands():
+    whole = reading(("Cash", "41", "7"), ("Loans", "9", "8"), ("Total", "50", "15"))
+    part = reading(("Cash and Loans", "9", "8"), ("", "50", "15"))
+    whole.flags.append(A.PRINT_OK); part.flags.append(A.PRINT_OK)
+    settle = lambda: A._settled(D.Q_UNRESOLVED, {"stage2": whole, "stage1": part}, "stage2")[0]
+    assert settle() == D.Q_STAGE2_SELECTED
+    part.rows[0].cells[0].value = 41.0                               # another pairing of the same numbers: still open
+    assert settle() == D.Q_UNRESOLVED
+    part.rows[0].cells[0].value = 9.0
+    whole.rows[0].label = ""
+    assert settle() == D.Q_UNRESOLVED
+
+
 def test_names_and_section_titles_come_from_the_reading_that_keeps_them_apart():
     r = reading(("value one Shares Assets: fair", "7", "8"), ("value two Loans", "5", "6"))
     r.label_header = "In m Assets: fair"

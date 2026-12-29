@@ -14,6 +14,7 @@ particular document. The frozen run's own files say which page is which.
 from __future__ import annotations
 
 import ctypes
+import glob
 import hashlib
 import json
 import os
@@ -210,9 +211,22 @@ def _one_box_per_text(regions: list[dict]) -> list[dict]:
     return out
 
 
-def _letters_unsure(lines: list[dict]) -> list[str]:
-    """A note when a page whose letters were checked by their outlines (extraction/letter_shapes.py) has lines that could not be."""
-    left = [" ".join(l["text"].split()) for l in lines if "spelled" not in l and len(re.findall(r"[^\W_]", l["text"])) > 1]
+SURE_LINE = 0.95
+
+
+def _bare_word(w: str) -> str:
+    return w.strip(".,;:()'\"“”‘’")
+
+
+def _letters_unsure(lines: list[dict], known: set[str] = frozenset()) -> list[str]:
+    """A note when a page whose letters were checked by their outlines (extraction/letter_shapes.py) has lines that could not be.
+    known: the words that were, anywhere in the document. A line read with confidence that has only these is no doubt; a
+    number always is. A lone sign counts when it was hardly read."""
+    def sure(l):
+        words = l["text"].split()
+        return l["score"] >= SURE_LINE and not any(ch.isdigit() for ch in l["text"]) and all(_bare_word(w) in known or not any(ch.isalnum() for ch in w) for w in words)
+    left = [" ".join(l["text"].split()) for l in lines if "spelled" not in l and l["text"].strip() != "一" and not sure(l)
+            and (n := len(re.findall(r"[^\W_]", l["text"]))) and (n > 1 or l["score"] < 0.5)]
     if not left or not any("spelled" in l for l in lines):
         return []
     return [f"{len(left)} line{'s' if len(left) > 1 else ''} of text could not be checked against the drawn letters: "
@@ -1256,6 +1270,17 @@ def _settled(q: str, readings: dict[str, D.Reading], primary: str) -> tuple[str,
     rows = [Counter(tuple(_values(x)) for x in r.rows if any(c.value is not None for c in x.cells)) for r in (readings[primary], other)]
     if rows[0] and rows[0] == rows[1]:
         return D.Q_AGREED, "both readings have the same rows, with the printed numbers"
+    if PRINT_OK in other.flags and all(x.label.strip() for x in readings[primary].rows if any(c.value is not None for c in x.cells)):
+        free = [Counter(c.value for c in x.cells if c.value is not None) for x in readings[primary].rows]
+        for x in other.rows:                     # every row of the other is a row of this one, or a part of it
+            want = Counter(c.value for c in x.cells if c.value is not None)
+            at = next((i for i, have in enumerate(free) if want and not want - have), None)
+            if want and at is None:
+                break
+            if want:
+                free.pop(at)
+        else:
+            return D.Q_STAGE2_SELECTED if primary == "stage2" else D.Q_STAGE1_SELECTED, "it has every printed number and every row of the other reading"
     if any("not printed" in f or "not in this reading" in f for f in other.flags):
         return D.Q_STAGE2_SELECTED if primary == "stage2" else D.Q_STAGE1_SELECTED, "its numbers are the printed ones, those of the other reading are not"
     return q, None
@@ -1312,6 +1337,15 @@ class FrozenRunAdapter:
         self.frozen: dict | None = None
         self.frozen_sha256: str | None = None
         self.verified_files = 0
+        self._words: set[str] | None = None
+
+    def _known_words(self) -> set[str]:
+        """Every word of the document whose letters are all known by their outlines."""
+        if self._words is None:
+            self._words = set()
+            for d in glob.glob(os.path.join(glob.escape(self.run_dir), "pages", "*", "words.json")):
+                self._words |= {_bare_word(w) for l in _read_json(d)["lines"] if "spelled" in l for w in l["text"].split()}
+        return self._words
 
     # -- integrity ---------------------------------------------------------
     def verify(self) -> dict:
@@ -1604,7 +1638,7 @@ class FrozenRunAdapter:
                                          "ocr_lines": [{"text": l["text"], "box": [float(v) for v in l["box"]],
                                                         "score": l["score"]} for l in
                                                        sorted(lines, key=lambda l: (l["box"][1], l["box"][0]))]}))
-        page.notes += _letters_unsure([l for ls in assigned.values() for l in ls])
+        page.notes += _letters_unsure([l for ls in assigned.values() for l in ls], self._known_words())
         reading_order(blocks, size[0])
         blocks = _large_lines(blocks, *([l for (what, _), ls in assigned.items() if what in w for l in ls] for w in (("region", "none"), ("chart",))), size[1])
         _attach_captions(blocks, size)

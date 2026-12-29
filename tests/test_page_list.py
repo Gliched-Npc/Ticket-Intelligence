@@ -235,10 +235,14 @@ def test_a_picture_that_holds_no_data_says_so_and_one_that_may_does_not():
 
 def test_lines_the_letter_check_could_not_confirm_are_said():
     from ticketgate.adapters import _letters_unsure
-    sure, open_ = {"text": "Ferries ran daily", "spelled": True}, {"text": "Quay  slde"}
+    sure, open_ = {"text": "Ferries ran daily", "spelled": True}, {"text": "Quay  slde", "score": 0.9}
     page = _page(_block(D.KIND_PARAGRAPH, "Ferries ran daily."))
-    page.notes = _letters_unsure([sure, open_, {"text": "-"}])
+    page.notes = _letters_unsure([sure, open_, {"text": "-", "score": 0.4}])
     r = _row(page)
     assert (r["Status"], r["What is missing"]) == (
         "Partly", 'Not certain: 1 line of text could not be checked against the drawn letters: "Quay slde"')
     assert _letters_unsure([open_]) == [] == _letters_unsure([sure])          # a scan has no drawn letters
+    known, logo = {"Harbour", "Trust"}, {"text": "Harbour Trust", "score": 0.99}
+    assert _letters_unsure([sure, logo], known) == [] and _letters_unsure([sure, logo]) and _letters_unsure([sure, dict(logo, score=0.9)], known)
+    assert _letters_unsure([sure, dict(logo, text="Harbour 12")], known | {"12"})             # a number is always said
+    assert _letters_unsure([sure, {"text": "\u03be", "score": 0.32}]) and not _letters_unsure([sure, {"text": "x", "score": 0.9}])
