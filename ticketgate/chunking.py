@@ -504,6 +504,9 @@ def diagram_lines(d: dict, ref: str) -> list[str]:
         out.append(f"No link shown (no line found at the box): {names((t, []) for t in d['no_link'])}.")
     for t, boxes in d["areas"].items():
         out.append(f'Under the title "{t}" stand: {names((x, []) for x in boxes)}.')
+    for says, boxes in (d["colours"] if "colours" in d else {}).items():          # older runs do not have it
+        out.append((f'Boxes in the colour that the key names "{says}": ' if says else "Boxes in no single colour of the key: ")
+                   + names((x, []) for x in boxes) + ".")
     return out
 
 
@@ -582,6 +585,9 @@ def visual_chunks(ticket_id, part_id, part_sha, doc, page, charts: list[Chunk]) 
     if "blocks" in v:
         add("blocks", 0, [f"Block chart on {ref} ({VISUAL_NOTE})."] + [
             f"{b['name']}: {b['value']} ({b['colour']} block)" for b in v["blocks"]["items"]], v["blocks"]["bbox"])
+    for i, g in enumerate(v["label_areas"] if "label_areas" in v else []):
+        add("label_areas", i, [f"Words of a picture on {ref}, by the coloured area they stand on ({VISUAL_NOTE})."] + [
+            f"On the {a['colour']} area stand {len(a['labels'])}: " + "; ".join(f'"{t}"' for t in a["labels"]) + "." for a in g["areas"]], g["bbox"])
     if "diagram" in v:
         for i, part in enumerate(_parts(diagram_lines(v["diagram"], ref))):
             add("diagram", i, [f"Boxes and lines on {ref} ({VISUAL_NOTE}).", DIAGRAM_NOTE] + part, v["diagram"]["bbox"])

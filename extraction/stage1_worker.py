@@ -359,7 +359,7 @@ def process(page_no, run, pdf, pipe, clf, vs, base):
     t = time.perf_counter()
     try:
         import visual_read               # needs OpenCV, which only this venv has
-        visual = visual_read.read(np.asarray(up), lines)
+        visual = visual_read.read(np.asarray(up), lines, [c["box_upright_150"] for c in charts])
     except Exception as e:
         visual = {}
         C.log_event(run, f"p{page_no} visual reading failed {type(e).__name__}: {e}")

@@ -389,6 +389,55 @@ def test_a_drawn_line_joins_value_and_name():
     assert not pairs(p)[0]
 
 
+def case(low=(120, 120, 120), names=("Wards", "Pharmacy", "Kitchen", "Laundry")):
+    """A case with two fields and a ground below it with two more, all in one picture."""
+    p = Page()
+    p.box(50, 50, 900, 800, fill=(236, 236, 236), edge=None)
+    p.box(200, 100, 600, 300, fill=(179, 35, 35), edge=None)
+    p.box(200, 500, 600, 200, fill=low, edge=None)
+    for (x, y), t in zip(((250, 200), (550, 200), (250, 590), (550, 590)), names):
+        p.lines.append({"text": t, "box": [x, y, x + 120, y + 24]})
+    p.lines.append({"text": "Support-" if names[0] == "Wards" else "Support", "box": [400, 300, 520, 324]})
+    p.lines.append({"text": "ing", "box": [420, 326, 490, 350]})
+    return V.read(p.img, p.lines, [[50, 50, 950, 850]]).get("label_areas")
+
+
+def test_labels_of_a_picture_are_told_by_the_area_they_stand_on():
+    assert [a["labels"] for a in case()[0]["areas"]] == [["Wards", "Pharmacy", "Supporting"], ["Kitchen", "Laundry"]]
+    assert case()[0]["areas"][0]["colour"] == "red"
+    assert not case(low=(236, 236, 236))                         # words beside the case stand on no area of their own
+    assert not case(names=("Wards 12", "Pharmacy", "Kitchen", "Laundry"))         # values: a chart, read elsewhere
+
+
+def hung(lines=(), **over):
+    """Two boxes joined by a line, a third whose line comes up to the middle of it."""
+    return links(chart({"Chair": (100, 100), "Director": (700, 100), "Board": (400, 400), **over}, [(260, 125, 700, 125), (480, 125, 480, 400), *lines]))
+
+
+def test_a_box_that_hangs_from_the_line_between_two_boxes():
+    got, d = hung()
+    assert got == [("Chair", "beside", "Director"), ("Chair", "above", "Board"), ("Director", "above", "Board")] and not d["unclear"]
+    assert all("one line joins these two and a third box" in how for *_, how in d["links"])
+    got, d = hung([(180, 150, 180, 600), (480, 270, 700, 270)], Depot=(100, 600), Yard=(700, 245))
+    assert got == [("Chair", "above", "Depot")] and d["unclear"]        # four boxes on one line: not guessed
+
+
+def test_a_key_explains_the_colour_of_the_boxes():
+    def colours(key):
+        p = Page()
+        p.line(180, 150, 180, 400)
+        for t, x, y, fill in (("Depot", 100, 100, GOLD), ("Port", 100, 400, TEAL), ("Office", 340, 100, (90, 90, 200))):
+            p.box(x, y, 160, 50, t, fill, None)
+        p.line(260, 125, 340, 125)
+        for i, (t, fill) in enumerate(key):
+            p.box(700, 700 + 40 * i, 50, 18, fill=fill, edge=None)
+            p.lines.append({"text": t, "box": [770, 701 + 40 * i, 900, 717 + 40 * i]})
+        d = p.read()["diagram"]
+        return d["colours"]
+    assert colours([("Harbour", GOLD), ("Assurance", TEAL)]) == {"Harbour": ["Depot"], "Assurance": ["Port"], "": ["Office"]}
+    assert colours([]) == {}
+
+
 def test_the_colour_key_names_each_bubble_or_none():
     def fleet(third):
         return bubbles([(200, 300, RED, [(0, 0, "14")]), (500, 300, GOLD, [(0, 0, "30")]), (800, 300, third, [(0, 0, "9")])],

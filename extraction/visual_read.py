@@ -550,12 +550,13 @@ def diagram(img, bs, lines):
             to, start = ([j for j in js if head[j] is v] for v in (True, False))
             one = to if len(to) == 1 else start if len(start) == 1 else [None]
             root = one[0] if len(to) + len(start) == len(js) and (not n["cross"] or one[0] == root) else None
-        if root is None:
+        joined = [(root, j) for j in js if j != root] if root is not None else _joined_between(n, head)
+        if not joined:
             doubt(n, "crosses or joins other lines")
             continue
-        for j in js:
-            if j == root:
-                continue
+        if root is None:
+            n["between"] = True
+        for root, j in joined:
             a, b = sorted((root, j), key=lambda k: nodes[k]["y0"])
             upright = nodes[a]["y1"] <= nodes[b]["y0"] and ("bottom" in n["boxes"][a] or "top" in n["boxes"][b])
             if {head[root], head[j]} == {True, False}:                     # not when one end is unsure (None)
@@ -613,6 +614,11 @@ def diagram(img, bs, lines):
     for j in sorted(part, key=place):
         t = told_apart(j) if sum(name[o] == name[j] for o in part) > 1 else name[j]
         label[j] = t if t not in label.values() else f"{t}, box {sum(v.startswith(t) for v in label.values()) + 1}"
+    colour, key = _box_colours(img, bs, lines, nodes)
+    colours = {}
+    for j in label:
+        if colour and j not in key:
+            colours.setdefault(colour.get(j, ""), []).append(label[j])
     areas = {}
     for j in label:
         if area(j) is not None and j not in titles:
@@ -627,12 +633,38 @@ def diagram(img, bs, lines):
             drawn.append(f'{"dashed" if n["dashed"] else "solid"} line, in the key: {style[n["dashed"]]}')
         elif n["dashed"]:
             drawn.append("dashed line")
+        drawn += ["one line joins these two and a third box"] * ("between" in n)
         drawn += [f"the words '{t}' stand at the line" for t, m, j in said if m is n and j in (None, a, b)] + ["arrows at both ends"] * ((a, b) in both)
         if [label[a], label[b], k, drawn] not in seen:
             seen.append([label[a], label[b], k, drawn])
     return {"links": seen,
             "unclear": [dict(u, boxes=[label[j] for j in u["boxes"]]) for u in unclear],
-            "no_link": [label[j] for j in alone], "areas": areas, "bbox": _extent([nodes[j] for j in part])}
+            "no_link": [label[j] for j in alone if j not in key], "areas": areas, "colours": colours, "bbox": _extent([nodes[j] for j in part])}
+
+
+def _joined_between(net, head):
+    """Three boxes: a line between two that face each other, and a third box whose line ends on it. Then each of the
+    three is joined to the others: [(box, box)]. Only when no arrowhead says otherwise; else []."""
+    sides = {j: next(iter(s)) for j, s in net["boxes"].items()}
+    if len(sides) != 3 or net["cross"] or len(set(head.values())) != 1 or None in head.values():
+        return []
+    for one, other in (("right", "left"), ("bottom", "top")):
+        a, b = ([j for j, s in sides.items() if s == x] for x in (one, other))
+        if len(a) == len(b) == 1 and abs(net["boxes"][a[0]][one] - net["boxes"][b[0]][other]) <= 2 * PAD:
+            c = next(j for j in sides if j not in (a[0], b[0]))
+            return [(a[0], b[0]), (c, a[0]), (c, b[0])]
+    return []
+
+
+def _box_colours(img, bs, lines, nodes):
+    """What the colour of each box means by a key of small swatches: ({node: meaning}, the nodes that hold the key)."""
+    import colour_table                  # it uses the helpers of this file
+    key = colour_table._key(img, bs + colour_table.swatches(img, bs, lines), lines) or []
+    key = [(rgb, says, dict(zip(("x0", "y0", "x1", "y1"), at))) for rgb, says, at in key]
+    if any(_holds(at, dict(zip(("x0", "y0", "x1", "y1"), l["box"]))) for *_, at in key for l in lines):
+        return {}, set()                             # coloured labels, no swatches: they may be boxes of the diagram
+    return {j: says for j, b in enumerate(nodes) for rgb, says, _ in key if _near(b["rgb"], rgb)}, \
+        {j for j, b in enumerate(nodes) if any(_holds(b, at) for *_, at in key)}
 
 
 def _off_middle(b, o, lines):
@@ -648,9 +680,11 @@ def _holds(f, b):
     return f["x0"] <= b["x0"] and f["y0"] <= b["y0"] and f["x1"] >= b["x1"] and f["y1"] >= b["y1"]
 
 
-def read(img, lines):
-    """img: RGB array of the upright page; lines: its OCR lines. Only the layouts that were found."""
+def read(img, lines, pictures=()):
+    """img: RGB array of the upright page; lines: its OCR lines; pictures: the boxes of its charts and images. Only the
+    layouts that were found."""
     import strips                        # it uses the helpers above
+    whole, words = img, lines
     bs = find_boxes(img, lines)
     areas = bs + [dict(a, text=" ".join(l["text"] for l in lines if _holds(a, dict(zip(("x0", "y0", "x1", "y1"), l["box"])))))
                   for a in L.shapes(img, bs, EDGE)]
@@ -675,4 +709,7 @@ def read(img, lines):
             bs, areas = ([b for b in q if not _holds(dict(x0=x0, y0=y0, x1=x1, y1=y1), b)] for q in (bs, areas))
         found["values"] = figure_values.values(img, bs, lines) or figure_values.values(img, areas, lines)     # pale tiles too
     found["named"] = named
+    if not found.get("diagram"):
+        import label_areas               # it uses the helpers above
+        found["label_areas"] = label_areas.areas(whole, words, pictures)
     return {k: v for k, v in found.items() if v}

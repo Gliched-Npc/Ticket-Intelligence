@@ -73,6 +73,14 @@ def test_an_event_between_two_labels_of_a_strip_is_stored_as_unclear(tmp_path):
     assert text[1:] == ["May: Boat sold", 'Unclear when "Nets mended" is, its line meets the time line between June and July.']
 
 
+def test_labels_by_coloured_area_are_stored_with_their_picture(tmp_path):
+    got, chart = _build(tmp_path, {"label_areas": [{"bbox": [100, 400, 600, 900], "areas": [
+        {"colour": "red", "labels": ["Wards", "Pharmacy"]}, {"colour": "dark grey", "labels": ["Kitchen", "Laundry"]}]}]})
+    c = next(c for c in got if c.meta["mode"] == "label_areas")
+    assert c.text.split("\n")[1:] == ['On the red area stand 2: "Wards"; "Pharmacy".', 'On the dark grey area stand 2: "Kitchen"; "Laundry".']
+    assert c.meta["source_chunk_id"] == chart.chunk_id
+
+
 def test_diagram_is_stored_box_by_box_the_fullest_first(tmp_path):
     note = "Note (the box below Board)"
     d = {"links": [["Board", "Fleet", "above", []], ["Board", note, "above", ["the line passes behind Reports"]],
@@ -95,6 +103,13 @@ def test_diagram_is_stored_box_by_box_the_fullest_first(tmp_path):
         'No link shown (no line found at the box): "Ropes".',
         f'Under the title "Reports" stand: "{note}".']
     assert c.meta["source_chunk_id"] == chart.chunk_id and "Boat sold" in chart.text      # the words as read stay stored
+
+
+def test_the_meaning_of_box_colours_is_stored_and_older_runs_without_it_still_load():
+    d = {"links": [["Ward", "Theatre", "above", []]], "unclear": [], "no_link": [], "areas": {}}
+    old = C.diagram_lines(d, "page 1")
+    assert C.diagram_lines({**d, "colours": {"Care": ["Ward"], "": ["Theatre"]}}, "page 1") == old + [
+        'Boxes in the colour that the key names "Care": "Ward".', 'Boxes in no single colour of the key: "Theatre".']
 
 
 def test_a_box_line_says_that_another_line_there_is_unclear():
