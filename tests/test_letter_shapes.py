@@ -157,6 +157,7 @@ def test_l_and_i_are_told_apart_by_the_word():
     known.words.update({"launched": 9, "Iaunched": 1, "All": 5, "Income": 9, "COVID": 9, "NEDs": 5, "NEDS": 1})
     said = {"ElB": "EIB", "(KPl)": "(KPI)", "Iaunched": "launched", "lncome": "Income", "All": "All", "Hill": "Hill", "Il": "Il", "covID": "COVID", "NEDs": "NEDs", "MoD": "MoD"}
     assert {w: known.l_or_i(w) for w in said} == said
+    assert [known.l_or_i(w, drawn=True) for w in ("Iaunched", "covID")] == ["Iaunched", "COVID"]
 
 
 def test_a_word_seen_once_in_an_unsure_line_takes_the_usual_spelling():
@@ -210,3 +211,16 @@ def test_a_title_of_several_lines_takes_the_corrected_lines_and_the_raised_mark(
     assert X.as_lines("The size at 31 March 2025.90 The", now) == "The size at 31 March 2025.⁹⁰ The"
     assert X.as_lines("The size at 31 March 2025.o The table sh0ws", now) == "The size at 31 March 2025.⁹⁰ The table shows"
     assert X.as_lines("up 2025.90 now", {**now, "a": "2025.90"}) == "up 2025.90 now"          # the page also has it as a number
+
+
+def test_a_bar_as_tall_as_the_capitals_is_an_i_and_one_as_tall_as_the_h_is_an_l():
+    known = X.Letters()
+    def line(text, low=10.4, cap=9.9):
+        out = [(OUTLINE["1"][0], OUTLINE["1"][1], (7 * i, 20 - h, 7 * i + 6, 20)) for i, ch in enumerate(text)
+               for h in (cap if ch in X.CAPITALS + "I" else low if ch in X.RISING + "l" else 7.5,)]
+        known.spell = lambda _, alone=False: [None if ch in "lI" else ch for ch in text]
+        return known.bars(out, ["l" if ch == "I" else ch for ch in text])
+    assert line("lauNchedIn") == {0: "l", 8: "I"}
+    assert line("lab", 10, 10) == {} == line("lauNchedIn", 10, 10)                   # drawn alike, or nothing to measure by
+    known.rise = 10.4 / 9.9
+    assert line("laHIn") == {0: "l", 3: "I"} == line("labIn")

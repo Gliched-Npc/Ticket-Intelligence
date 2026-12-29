@@ -6,6 +6,7 @@ outline of its own, the same one wherever that letter stands. The page reader's 
 python letter_shapes.py RUN: corrects words.json, the table titles and visual.json of the run's OCR pages, once per run."""
 import collections, ctypes, difflib, pathlib, re, statistics, sys, unicodedata
 
+CAPITALS, RISING = "BDEFHKLNPRTXZ", "bdhk"            # letters with flat ends: their height is that of the type
 SAME = 0.09          # two outlines drawn in the same order are one letter when no point is further off than this share of its size
 SURE = 0.6           # share of the votes the commonest letter needs
 RAISED = str.maketrans("0123456789", "⁰¹²³⁴⁵⁶⁷⁸⁹")
@@ -141,6 +142,7 @@ class Letters:
         self.groups, self.known = collections.defaultdict(list), {}
         self.votes, self.plain = collections.defaultdict(collections.Counter), collections.defaultdict(collections.Counter)
         self.words = collections.Counter()
+        self.rise = None                     # how much taller than a capital the l, b, d, h and k are, where all lines agree
         self.gaps = {}                       # how much nearer than usual the next letter stands after (1) and before (0) an outline
 
     def learn_gaps(self, rows):
@@ -172,20 +174,49 @@ class Letters:
             self.known[shape[:2]] = n
         return self.known[shape[:2]]
 
-    def l_or_i(self, word):
-        """l and I are one bar in many types. Among capitals it is an I; else the word the document has more often counts."""
+    def l_or_i(self, word, drawn=False):
+        """l and I are one bar in many types. Among capitals it is an I; else the word the document has more often counts.
+        drawn: the bars are told apart by their height already."""
         for m in re.finditer(r"[^\W\d_]{2,}", word):
             w = m[0]
-            if "l" in w and w.replace("l", "I").isupper() and len(re.sub("[lI]", "", w)) > 1:
+            if not drawn and "l" in w and w.replace("l", "I").isupper() and len(re.sub("[lI]", "", w)) > 1:
                 new = w.replace("l", "I")
             else:
-                ways = [w] + [w[:i] + ("l" if ch == "I" else "I") + w[i + 1:] for i, ch in enumerate(w) if ch in "lI"]
+                ways = [w] + [w[:i] + ("l" if ch == "I" else "I") + w[i + 1:] for i, ch in enumerate(w) if ch in "lI" and not drawn]
                 if sum(ch.isupper() for ch in w) > 1:                          # "covID": letters drawn alike small and large
                     ways.append(w.upper())
                 new = max(ways, key=lambda v: self.words[v])
                 new = new if self.words[new] > 3 * self.words[w] else w
             word = word[:m.start()] + new + word[m.end():]
         return word
+
+    def heights(self, line):
+        """(height of the capitals, height of the small letters that rise highest) in this line, None where it has none."""
+        found = {True: [], False: []}
+        for s, ch in zip(line, self.spell(line)):
+            if ch and ch in CAPITALS + RISING:
+                found[ch in CAPITALS].append(s[2][3] - s[2][1])
+        return tuple(statistics.median(found[k]) if found[k] else None for k in (True, False))
+
+    def learn_heights(self, rows):
+        both = [low / cap for cap, low in map(self.heights, rows) if cap and low]
+        usual = statistics.median(both) if both else 1
+        self.rise = usual if len(both) >= 10 and sum(abs(r - usual) < 0.03 for r in both) > 0.9 * len(both) else None
+
+    def bars(self, line, said):
+        """{place in the line: "l" or "I"} of the plain bars whose height tells: in many types a small l stands taller than a
+        capital. A line without capitals, or without small letters that rise, goes by what the document's other lines say."""
+        cap, low = self.heights(line)
+        if self.rise:
+            cap, low = cap or low and low / self.rise, low or cap and cap * self.rise
+        if not cap or not low or low < 1.03 * cap:
+            return {}
+        out = {}
+        for i, (s, ch) in enumerate(zip(line, said)):
+            high = s[2][3] - s[2][1]
+            if ch in ("l", "I", "|") and min(abs(high - cap), abs(high - low)) < 0.25 * (low - cap):
+                out[i] = "I" if abs(high - cap) < abs(high - low) else "l"
+        return out
 
     def keys(self, line):
         """(kind, height, foot) of each outline, the last two against the line: they tell s from S and a comma from an apostrophe."""
@@ -240,6 +271,7 @@ def _doc_letters(pages):
         if line:
             letters.learn_joined(line, text)
     letters.learn_gaps(line for line, _ in rows)
+    letters.learn_heights(line for line, _ in rows if line)
     return letters
 
 
@@ -308,8 +340,9 @@ def respell(line, made, letters, ways):
     foot = statistics.median(s[2][3] for s in made)
     spaces = {len(_bare(line["text"][:m.start()])) for m in re.finditer(r"\s+", line["text"])}
     spaces = {b + spot - a for a, b, n in agree.get_matching_blocks() for spot in spaces if a < spot <= a + n}
-    for s, ch in zip(made, said):
-        text = "".join(keep[at + q] if at + q in keep else c for q, c in enumerate(ch))
+    bars, unsure = letters.bars(made, said), set()
+    for i, (s, ch) in enumerate(zip(made, said)):
+        text = bars[i] if i in bars else "".join(keep[at + q] if at + q in keep else c for q, c in enumerate(ch))
         if ch.isdigit():                                 # the mark of a footnote: small, and standing higher than the rest
             text = unicodedata.normalize("NFKC", text)
             if s[2][3] - s[2][1] < 0.75 * high and foot - s[2][3] > 0.2 * high:
@@ -330,8 +363,10 @@ def respell(line, made, letters, ways):
             words += [{"text": " ", "box": [x, line["box"][1], x, line["box"][3]]},
                       {"text": text[cut:], "box": [x, line["box"][1], s[2][2], line["box"][3]]}]
         last = s
-    for w in words:
-        w["text"] = letters.l_or_i(w["text"])
+        if i not in bars and {*text} & {*"lI|"}:
+            unsure.add(len(words) - 1)
+    for i, w in enumerate(words):
+        w["text"] = letters.l_or_i(w["text"], bool(bars) and i not in unsure)
     text = "".join(w["text"] for w in words)
     line["score"] = max(line["score"], CONFIRMED)
     if text == line["text"]:
