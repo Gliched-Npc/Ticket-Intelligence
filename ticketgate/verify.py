@@ -932,6 +932,13 @@ def _cell_matches_value(cell: dict, value_raw: str, v: Decimal | None) -> bool:
     return norm_label(value_raw) == norm_label(cell["raw"]) or quote_in(value_raw, cell["raw"])
 
 
+def _names_its_row(cl: dict, ch: dict, ctx: _Ctx, value: str) -> bool:
+    """The claimed value is the name of a stored row itself, and the claimed column is none of that row's value columns."""
+    want = norm_label(cl["row_label"])
+    rows = [r for r in ctx.table_rows(ch) if norm_label(r["meta"]["row_label"] or "") == want]
+    return bool(want and rows) and norm_label(value) == want and not any(_match_row_cells(r, cl["column_header"])[0] for r in rows)
+
+
 def _check_cell(cl: dict, ch: dict, ctx: _Ctx, value_raw: str, rec: dict) -> None:
     """A1b/A3: a value from a table names its cell; Python finds the cell in
     the stored table record and compares label, column, period and value."""
@@ -1471,6 +1478,9 @@ def check_claim(cl: dict, ctx: _Ctx, computed: list) -> dict:
         vt in ("number", "none")
         or (vt == "text" and (is_dash(value) or bool(cl["row_label"].strip()) or bool(cl["column_header"].strip())))
     )
+    if run_cell and vt == "text" and not qp and not _quantities(cl["text"]) and _names_its_row(cl, ch, ctx, value):
+        run_cell = False                     # 'the table has a row X', with the heading of the name column: no cell to find
+        rec["notes"].append(f"names the row {value!r} of the table; no value of it is claimed")
     if run_cell:
         vraw = value
         if not vraw:

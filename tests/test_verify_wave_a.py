@@ -308,6 +308,23 @@ def test_duplicate_row_labels_and_footnote_stripping():
     assert out["status"] == "answered", out["flags"]
 
 
+def test_a_claim_that_only_names_a_row_needs_no_value_column():
+    pack, prompt = _pack(_table([("Total Budget", ("100", "90")), ("Grants", ("45", "40"))]))
+    T = {cid: k for k, cid in pack.labels.items()}["t"]
+
+    def status(**over):
+        c = _claim(T, "Total Budget", text="The table includes Total Budget.", value="Total Budget", value_type="text",
+                   row_label="Total Budget", column_header="Type of spend", period="2031-32")
+        c.update(over)
+        (out,) = V.verify_answers({"answers": [_ans(answer="The table has it.", citations=[T], asks=[
+            {"ask_id": "A1", "status": "supported", "claims": [c]}])]}, pack, prompt, reduced=set(), fallback=False)
+        return out["asks"][0]["claims"][0]["verified"]
+    assert status()
+    assert not status(text="Total Budget was 100 in the table.")      # a value still needs its cell
+    assert not status(row_label="Grants")                             # another row than the one named
+    assert not status(value="Budget", row_label="Budget")             # no such row
+
+
 def test_period_paraphrased_unique_vs_duplicate_column_disambiguation():
     ch = _table([("Spend", ("100", "90"))], title="Annual Review", cols=("2031-32", "2030-31"))
     pack, prompt = _pack(ch)
