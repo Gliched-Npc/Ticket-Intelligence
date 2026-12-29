@@ -195,6 +195,40 @@ def read_swallowed(pipe, up, lines):
     return calls
 
 
+def read_small_print(pipe, up, lines):
+    """Several lines close together read badly, such as a photographed book page: too small for the reader. The part of the page
+    they stand in is read again at double size, and taken only when it is read clearly better and no text is lost."""
+    import numpy as np
+    bad = [l for l in lines if l["score"] < 0.9 and len(l["text"]) > 8 and "sideways" not in l]
+    if len(bad) < 5:
+        return 0
+    f = (min, min, max, max)
+    box = [f[k](l["box"][k] for l in bad) for k in range(4)]
+    old = [l for l in lines if T.inside([*l["box"]], box, slack=4)]
+    x, y = max(0, int(box[0]) - 40), max(0, int(box[1]) - 40)
+    cut = up.crop([x, y, min(up.width, int(box[2]) + 40), min(up.height, int(box[3]) + 40)])
+    got = lines_from_ocr(list(pipe.paddlex_pipeline.general_ocr_pipeline.predict(
+        np.asarray(cut.resize((2 * cut.width, 2 * cut.height)))[:, :, ::-1].copy(), return_word_box=True, use_doc_orientation_classify=False,
+        use_doc_unwarping=False, use_textline_orientation=False))[0])
+
+    def back(b):
+        return [b[0] / 2 + x, b[1] / 2 + y, b[2] / 2 + x, b[3] / 2 + y]
+    new = [dict(g, box=back(g["box"]), words=[dict(w, box=back(w["box"])) for w in g["words"]]) for g in got if g["text"].strip()]
+    rest = [l for l in lines if not any(l is o for o in old)]
+    new = [g for g in new if not any(T.inside(g["box"], [*o["box"]], slack=4) or T.inside([*o["box"]], g["box"], slack=4) for o in rest)]
+
+    def size(ls):
+        return sum(len(l["text"].replace(" ", "")) for l in ls)
+
+    def sure(ls):
+        return sum(l["score"] * len(l["text"]) for l in ls) / max(sum(len(l["text"]) for l in ls), 1)
+    if size(new) >= 0.95 * size(old) and sure(new) > sure(old) + 0.03:
+        lines[:] = rest + new
+        for i, l in enumerate(lines):
+            l["id"] = i
+    return 1
+
+
 def text_in(lines, box):
     return " ".join(l["text"] for l in sorted((l for l in lines if T.inside(l["box"], box)), key=lambda l: (l["box"][1], l["box"][0])))
 
@@ -286,6 +320,7 @@ def process(page_no, run, pdf, pipe, clf, vs, base):
     lines = lines_from_ocr(ocr)
     calls += read_swallowed(pipe, up, lines)
     calls += read_sideways(pipe, up, lines)
+    calls += read_small_print(pipe, up, lines)
     tm["ocr_s"] = round(time.perf_counter() - t, 3)
     # layout + table structure, fed the same OCR
     t = time.perf_counter()

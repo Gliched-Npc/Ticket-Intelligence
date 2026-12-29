@@ -157,3 +157,13 @@ def test_l_and_i_are_told_apart_by_the_word():
     known.words.update({"launched": 9, "Iaunched": 1, "All": 5, "Income": 9, "COVID": 9, "NEDs": 5, "NEDS": 1})
     said = {"ElB": "EIB", "(KPl)": "(KPI)", "Iaunched": "launched", "lncome": "Income", "All": "All", "Hill": "Hill", "Il": "Il", "covID": "COVID", "NEDs": "NEDs", "MoD": "MoD"}
     assert {w: known.l_or_i(w) for w in said} == said
+
+
+def test_a_word_seen_once_in_an_unsure_line_takes_the_usual_spelling():
+    from letter_shapes import usual_spelling
+    line = lambda text, **k: {"text": text, "words": [{"text": w, "box": [0, 0, 1, 1]} for w in text.split()], **k}
+    lines = [line("AIIB adjustments filling", spelled=True) for _ in range(4)] + [
+        line("the AllIB adiustments"), line("one filing"), line("adjustmenls"), line("adiustmentz", spelled=True)]
+    assert usual_spelling(lines) == [lines[4]]
+    assert lines[4]["text"] == "the AIIB adjustments" and [w["text"] for w in lines[4]["words"]] == ["the", "AIIB", "adjustments"]
+    assert lines[4]["first_read"] == "the AllIB adiustments"

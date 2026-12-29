@@ -379,12 +379,31 @@ def respell_page(lines, shapes, letters, visible=lambda box: True):
         did["added"] += len(group)
     if used:                                    # hardly sure, and nothing is drawn there
         inside = lambda s, b: s[2][0] < b[2] and s[2][2] > b[0] and s[2][1] < b[3] and s[2][3] > b[1]
-        gone = {id(l) for l in lines if l["score"] < 0.5 and any(ch.isalnum() and ch != "一" for ch in l["text"]) and not any(inside(s, l["box"]) for s in shapes)}
+        gone = {id(l) for l in lines if l["score"] < (0.9 if len(_bare(l["text"])) < 3 and not _digits(l["text"]) else 0.5) and any(ch.isalnum() and ch != "一" for ch in l["text"]) and not any(inside(s, l["box"]) for s in shapes)}
         lines[:] = [l for l in lines if id(l) not in gone]
         did["not there"] += len(gone)
         for i, l in enumerate(lines):
             l["id"] = i
     return did
+
+
+def usual_spelling(lines):
+    """Two letters may be drawn in one go ("II", "dj"), and the line stays as the reader had it. There a word seen only once is
+    written as the document writes it elsewhere, if just the letters i, j, l and I tell the two apart. The lines it changed."""
+    find = lambda l: re.findall(r"[^\W\d_]{4,}", l["text"])
+    words = collections.Counter(w for l in lines for w in find(l))
+    bars = lambda w: re.sub("[ijlI]", "l", w) if w[1:].islower() else re.sub("[ijlI]+", "l", w)      # "filing" is no "filling"
+    alike, changed = collections.defaultdict(list), []
+    for w, n in words.items():
+        if n > 3:
+            alike[bars(w)].append(w)
+    for l in lines:
+        new = {w: alike[bars(w)][0] for w in find(l) if "spelled" not in l and words[w] == 1 and len(alike[bars(w)]) == 1}
+        if new:
+            put = lambda t: re.sub(r"[^\W\d_]+", lambda m: new[m[0]] if m[0] in new else m[0], t)
+            l.update(first_read=l["first_read"] if "first_read" in l else l["text"], text=put(l["text"]), words=[dict(w, text=put(w["text"])) for w in l["words"]])
+            changed.append(l)
+    return changed
 
 
 def main():
@@ -397,7 +416,7 @@ def main():
         if s1 and w and w["source"] == "ocr" and s1["route"] == "SCANNED":
             found.append((p, s1, w, outlines(pdf[p - 1], s1["orientation"]["applied_transpose"], C.STAGE1_DPI)))
     letters = _doc_letters([(shapes, w["lines"]) for _, _, w, shapes in found])
-    total = collections.Counter()
+    total, done = collections.Counter(), []
     for p, s1, w, shapes in found if letters else []:
         before = [(l, l["text"]) for l in w["lines"]]
         d = C.page_dir(run, p)
@@ -405,7 +424,10 @@ def main():
         def visible(box):
             part = np.asarray(Image.open(d / "page150_upright.png").convert("L").crop([round(v) for v in box])).astype(int)
             return part.size > 0 and part.max() - part.min() > 60
-        did = respell_page(w["lines"], shapes, letters, visible)
+        done.append((p, s1, w, d, before, respell_page(w["lines"], shapes, letters, visible)))
+    usual = {id(l) for l in usual_spelling([l for _, _, w, *_ in done for l in w["lines"]])}
+    for p, s1, w, d, before, did in done:
+        did["changed"] += sum(id(l) in usual for l in w["lines"])
         total += did
         if not did["changed"] and not did["same"] and not did["doubt"] and not did["added"] and not did["not there"]:
             continue

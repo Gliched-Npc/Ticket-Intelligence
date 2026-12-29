@@ -543,3 +543,22 @@ def test_a_short_side_label_is_turned_when_it_stands_in_a_column_with_a_long_one
     pipe = NS(paddlex_pipeline=NS(general_ocr_pipeline=NS(predict=predict)))
     S.read_sideways(pipe, Image.new("RGB", (400, 400), "white"), lines)
     assert [l["text"] for l in lines[-3:]] == ["Tonnes", "km", "I"]
+
+
+def test_small_print_read_badly_is_read_again_at_double_size(monkeypatch):
+    Image = pytest.importorskip("PIL.Image")
+    pytest.importorskip("numpy")
+    import stage1_worker as S
+    from types import SimpleNamespace
+    line = lambda n, text, score, k=1: {"id": n, "text": text, "score": score, "box": [50 * k, (50 + 20 * n) * k, 250 * k, (62 + 20 * n) * k], "words": []}
+    pipe = SimpleNamespace(paddlex_pipeline=SimpleNamespace(general_ocr_pipeline=SimpleNamespace(predict=lambda *a, **k: [None])))
+
+    def after(score, words="appropriation account"):
+        lines = [line(n, "apprpriatin acount", 0.7) for n in range(6)] + [line(12, "Trust Statement", 0.99)]
+        monkeypatch.setattr(S, "lines_from_ocr", lambda _: [
+            {"id": n, "text": words, "score": score, "box": [80, 80 + 40 * n, 480, 104 + 40 * n], "words": []} for n in range(6)])
+        S.read_small_print(pipe, Image.new("RGB", (400, 400), "white"), lines)
+        return [l["text"] for l in lines], lines[-1]["box"]
+    texts, box = after(0.95)
+    assert texts == ["Trust Statement"] + ["appropriation account"] * 6 and box == [50, 150, 250, 162]
+    assert after(0.71)[0][0] == "apprpriatin acount" and after(0.95, "account")[0][0] == "apprpriatin acount"     # no better; text lost
