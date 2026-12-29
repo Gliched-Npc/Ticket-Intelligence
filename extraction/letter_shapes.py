@@ -7,6 +7,7 @@ python letter_shapes.py RUN: corrects words.json, the table titles and visual.js
 import collections, ctypes, difflib, pathlib, re, statistics, sys, unicodedata
 
 CAPITALS, RISING = "BDEFHKLNPRTXZ", "bdhk"            # letters with flat ends: their height is that of the type
+ALIKE = "cosuvwxz"   # drawn the same large and small, but for the size
 SAME = 0.09          # two outlines drawn in the same order are one letter when no point is further off than this share of its size
 SURE = 0.6           # share of the votes the commonest letter needs
 RAISED = str.maketrans("0123456789", "⁰¹²³⁴⁵⁶⁷⁸⁹")
@@ -152,7 +153,7 @@ class Letters:
             size = max((s[2][3] - s[2][1] for s in line), default=0)
             for a, b in zip(line, line[1:]):
                 gap = (b[2][0] - a[2][2]) / size
-                if gap < 0.2:                # within a word
+                if -0.5 < gap < 0.2:         # within a word, and not one printed over the other
                     near[self.kind(a), 1].append(gap); near[self.kind(b), 0].append(gap)
         usual = statistics.median(g for gs in near.values() for g in gs) if near else 0
         self.gaps = {k: max(0, usual - statistics.median(gs)) for k, gs in near.items() if len(gs) >= 10}
@@ -191,12 +192,13 @@ class Letters:
         return word
 
     def heights(self, line):
-        """(height of the capitals, height of the small letters that rise highest) in this line, None where it has none."""
+        """(height of the capitals, height of the small letters that rise highest) in this line, None where it has none or
+        where its letters are of more than one size."""
         found = {True: [], False: []}
         for s, ch in zip(line, self.spell(line)):
             if ch and ch in CAPITALS + RISING:
                 found[ch in CAPITALS].append(s[2][3] - s[2][1])
-        return tuple(statistics.median(found[k]) if found[k] else None for k in (True, False))
+        return tuple(statistics.median(found[k]) if found[k] and max(found[k]) < 1.05 * min(found[k]) else None for k in (True, False))
 
     def learn_heights(self, rows):
         both = [low / cap for cap, low in map(self.heights, rows) if cap and low]
@@ -204,14 +206,19 @@ class Letters:
         self.rise = usual if len(both) >= 10 and sum(abs(r - usual) < 0.03 for r in both) > 0.9 * len(both) else None
 
     def bars(self, line, said):
-        """{place in the line: "l" or "I"} of the plain bars whose height tells: in many types a small l stands taller than a
-        capital. A line without capitals, or without small letters that rise, goes by what the document's other lines say."""
+        """{place in the line: letter} where the height tells: a capital O is an o as tall as the other capitals, and in many
+        types a small l, a plain bar like an I, stands taller than a capital. A line without capitals, or without small letters that rise, goes by what the document's other lines say."""
         cap, low = self.heights(line)
         if self.rise:
             cap, low = cap or low and low / self.rise, low or cap and cap * self.rise
-        if not cap or not low or low < 1.03 * cap:
-            return {}
         out = {}
+        for i, (s, ch) in enumerate(zip(line, said)):
+            if (cap or low) and ch and ch.lower() in ALIKE:
+                high = (s[2][3] - s[2][1]) / (cap or low)
+                if 0.95 < high < 1.06 or 0.6 < high < 0.82:
+                    out[i] = ch.upper() if high > 0.9 else ch.lower()
+        if not cap or not low or low < 1.03 * cap:
+            return out
         for i, (s, ch) in enumerate(zip(line, said)):
             high = s[2][3] - s[2][1]
             if ch in ("l", "I", "|") and min(abs(high - cap), abs(high - low)) < 0.25 * (low - cap):

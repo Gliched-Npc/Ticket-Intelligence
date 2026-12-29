@@ -12,7 +12,7 @@ def drawn(text, x=0.0, y=0.0):
     shapes, at = [], x
     for ch in text:
         if ch != " ":
-            shapes.append((*OUTLINE[ch], (at, y, at + 6, y + 10)))
+            shapes.append((*OUTLINE[ch], (at, y + 2.5 * (ch in "ac"), at + 6, y + 10)))
         at += 5 if ch == " " else 7
     return shapes, {"id": 0, "text": text, "score": 0.99, "box": [x, y - 2, at, y + 12], "words": []}
 
@@ -219,8 +219,24 @@ def test_a_bar_as_tall_as_the_capitals_is_an_i_and_one_as_tall_as_the_h_is_an_l(
         out = [(OUTLINE["1"][0], OUTLINE["1"][1], (7 * i, 20 - h, 7 * i + 6, 20)) for i, ch in enumerate(text)
                for h in (cap if ch in X.CAPITALS + "I" else low if ch in X.RISING + "l" else 7.5,)]
         known.spell = lambda _, alone=False: [None if ch in "lI" else ch for ch in text]
-        return known.bars(out, ["l" if ch == "I" else ch for ch in text])
+        return {i: ch for i, ch in known.bars(out, ["l" if ch == "I" else ch for ch in text]).items() if ch in "lI"}
     assert line("lauNchedIn") == {0: "l", 8: "I"}
     assert line("lab", 10, 10) == {} == line("lauNchedIn", 10, 10)                   # drawn alike, or nothing to measure by
     known.rise = 10.4 / 9.9
     assert line("laHIn") == {0: "l", 3: "I"} == line("labIn")
+
+
+def test_a_letter_drawn_alike_large_and_small_goes_by_its_height():
+    known = X.Letters()
+    def line(text, said, *highs):
+        known.spell = lambda _, alone=False: list(text)
+        return known.bars([(*OUTLINE["1"], (7 * i, 20 - h, 7 * i + 6, 20)) for i, h in enumerate(highs)], list(said))
+    assert line("NEVo", "NEvo", 10, 10, 10.1, 7.5) == {2: "V", 3: "o"}
+    assert line("NEVo", "NEvo", 10, 6, 10.1, 7.5) == {}                               # letters of two sizes: nothing to go by
+
+
+def test_letters_printed_over_each_other_teach_no_spacing():
+    known = X.Letters()
+    row = lambda gap: [(*OUTLINE["1"], (0, 0, 6, 10)), (*OUTLINE["2"], (6 + gap, 0, 12 + gap, 10))]
+    known.learn_gaps([row(1)] * 12 + [row(-9)] * 30)
+    assert max(known.gaps.values()) == 0
