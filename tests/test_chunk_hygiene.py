@@ -140,3 +140,18 @@ def test_a_small_table_title_stays_under_its_section():
     big.bbox[3] = 160.0
     got = _sections(big, _b("b2", D.KIND_HEADING, "table_title", "Cash by year", 200), _b("b3", D.KIND_PARAGRAPH, "text", "Cash rose.", 400))
     assert got == {"Cash rose.": "Section: 8. Cash"}
+
+
+def test_a_running_line_down_the_side_or_seen_as_a_header_elsewhere_is_no_text():
+    def b(bid, label, text, box):
+        x = _b(bid, D.KIND_OTHER if label == "header" else D.KIND_PARAGRAPH, label, text, 0)
+        x.bbox = box
+        return x
+    tab, side = [1100.0, 20.0, 1200.0, 44.0], [20.0, 700.0, 44.0, 1100.0]
+    doc = _doc([[b(f"p{i}-1", "header" if i < 2 else "text", "Annexes", tab), b(f"p{i}-2", "aside_text", "Annual Report 2031", side),
+                 b(f"p{i}-3", "text", f"Body {'abc'[i]}", [100.0, 300.0, 900.0, 330.0])] for i in range(3)])
+    D.mark_running_headers(doc.pages)
+    assert [x.text for _, x in doc.blocks() if D.FLAG_RUNNING not in x.flags] == ["Body a", "Body b", "Body c"]
+    one = _doc([[b("p0-1", "text", "Annexes", tab)], [b("p1-1", "header", "Annexes", tab)]])
+    D.mark_running_headers(one.pages)
+    assert D.FLAG_RUNNING not in one.pages[0].blocks[0].flags                 # seen as a header only once: not enough

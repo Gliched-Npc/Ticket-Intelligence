@@ -242,7 +242,12 @@ def mark_running_headers(pages: list[Page], *, edge_frac: float = 0.10,
     many pages. Generic: nothing about any particular document. Returns the
     number of blocks flagged. Blocks are flagged, never removed."""
     seen: dict[str, set[int]] = {}
+    known: dict[str, list] = {}          # where the layout model itself saw this text as a header or footer
     cand: list[tuple[str, Block]] = []
+
+    def same_place(k: str, b: Block) -> bool:
+        at = known[k] if k in known else []
+        return len({n for n, box in at if max(abs(p - q) for p, q in zip(box, b.bbox)) <= box[3] - box[1]}) >= 2
     for p in pages:
         if not p.size:
             continue
@@ -250,18 +255,22 @@ def mark_running_headers(pages: list[Page], *, edge_frac: float = 0.10,
         for b in p.blocks:
             if b.kind in (KIND_TABLE, KIND_CHART) or not b.bbox or not b.text.strip():
                 continue
-            near_edge = b.bbox[1] <= edge_frac * h or b.bbox[3] >= (1 - edge_frac) * h
+            x0, y0, x1, y1 = b.bbox
+            near_edge = y0 <= edge_frac * h or y1 >= (1 - edge_frac) * h or (      # or along the side of a page printed sideways
+                y1 - y0 > 3 * (x1 - x0) and (x1 <= edge_frac * p.size[0] or x0 >= (1 - edge_frac) * p.size[0]))
             if not near_edge:
                 continue
             k = repetition_key(b.text)
             if not k or len(k) > 200:
                 continue
             seen.setdefault(k, set()).add(p.physical)
+            if b.label in ("header", "footer"):
+                known.setdefault(k, []).append((p.physical, b.bbox))
             cand.append((k, b))
     need = max(min_pages, math.ceil(min_share * len(pages)))
     n = 0
     for k, b in cand:
-        if len(seen[k]) >= need and FLAG_RUNNING not in b.flags:
+        if (len(seen[k]) >= need or same_place(k, b)) and FLAG_RUNNING not in b.flags:
             b.flags.append(FLAG_RUNNING)
             if b.kind != KIND_OTHER:          # page furniture, not body text; text kept
                 b.flags.append(f"kind_was:{b.kind}")
