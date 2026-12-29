@@ -226,5 +226,17 @@ def test_a_picture_that_holds_no_data_says_so_and_one_that_may_does_not():
     assert "checked, no data: a picture with no words" in said()["text"] and "chart_not_read" not in said()["quality_flags"]
     assert "checked, no data" in said("7", label="chart")["text"]            # "7" is the page number
     assert "checked, no data besides its text" in said("The harbour report sets out how", "the board met its duties to the town")["text"]
+    assert "checked, no data besides its text" in said("Performance Report")["text"] and "not read." in said("Performance Report", label="chart")["text"]
     for lines in (("Board", "Audit committee", "Risk committee"), ("Sales in the first year 40", "sales in the second year 60")):
         assert "not read." in said(*lines)["text"]
+
+
+def test_lines_the_letter_check_could_not_confirm_are_said():
+    from ticketgate.adapters import _letters_unsure
+    sure, open_ = {"text": "Ferries ran daily", "spelled": True}, {"text": "Quay  slde"}
+    page = _page(_block(D.KIND_PARAGRAPH, "Ferries ran daily."))
+    page.notes = _letters_unsure([sure, open_, {"text": "-"}])
+    r = _row(page)
+    assert (r["Status"], r["What is missing"]) == (
+        "Partly", 'Not certain: 1 line of text could not be checked against the drawn letters: "Quay slde"')
+    assert _letters_unsure([open_]) == [] == _letters_unsure([sure])          # a scan has no drawn letters

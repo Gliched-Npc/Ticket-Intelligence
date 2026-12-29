@@ -12,6 +12,7 @@ import json, os, pathlib, re, sys, time, traceback
 
 sys.path.insert(0, str(pathlib.Path(__file__).parent))
 import common as C
+import missed_tables
 import read_again
 import tables_rebuild as T
 
@@ -211,6 +212,37 @@ def page_label(lines, layout, H):
     return None, "not_found"
 
 
+def table_entries(layout, lines, H, tres):
+    """The table regions of a page from top to bottom, each with the table model's reading and the texts that may be its title."""
+    tables = []
+    tboxes = sorted([b for b in layout if b["label"] == "table"], key=lambda b: (b["coordinate"][1], b["coordinate"][0]))
+    for k, b in enumerate(tboxes):
+        box = b["coordinate"]
+        pred = None
+        for tr in tres:  # the table model result whose cells overlap this layout box most
+            cb = tr.get("cell_box_list") or []
+            n = sum(1 for c in cb if T.inside(c, box, slack=8))
+            if cb and n >= 0.5 * len(cb):
+                pred = tr.get("pred_html"); break
+        # title-like regions just above the table (for the unit), nearest first
+        above = sorted([x for x in layout if x["label"] in TITLE_LABELS and x["coordinate"][3] <= box[1] + 4
+                        and box[1] - x["coordinate"][3] < 0.2 * H and not any(       # the title of a table further up is not this one's
+                            x["coordinate"][3] <= o["coordinate"][1] and o["coordinate"][3] <= box[1] + 4 for o in tboxes)], key=lambda x: box[1] - x["coordinate"][3])
+        texts = [(f"layout:{x['label']}", text_in(lines, x["coordinate"])) for x in above[:3]]
+        if not any(x[0] != "layout:text" for x in texts):    # a short line right above, which the layout model took for nothing
+            near = [l for l in lines if 0 <= box[1] - l["box"][3] + 8 <= 2 * (l["box"][3] - l["box"][1]) and abs(l["box"][0] - box[0]) < 40
+                    and len(l["text"].split()) <= 12 and l["text"].strip()[-1:] not in (".", "") and any(ch.isalpha() for ch in l["text"])]
+            if near:
+                texts.append(("line_above", max(near, key=lambda l: l["box"][3])["text"]))
+        word_ext = None
+        tl = [l for l in lines if T.inside(l["box"], box)]
+        if tl:
+            word_ext = [min(l["box"][0] for l in tl), min(l["box"][1] for l in tl), max(l["box"][2] for l in tl), max(l["box"][3] for l in tl)]
+        tables.append({"table_id": k, "box_upright_150": box, "layout_score": b["score"], "word_extent_150": word_ext,
+                       "title_texts": texts, "stage1_table_model_html": pred})
+    return tables
+
+
 def process(page_no, run, pdf, pipe, clf, vs, base):
     from PIL import Image
     t_all = time.perf_counter(); tm = {}; calls = 0
@@ -271,35 +303,10 @@ def process(page_no, run, pdf, pipe, clf, vs, base):
     tm["read_again_s"] = round(time.perf_counter() - t, 3)
     if regions is not None and fix is None:
         lines = merge_text_layer(lines, regions, C.read_json(pdir / "text_layer.json"))
-    tres = tj.get("table_res_list") or []
+    layout += missed_tables.regions(lines, layout)
     # tables
     t = time.perf_counter()
-    tables = []
-    tboxes = sorted([b for b in layout if b["label"] == "table"], key=lambda b: (b["coordinate"][1], b["coordinate"][0]))
-    for k, b in enumerate(tboxes):
-        box = b["coordinate"]
-        pred = None
-        for tr in tres:  # the table model result whose cells overlap this layout box most
-            cb = tr.get("cell_box_list") or []
-            n = sum(1 for c in cb if T.inside(c, box, slack=8))
-            if cb and n >= 0.5 * len(cb):
-                pred = tr.get("pred_html"); break
-        # title-like regions just above the table (for the unit), nearest first
-        above = sorted([x for x in layout if x["label"] in TITLE_LABELS and x["coordinate"][3] <= box[1] + 4
-                        and box[1] - x["coordinate"][3] < 0.2 * H and not any(       # the title of a table further up is not this one's
-                            x["coordinate"][3] <= o["coordinate"][1] and o["coordinate"][3] <= box[1] + 4 for o in tboxes)], key=lambda x: box[1] - x["coordinate"][3])
-        texts = [(f"layout:{x['label']}", text_in(lines, x["coordinate"])) for x in above[:3]]
-        if not any(x[0] != "layout:text" for x in texts):    # a short line right above, which the layout model took for nothing
-            near = [l for l in lines if 0 <= box[1] - l["box"][3] + 8 <= 2 * (l["box"][3] - l["box"][1]) and abs(l["box"][0] - box[0]) < 40
-                    and len(l["text"].split()) <= 12 and l["text"].strip()[-1:] not in (".", "") and any(ch.isalpha() for ch in l["text"])]
-            if near:
-                texts.append(("line_above", max(near, key=lambda l: l["box"][3])["text"]))
-        word_ext = None
-        tl = [l for l in lines if T.inside(l["box"], box)]
-        if tl:
-            word_ext = [min(l["box"][0] for l in tl), min(l["box"][1] for l in tl), max(l["box"][2] for l in tl), max(l["box"][3] for l in tl)]
-        tables.append({"table_id": k, "box_upright_150": box, "layout_score": b["score"], "word_extent_150": word_ext,
-                       "title_texts": texts, "stage1_table_model_html": pred})
+    tables = table_entries(layout, lines, H, tj.get("table_res_list") or [])
     tm["table_regions_s"] = round(time.perf_counter() - t, 3)
     # charts / images: crop + status, values not read
     charts = []

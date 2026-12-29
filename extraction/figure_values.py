@@ -178,6 +178,81 @@ def _joined(img, lines, anchors, names, others, unit):
     return out if len(out) == a and len(set(out.values())) == a else None
 
 
+_LABEL = re.compile(rf"([^\W_].*?)\s?[,:;]\s?({_NUM}%)", re.I)
+
+
+def _rings(img, lines, ps, unit):
+    """[{items, bbox}] of rings with a value in the middle, one entry for each row of rings. The names stand on one and the
+    same side of all rings, one for each; a number right above a ring is said with it."""
+    got = []
+    for s in _shapes(img, [], ps):
+        x, y, r = (s["x0"] + s["x1"]) / 2, (s["y0"] + s["y1"]) / 2, (s["x1"] - s["x0"]) / 2
+        inside = [p for p in ps if max(abs((p["box"][0] + p["box"][2]) / 2 - x), abs((p["box"][1] + p["box"][3]) / 2 - y)) < 0.7 * r]
+        if len(inside) != 1 or not (_is_value(inside[0]["text"]) or inside[0]["text"].upper() == "N/A"):
+            continue
+        ends = []                                    # where the colour of the hole comes back: the outer edge of the ring
+        for a in np.arange(24) * np.pi / 12:
+            far = np.arange(r + 3, 2.5 * r)
+            xs, ys = (x + far * np.cos(a)).astype(int), (y + far * np.sin(a)).astype(int)
+            ok = (xs >= 0) & (ys >= 0) & (xs < img.shape[1]) & (ys < img.shape[0])
+            like = np.abs(img[ys[ok], xs[ok]].astype(int) - s["rgb"]).max(axis=1) < 20
+            hit = np.flatnonzero(like[:-2] & like[1:-1] & like[2:])
+            ends.append(far[hit[0]] if len(hit) else 9e9)
+        out = float(np.median(ends))
+        if out < 2.4 * r:
+            got.append({"x": x, "y": y, "hole": r, "r": out, "ring": out > 1.15 * r, "value": inside[0]["text"]})
+    rings = [g["r"] for g in got if g["ring"]]
+    if len(got) < 2 or not rings or max(rings) > 1.08 * min(rings) or max(g["hole"] for g in got) > 1.08 * min(g["hole"] for g in got):
+        return []
+    for g in got:                                    # an empty ring is only an outline: as large as the others
+        g["r"] = g["r"] if g["ring"] else max(rings)
+    held = lambda p: any(np.hypot((p["box"][0] + p["box"][2]) / 2 - g["x"], (p["box"][1] + p["box"][3]) / 2 - g["y"]) < g["r"] for g in got)
+    out = [p for p in ps if not held(p)]
+    words = [p for p in out if not any(ch.isdigit() for ch in p["text"]) and sum(ch.isalpha() for ch in p["text"]) >= 2 and len(p["text"].split()) <= 6]
+
+    def at(g, b, side):
+        x, y, axis = (b[0] + b[2]) / 2, (b[1] + b[3]) / 2, side in ("left", "right")
+        gap = {"right": b[0] - g["x"], "left": g["x"] - b[2], "below": b[1] - g["y"], "above": g["y"] - b[3]}[side] - g["r"]
+        return -unit <= gap <= 1.5 * unit and abs((y - g["y"]) if axis else (x - g["x"])) <= g["r"] * (1 if axis else 0.6)
+    ways = []
+    for side in ("right", "left", "below", "above"):
+        each = [[p for p in words if at(g, p["box"], side)] for g in got]
+        if all(len(e) == 1 for e in each) and len({id(e[0]) for e in each}) == len(got):
+            ways.append([e[0] for e in each])
+    if len(ways) != 1:
+        return []
+    rows = []
+    for g, n in sorted(zip(got, ways[0]), key=lambda q: (q[0]["y"], q[0]["x"])):
+        over = [p for p in out if any(ch.isdigit() for ch in p["text"]) and at(g, p["box"], "above")]
+        box = [f(v) for f, v in ((min, [g["x"] - g["r"], n["box"][0]]), (min, [g["y"] - g["r"], n["box"][1]] + [p["box"][1] for p in over]),
+                                 (max, [g["x"] + g["r"], n["box"][2]]), (max, [g["y"] + g["r"], n["box"][3]]))]
+        item = {"name": n["text"], "value": g["value"], "above": " ".join(p["text"] for p in over)}
+        if rows and abs(rows[-1]["y"] - g["y"]) < g["r"]:
+            rows[-1]["items"].append(item)
+            rows[-1]["bbox"] = [f(a, b) for f, a, b in zip((min, min, max, max), rows[-1]["bbox"], box)]
+        else:
+            rows.append({"y": g["y"], "items": [item], "bbox": box})
+    return [{"how": "the value stands in a ring, its name beside the ring", "items": r["items"], "bbox": [float(v) for v in r["bbox"]]} for r in rows]
+
+
+def named(img, lines):
+    """Figures whose values are named by print alone: rings with a name each, and labels "name, 12%" whose names a colour key
+    prints once more."""
+    lines = [l for l in lines if "score" not in l or l["score"] >= 0.5]
+    ps = _pieces(lines)
+    if not ps:
+        return []
+    out = _rings(img, lines, ps, float(np.median([_h(p) for p in ps])))
+    plain = lambda t: re.sub(r"[^\w+]+", "", t).lower()
+    labels = [(m, l) for l in lines for m in [_LABEL.fullmatch(l["text"].strip())] if m]
+    keys = {plain(p["text"]) for p in ps}
+    labels = [(m, l) for m, l in labels if plain(m[1]) in keys]
+    if len(labels) >= 3 and len({plain(m[1]) for m, _ in labels}) == len(labels):
+        out.append({"how": "name and value printed as one label", "items": [{"name": m[1], "value": m[2], "above": ""} for m, _ in labels],
+                    "bbox": [float(f(l["box"][q] for _, l in labels)) for q, f in enumerate((min, min, max, max))]})
+    return out
+
+
 def values(img, bs, lines):
     # a line more likely misread than not (an icon taken for "8") is no value and no name; the page text still has it
     lines = [l for l in lines if "score" not in l or l["score"] >= 0.5]

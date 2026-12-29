@@ -6,6 +6,7 @@ Runs in .venv-paddle (needs OpenCV), called by stage1_worker with the upright pa
   blocks         a chart of touching coloured blocks whose size follows the printed value
   diagram        boxes joined by drawn lines, solid or dashed (line_trace): which box is above, beside or leads to which
   values         bubbles, tiles or rings with a value each, and the name of each value (figure_values)
+  named          rings with a name beside each, and labels of the form "name, 12%" (figure_values)
   colour_table   a table whose cells hold a text and a colour of the key (colour_table)
 A layout that does not clearly fit is left out, never guessed."""
 import colorsys, re
@@ -663,7 +664,15 @@ def read(img, lines):
     found["colour_table"] = colour_table.table(img, bs, lines)
     if not any(found.values()):
         found["diagram"] = diagram(img, areas, lines)
+    import figure_values                 # it uses the helpers above
+    named = figure_values.named(img, lines)
     if not any(found.values()):
-        import figure_values             # it uses the helpers above
+        img = img.copy() if named else img
+        for g in named:                  # what is read there is not read again
+            x0, y0, x1, y1 = (int(v) for v in g["bbox"])
+            img[y0:y1, x0:x1] = 255
+            lines = [l for l in lines if not (x0 <= (l["box"][0] + l["box"][2]) / 2 <= x1 and y0 <= (l["box"][1] + l["box"][3]) / 2 <= y1)]
+            bs, areas = ([b for b in q if not _holds(dict(x0=x0, y0=y0, x1=x1, y1=y1), b)] for q in (bs, areas))
         found["values"] = figure_values.values(img, bs, lines) or figure_values.values(img, areas, lines)     # pale tiles too
+    found["named"] = named
     return {k: v for k, v in found.items() if v}

@@ -107,3 +107,24 @@ def test_the_colour_of_a_blurred_legend_mark_is_its_body():
     img[17:43, 37:63] = (228, 245, 244)          # the rim a scan leaves around the mark
     img[20:40, 40:60] = (47, 127, 121)
     assert K._swatch(img, [70, 18, 120, 42]) == ((47, 127, 121), False)
+
+
+def test_a_key_printed_as_one_row_is_not_taken_for_the_axis():
+    """Bars in three parts, the parts named down the side of the reading and in one row under the chart."""
+    img, lines = np.full((400, 700, 3), 255, np.uint8), []
+    parts = {"Boats": RED, "Trams": GREEN, "Trains": (60, 90, 200)}
+    rows = [["", *YEARS]] + [[n] + [str(40 + 7 * i + 3 * j) for i in range(4)] for j, n in enumerate(parts)]
+    for i, y in enumerate(YEARS):
+        x, foot = 130 + 150 * i, 300
+        lines.append(_line(y, x, 325))
+        for r, c in zip(rows[1:], parts.values()):
+            v = int(r[i + 1])
+            img[foot - v:foot, x - 40:x + 40] = c
+            lines.append(_line(str(v), x, foot - v / 2))
+            foot -= v
+    for x, (name, c) in zip((200, 350, 500), parts.items()):
+        img[362:376, x - 48:x - 34] = c
+        lines.append(_line(name, x, 370))
+    got = K.check(rows, BOX, lines, img)
+    assert [r["name"] for r in got["rows"]] == YEARS and got["series"] == list(parts)
+    assert _texts(got) == [list(r) for r in zip(*(r[1:] for r in rows[1:]))]

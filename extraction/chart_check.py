@@ -303,8 +303,14 @@ def _shade(img, at, step, colours, j, edge):
 
 
 def check(rows, box, lines, img):
+    """The periods can stand down the side or along the top of the reading. A key printed as one row looks like an axis too, so
+    the way that fails is followed by the other."""
     if not rows or len({len(r) for r in rows}) != 1 or min(len(rows), len(rows[0])) < 2:
         return None
+    return _held(rows, box, lines, img) or (_held([list(r) for r in zip(*rows)], box, lines, img) if len(rows[0]) >= 4 else None)
+
+
+def _held(rows, box, lines, img):
     inside = [l for l in lines if T.inside(l["box"], box)]
     words = []
     for l in inside:
@@ -312,11 +318,6 @@ def check(rows, box, lines, img):
         words.append(ws or [(l["text"], l["box"])])
     grid = [list(r) for r in rows]
     found = _axis([r[0] for r in grid[1:]], words)
-    if found is None:                    # the periods can stand along the top of the reading
-        grid = [list(r) for r in zip(*grid)]
-        if len(grid) < 4:
-            return None
-        found = _axis([r[0] for r in grid[1:]], words)
     if found is None:
         return None
     k, at, step, places = found

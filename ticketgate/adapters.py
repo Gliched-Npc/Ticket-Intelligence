@@ -72,7 +72,7 @@ def _proj_gaps(spans: list[tuple[float, float]], min_gap: float) -> list[tuple[f
 
 def xy_cut(items: list[tuple[list[float], object]], page_width: float, *, min_gutter: float,
            min_vgap: float, piece_gap: float | None = None, min_col_frac: float = 0.15,
-           min_fill: float = 0.6, min_lines: int = 1) -> list[list[int]]:
+           min_fill: float = 0.6, min_lines: int = 1, touching: bool = False) -> list[list[int]]:
     """Recursive XY-cut by geometry only. items: (box [x0, y0, x1, y1], line
     key or None). Returns leaves (lists of item indexes) in reading order.
 
@@ -84,7 +84,9 @@ def xy_cut(items: list[tuple[list[float], object]], page_width: float, *, min_gu
     or short pieces), so a failing strip is merged into its neighbour across
     the narrower gutter. With no column cut the node is cut at horizontal
     gaps into bands, each cut again; consecutive bands without columns are
-    merged back into one leaf so a single flow (and a table) stays whole."""
+    merged back into one leaf so a single flow (and a table) stays whole.
+    touching: a wide item right above or below columns, without a gap of
+    min_vgap, is a band of its own: else it would hide the columns."""
 
     def lines_of(idx):
         groups: dict = {}
@@ -136,7 +138,15 @@ def xy_cut(items: list[tuple[list[float], object]], page_width: float, *, min_gu
         strips = columns(idx)
         if strips is not None:
             return [leaf for s in strips for leaf in rec(s)[0]], True
-        hg = _proj_gaps([(items[i][0][1], items[i][0][3]) for i in idx], min_vgap)
+        spans = [(items[i][0][1], items[i][0][3]) for i in idx]
+        hg = _proj_gaps(spans, min_vgap)
+        for g in _proj_gaps(spans, 0.0) if touching else []:
+            if g not in hg:
+                top, end = max([h[1] for h in hg if h[1] <= g[0]] + [float("-inf")]), min([h[0] for h in hg if h[0] >= g[1]] + [float("inf")])
+                near = [i for i in idx if items[i][0][1] >= top and items[i][0][3] <= end]
+                over, under = [i for i in near if items[i][0][3] <= g[0]], [i for i in near if items[i][0][1] >= g[1]]
+                if near and columns(near) is None and over and under and (columns(over) is None) != (columns(under) is None):
+                    hg = sorted(hg + [g])
         if not hg:
             return [sorted(idx, key=lambda i: (items[i][0][1], items[i][0][0]))], False
         bands: list[list[int]] = [[] for _ in range(len(hg) + 1)]
@@ -186,6 +196,162 @@ def xy_cut(items: list[tuple[list[float], object]], page_width: float, *, min_gu
     return rec(list(range(len(items))))[0]
 
 
+def _one_box_per_text(regions: list[dict]) -> list[dict]:
+    """Two text regions over the same lines (one paragraph found twice) are one: else its lines would be shared out between them."""
+    out: list[dict] = []
+    for r in sorted(regions, key=lambda r: -_area(r["coordinate"])):
+        box = [float(v) for v in r["coordinate"]]
+        o = next((o for o in out if r["label"] == o["label"] == "text" and _box_overlap(box, o["coordinate"]) > 0.6 * _area(box)), None)
+        if o is None:
+            out.append(dict(r, coordinate=box))
+        else:
+            a = o["coordinate"]
+            o.update(coordinate=[min(a[0], box[0]), min(a[1], box[1]), max(a[2], box[2]), max(a[3], box[3])], score=max(o["score"], r["score"]))
+    return out
+
+
+def _letters_unsure(lines: list[dict]) -> list[str]:
+    """A note when a page whose letters were checked by their outlines (extraction/letter_shapes.py) has lines that could not be."""
+    left = [" ".join(l["text"].split()) for l in lines if "spelled" not in l and len(re.findall(r"[^\W_]", l["text"])) > 1]
+    if not left or not any("spelled" in l for l in lines):
+        return []
+    return [f"{len(left)} line{'s' if len(left) > 1 else ''} of text could not be checked against the drawn letters: "
+            + ", ".join(f'"{t[:60]}"' for t in left[:3]) + (", ..." if len(left) > 3 else "")]
+
+
+def _large_lines(blocks: list[D.Block], lines: list[dict], inner: list[dict], height: float) -> list[D.Block]:
+    """Short lines printed larger than the text of their page are headings, also where the layout model took them for text;
+    one right under a heading of its size is that heading's next line.
+    lines: the running text; inner: the lines inside figures, for a page that has no other."""
+    plain = [b for b in blocks if b.kind == D.KIND_PARAGRAPH and b.label in ("text", "no_layout_region") and b.bbox]
+    tall = lambda b: (b.bbox[3] - b.bbox[1]) / (b.text.count("\n") + 1)
+    running = [[l["box"][3] - l["box"][1] for l in ls if len(l["text"].split()) > 5 and l["box"][2] - l["box"][0] > 3 * (l["box"][3] - l["box"][1])]
+               for ls in (lines, inner)]
+    if not any(running):
+        return blocks
+    body, gone = statistics.median(running[0] or running[1]), set()
+
+    def under(a, b) -> bool:
+        """b is printed right under a, in the same size and from the same edge."""
+        return (0 <= b.bbox[1] - a.bbox[3] + 0.5 * tall(a) <= tall(a) and abs(a.bbox[0] - b.bbox[0]) < 2 * body
+                and abs(tall(a) - tall(b)) < 0.25 * tall(b))
+    for b in plain:
+        text, x0, y0, x1, y1 = b.text.strip(), *b.bbox
+        letters = [c for c in text if c.isalpha()]
+        if text.count("\n") > (b.label == "no_layout_region") or len(letters) < 3 or not (letters[0].isupper() and text[0].isalnum()) or text[-1] in ".,;:" or len(text.split()) > 12 \
+                or tall(b) < 1.25 * body or x1 - x0 < y1 - y0 or y0 < 0.04 * height:
+            continue
+        others = [o for o in blocks if o is not b and o.bbox and o.block_id not in gone]
+        if any(min(y1, o.bbox[3]) - max(y0, o.bbox[1]) > 0.5 * (y1 - y0) and tall(o) < 2 * tall(b) and "\n" not in o.text and 0 <= o.bbox[0] - x1 < 15 * body for o in others):
+            continue                                                       # a name with its value beside it
+        above = next((o for o in others if o.kind == D.KIND_HEADING and under(o, b)), None)
+        if above:
+            above.text += "\n" + text
+            above.text_norm = D.clean_text(above.text)
+            above.bbox = [min(above.bbox[0], x0), above.bbox[1], max(above.bbox[2], x1), y1]
+            above.words = list(above.words) + list(b.words)
+            gone.add(b.block_id)
+        elif not any(o.kind == D.KIND_PARAGRAPH and (under(b, o) or under(o, b)) for o in others):       # one line of a large quotation
+            b.kind, b.label = D.KIND_HEADING, "large_font"
+    for b in [b for b in blocks if b.kind == D.KIND_HEADING and b.bbox and b.block_id not in gone]:
+        # a "heading" that goes on in small letters right below, in the same size, is the first line of that paragraph
+        rest = next((o for o in plain if o.kind == D.KIND_PARAGRAPH and o.text[:1].islower() and under(b, o)), None)
+        if rest:
+            rest.text = b.text + "\n" + rest.text
+            rest.text_norm = D.clean_text(rest.text)
+            rest.bbox = [min(b.bbox[0], rest.bbox[0]), b.bbox[1], max(b.bbox[2], rest.bbox[2]), rest.bbox[3]]
+            rest.words = list(b.words) + list(rest.words)
+            gone.add(b.block_id)
+    return [b for b in blocks if b.block_id not in gone]
+
+
+def lines_in_order(lines: list[dict], tiles: bool = False) -> list[dict]:
+    """The lines of one block from top to bottom, but two or more columns side by side one after the other: their lines are
+    no pairs. A narrow column of names is read name by name, each before the text beside it; rows of single
+    lines that stand level (a name and its value) stay rows, unless they are running text.
+    tiles: the lines of a picture, where words that touch from line to line and hold no number are one name each."""
+    lines = sorted(lines, key=lambda l: (l["box"][1], l["box"][0]))
+    if len(lines) < 2:
+        return lines
+    high = statistics.median(l["box"][3] - l["box"][1] for l in lines)
+    level = lambda a, b, by: abs(a["box"][1] + a["box"][3] - b["box"][1] - b["box"][3]) / 2 < by * high
+    if tiles and not any(ch.isdigit() for l in lines for ch in l["text"]):
+        stacks = []
+        for l in lines:
+            on = [s for s in stacks if -0.5 * high < l["box"][1] - s[-1]["box"][3] < 0.3 * high and min(l["box"][2], s[-1]["box"][2]) > max(l["box"][0], s[-1]["box"][0])]
+            (min(on, key=lambda s: abs(s[-1]["box"][0] + s[-1]["box"][2] - l["box"][0] - l["box"][2])) if on else stacks.append([]) or stacks[-1]).append(l)
+        if max(map(len, stacks)) <= 4:               # names, no running text
+            out = []
+            for s in stacks:                         # by the row their first lines stand in
+                if out and s[0]["box"][1] - out[-1][0][0]["box"][1] < high:
+                    out[-1].append(s)
+                else:
+                    out.append([s])
+            return [l for row in out for s in sorted(row, key=lambda s: s[0]["box"][0]) for l in s]
+    rows = []                                        # the pieces of one printed line, from left to right
+    for l in lines:
+        if rows and level(rows[-1][0], l, 0.3) and not any(min(l["box"][2], o["box"][2]) - max(l["box"][0], o["box"][0]) > high for o in rows[-1]):
+            rows[-1].append(l)
+        else:
+            rows.append([l])
+    lines = [l for r in rows for l in sorted(r, key=lambda l: l["box"][0])]
+    if len(lines) < 5:
+        return lines
+    spans = lambda ls: [(l["box"][0], l["box"][2]) for l in ls]
+    gaps = _proj_gaps(spans(lines), 0.25 * high)
+    if not gaps and len(lines) >= 8:                 # one line read across the gap between two columns is cut there
+        for l in lines:
+            for a, b in _proj_gaps(spans([o for o in lines if o is not l]), 0.25 * high):
+                words = [w for w in l["words"] if w["text"].strip()] if "words" in l and l["words"] else []
+                cut = [[w for w in words if (w["box"][0] + w["box"][2]) / 2 < (a + b) / 2], [w for w in words if (w["box"][0] + w["box"][2]) / 2 >= (a + b) / 2]]
+                if all(cut) and cut[0][-1]["box"][2] <= b and cut[1][0]["box"][0] >= a:
+                    parts = [dict(l, text=" ".join(w["text"].strip() for w in c), words=c,
+                                  box=[max(c[0]["box"][0], b * k), l["box"][1], c[-1]["box"][2] if k else min(c[-1]["box"][2], a), l["box"][3]]) for k, c in enumerate(cut)]
+                    return lines_in_order([o for o in lines if o is not l] + parts, tiles)
+    strips = [[] for _ in range(len(gaps) + 1)]
+    for l in lines:
+        strips[sum(1 for g in gaps if l["box"][0] >= g[1])].append(l)
+    k = 0
+    while len(strips) > 1 and k < len(strips):       # one line alone is no column
+        if len(strips[k]) < 2:
+            j = k - 1 if k else 0
+            strips[j:j + 2] = [[l for l in lines if any(l is o for o in strips[j] + strips[j + 1])]]
+            k = 0
+        else:
+            k += 1
+    if len(strips) == 1:                             # a line over the whole width between them: what is above it and what is below
+        cuts = _proj_gaps([(l["box"][1], l["box"][3]) for l in lines], 0.3 * high)
+        if not cuts or not any(level(a, b, 0.5) for a, b in zip(lines, lines[1:])):
+            return lines
+        cut = max(cuts, key=lambda g: g[1] - g[0])
+        parts = [l for l in lines if l["box"][1] < cut[1]], [l for l in lines if l["box"][1] >= cut[1]]
+        return [l for p in parts for l in (lines_in_order(p, tiles) if len(p) < len(lines) else p)]
+    first, rest = strips[0], [l for s in strips[1:] for l in s]
+    marked = lambda s: 2 * sum(bool(re.match(r"\s*[•·●▪■\-–—]", l["text"])) for l in s) >= len(s)
+    prose = [s for s in strips if statistics.median(len(l["text"].split()) for l in s) >= 3
+             and statistics.median(b["box"][1] - a["box"][3] for a, b in zip(s, s[1:])) < 0.4 * high]
+    if not all(map(marked, strips)) and len(prose) < 2 and all(sum(any(level(a, b, 0.3) for b in o) for a in s) >= 0.8 * len(s)
+                                            for s, o in ((first, rest), *((s, first) for s in strips[1:]))):
+        return lines
+    names = [[first[0]]]
+    for l in first[1:]:
+        if l["box"][1] - names[-1][-1]["box"][3] > 0.6 * high:
+            names.append([])
+        names[-1].append(l)
+    x0, x1 = min(l["box"][0] for l in lines), max(l["box"][2] for l in lines)
+    if len(strips) == 2 and len(names) > 1 and max(l["box"][2] for l in first) - x0 < 0.35 * (x1 - x0) and len(rest) > len(first):
+        out, mid = [], [(n[0]["box"][1] + n[-1]["box"][3]) / 2 for n in names]
+        for n, a, b in zip(names, mid, mid[1:] + [None]):
+            stop = len(rest)
+            if b is not None:                        # the text of the next name begins after the widest gap between the two
+                at = [i for i in range(1, len(rest)) if rest[i]["box"][3] > a and rest[i - 1]["box"][1] < b]
+                stop = max(at, key=lambda i: rest[i]["box"][1] - rest[i - 1]["box"][3]) if at else 0
+            out += n + rest[:stop]
+            rest = rest[stop:]
+        return out + rest
+    return [l for s in strips for l in lines_in_order(s, tiles)]
+
+
 def reading_order(blocks: list[D.Block], page_width: float) -> None:
     """Set block.order by recursive XY-cut over the block boxes: columns left
     to right (any number), boxed side blocks as their own column, full-width
@@ -196,7 +362,7 @@ def reading_order(blocks: list[D.Block], page_width: float) -> None:
     if with_box:
         leaves = xy_cut([(b.bbox, None) for b in with_box], page_width,
                         min_gutter=0.01 * page_width, min_vgap=0.012 * page_width,
-                        min_fill=0.0)   # blocks are whole units: no fill test
+                        min_fill=0.0, touching=True)   # blocks are whole units: no fill test
         ordered = [with_box[i] for leaf in leaves for i in leaf]
     ordered.extend(without)
     for i, b in enumerate(ordered):
@@ -1272,6 +1438,9 @@ class FrozenRunAdapter:
                        for t in (res["tables"] if "tables" in res else [])]
         chart_boxes = [(c, [float(v) for v in c["box_upright_150"]])
                        for c in (res["charts"] if "charts" in res else [])]
+        # one region around several charts of the page is none of its own
+        chart_boxes = [(c, cb) for c, cb in chart_boxes if "local_read" in c and c["local_read"] and "checked" in c["local_read"] and c["local_read"]["checked"]
+                       or sum(o is not c and _box_overlap(ob, cb) >= 0.9 * _area(ob) and _area(ob) < 0.7 * _area(cb) for o, ob in chart_boxes) < 2]
         kpis = G.kpi_rows(all_lines, [tb for _, tb in table_boxes])
         if kpis:
             page.visual = dict(page.visual or {}, kpis=kpis)
@@ -1280,6 +1449,7 @@ class FrozenRunAdapter:
             for t in tables_file["tables"]:
                 tables_meta[t["table_id"]] = t
 
+        regions = _one_box_per_text(regions)
         assigned: dict[tuple, list[dict]] = {}
         for ln in all_lines:
             box = [float(v) for v in ln["box"]]
@@ -1290,10 +1460,9 @@ class FrozenRunAdapter:
                     key = ("table", t["table_id"])
                     break
             if key is None:
-                for c, cb in chart_boxes:
-                    if _inside(centre, cb):
-                        key = ("chart", c["region"])
-                        break
+                held = [(_area(cb), c["region"]) for c, cb in chart_boxes if _inside(centre, cb)]
+                if held:
+                    key = ("chart", min(held)[1])
             if key is None:
                 best, best_frac, best_area = None, 0.0, 0.0
                 la = _area(box) or 1.0
@@ -1364,7 +1533,7 @@ class FrozenRunAdapter:
         # charts and images: not read, unless a local reading was confirmed by the page (extraction/chart_check.py)
         for c, cb in chart_boxes:
             lines = assigned[("chart", c["region"])] if ("chart", c["region"]) in assigned else []
-            text = "\n".join(l["text"] for l in sorted(lines, key=lambda l: (l["box"][1], l["box"][0])))
+            text = "\n".join(l["text"] for l in (lines_in_order(lines, tiles=True) if c["label"] == "image" else sorted(lines, key=lambda l: (l["box"][1], l["box"][0]))))
             crop_rel = c["crop"].replace("\\", "/") if c["crop"] else None
             crop_sha = None
             if crop_rel:
@@ -1384,7 +1553,9 @@ class FrozenRunAdapter:
                                          "ocr_lines": [{"text": l["text"], "box": [float(v) for v in l["box"]],
                                                         "score": l["score"]} for l in
                                                        sorted(lines, key=lambda l: (l["box"][1], l["box"][0]))]}))
+        page.notes += _letters_unsure([l for ls in assigned.values() for l in ls])
         reading_order(blocks, size[0])
+        blocks = _large_lines(blocks, *([l for (what, _), ls in assigned.items() if what in w for l in ls] for w in (("region", "none"), ("chart",))), size[1])
         _attach_captions(blocks, size)
         page.blocks = blocks
         if not blocks:
@@ -1394,7 +1565,7 @@ class FrozenRunAdapter:
 
     @staticmethod
     def _ocr_block(block_id, kind, label, lines, score) -> D.Block:
-        lines = sorted(lines, key=lambda l: (l["box"][1], l["box"][0]))
+        lines = lines_in_order(lines)
         text = "\n".join(l["text"] for l in lines)
         box = [min(l["box"][0] for l in lines), min(l["box"][1] for l in lines),
                max(l["box"][2] for l in lines), max(l["box"][3] for l in lines)]

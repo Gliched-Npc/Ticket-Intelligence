@@ -31,3 +31,9 @@ def test_a_heading_word_between_two_columns_goes_with_the_word_beside_it():
         line(1, 60, ("Ann", 10, 50)), line(2, 60, ("10", 320, 340)), line(3, 60, ("22", 450, 470)),
         line(4, 100, ("Bob", 10, 50)), line(5, 100, ("11", 320, 340)), line(6, 100, ("23", 450, 470))])
     assert r["column_header_labels"] == ["Pension at", "Real increase"]
+
+
+def test_a_cell_that_starts_with_a_smaller_than_sign_keeps_its_text():
+    assert T.otsl_grid("<otsl><fcel><£10,000<fcel>5<nl><fcel>a < b<ecel><nl></otsl>") == [[["<£10,000", "5"], ["a < b", ""]]]
+    assert T.otsl_grid("<otsl><fcel>one\ntwo<fcel>5<nl></otsl>") == [[["one\ntwo", "5"]]]        # a cell of two lines
+    assert T.html_grid("<table><tr><td><5%</td><td>a<br/>b</td></tr></table>") == [["<5%", "a b"]]

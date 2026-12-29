@@ -621,7 +621,7 @@ def html_grid(text):
     for r in re.findall(r"<tr.*?</tr>", text or "", flags=re.S | re.I):
         row = []
         for m in re.finditer(r"<t([dh])([^>]*)>(.*?)</t\1>", r, flags=re.S | re.I):
-            txt = _html.unescape(re.sub(r"<[^>]+>", " ", m.group(3))).strip()
+            txt = _html.unescape(re.sub(r"</?[a-z][^>]*>", " ", m.group(3), flags=re.I)).strip()
             span = re.search(r'colspan\s*=\s*"?(\d+)', m.group(2))
             row.append(txt); row.extend([""] * ((int(span.group(1)) if span else 1) - 1))
         g.append(row)
@@ -636,7 +636,7 @@ def otsl_grid(text):
     for t in blocks:
         t = re.sub(r"<loc_\d+>", "", t)
         g, row = [], []
-        for m in re.finditer(r"<(fcel|ecel|lcel|ucel|xcel|ched|rhed|srow|nl)>([^<]*)", t):
+        for m in re.finditer(r"<(fcel|ecel|lcel|ucel|xcel|ched|rhed|srow|nl)>((?:(?!</?[a-z_]+>).)*)", t, flags=re.S):      # "<5%" is text, no tag
             tag, txt = m.group(1), m.group(2).strip()
             if tag == "nl":
                 if row: g.append(row)

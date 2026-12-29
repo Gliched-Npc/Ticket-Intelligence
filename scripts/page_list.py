@@ -191,7 +191,7 @@ def doubts(page: D.Page, chunks: list[dict]) -> tuple[list[str], list[str]]:
             marks.append(f"\"{c['meta']['row_label'] or 'no name'}\"")
     if marks:
         unclear.append(f"a printed mark was not read in {count(len(marks), 'table row')}: " + some(marks))
-    unclear += [n for n in page.notes if "is not read" in n]
+    unclear += [n for n in page.notes if "is not read" in n or "could not be checked" in n]
     return list(dict.fromkeys(unclear)), list(dict.fromkeys(notes))
 
 

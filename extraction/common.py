@@ -71,7 +71,7 @@ def _hash(files, keys) -> str:
 
 
 def stage1_hash() -> str:
-    return _hash(("stage1_worker.py", "pixfeat.py", "visual_read.py", "figure_values.py", "shape_text.py", "colour_table.py", "line_trace.py", "strips.py", "read_again.py", "letter_shapes.py"), ("STAGE1_DPI", "ORIENT_MIN_SCORE", "VERTICAL_SHARE_ROTATED", "PINS"))
+    return _hash(("stage1_worker.py", "pixfeat.py", "visual_read.py", "figure_values.py", "shape_text.py", "colour_table.py", "line_trace.py", "strips.py", "read_again.py", "letter_shapes.py", "missed_tables.py"), ("STAGE1_DPI", "ORIENT_MIN_SCORE", "VERTICAL_SHARE_ROTATED", "PINS"))
 
 
 def analysis_hash() -> str:

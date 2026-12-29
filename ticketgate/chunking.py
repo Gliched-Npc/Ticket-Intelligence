@@ -346,12 +346,62 @@ def joined_chunks(ticket_id, part_id, part_sha, doc: D.Document, chunks: list[Ch
     return out
 
 
+def _heading_above(page: D.Page, block: D.Block, chain: list[str]) -> list[str]:
+    """The headings of a chart, the last one replaced by a short line printed right above it (or above the charts beside it)
+    that the layout took for plain text."""
+    if not block.bbox:
+        return chain
+    x0, y0, x1, _ = block.bbox
+    texts = [b for b in page.blocks if b.bbox and b.kind in (D.KIND_HEADING, D.KIND_PARAGRAPH) and D.FLAG_RUNNING not in b.flags
+             and 6 * (b.bbox[2] - b.bbox[0]) > b.bbox[3] - b.bbox[1] and b.label not in ("chart_title", "figure_title")]
+    if not any(b.bbox[2] <= x0 and b.bbox[1] < block.bbox[3] and b.bbox[3] > y0 for b in texts):
+        x0 = 0                           # no column of text beside it: also what starts further left
+    over = [b for b in texts if b.bbox[3] <= y0 + 5 and min(b.bbox[2], x1) > max(b.bbox[0], x0)]
+    if not over:
+        return chain
+    near = max(over, key=lambda b: b.bbox[3])
+    last = near.text.strip().split("\n")[-1].strip()
+    if near.kind == D.KIND_HEADING and "\n" in near.text.strip() or len(last.split()) > 8 or not last[:1].isupper() or last[-1:] in ".,;:?!" \
+            or last in chain or re.search(r"\d\s*$", last):
+        return chain
+    return chain[:-1] + [last]
+
+
+def _own_title(block: D.Block) -> str:
+    """The title a chart prints in its own top line, over up to two lines; "" when it has none."""
+    if not block.chart or "ocr_lines" not in block.chart or not block.bbox:
+        return ""
+    lines = sorted(block.chart["ocr_lines"], key=lambda l: l["box"][1])
+    worded = lambda t: len(re.findall(r"[^\W\d_]{2,}", t)) > 1
+    if len(lines) < 3 or not worded(lines[0]["text"]) or lines[0]["box"][3] > block.bbox[1] + 0.2 * (block.bbox[3] - block.bbox[1]):
+        return ""
+    a, b = lines[0]["box"], lines[1]["box"]
+    high = a[3] - a[1]
+    if abs(a[0] - block.bbox[0]) > 0.1 * (block.bbox[2] - block.bbox[0]) or b[1] < a[1] + 0.5 * high and worded(lines[1]["text"]):
+        return ""                        # a name on an axis, or two names side by side
+    more = abs(b[0] - a[0]) <= high and b[1] - a[3] <= 0.4 * high and worded(lines[1]["text"])
+    return " ".join(lines[0]["text"].split() + (lines[1]["text"].split() if more else []))
+
+
+def _stored_apart(page: D.Page, block: D.Block) -> bool:
+    """True when what this figure says is stored in an entry of its own: read by its lines and colours, or as rings and labels."""
+    if _read_by_lines(page, block):
+        return True
+    b = block.bbox
+    if page.visual and b and "diagram" in page.visual and _shared(page.visual["diagram"]["bbox"], b) >= 0.5 * (b[2] - b[0]) * (b[3] - b[1]):
+        return True
+    return any(_shared(g["bbox"], block.bbox) > 0.5 * (g["bbox"][2] - g["bbox"][0]) * (g["bbox"][3] - g["bbox"][1])
+               for g in (page.visual["named"] if page.visual and "named" in page.visual else []) if block.bbox)
+
+
 def _no_data(page: D.Page, block: D.Block) -> str | None:
     """What a picture holds when it holds no data, so that nobody takes it for something missed; None when it may hold some."""
     lines = [ln.strip() for ln in block.text.split("\n") if re.search(r"[^\W_]", ln)]
     lines = [ln for ln in lines if ln != str(page.printed)]
     if not lines:
         return "checked, no data: a picture with no words, numbers or scale in it"
+    if len(lines) == 1 and block.label != "chart":
+        return "checked, no data besides its text: a picture with one line of text on it"
     if any(re.search(r"\d", ln) for ln in lines):
         return None
     if block.label != "chart" and statistics.median(len(ln.split()) for ln in lines) >= 4:       # running text, not the names in a figure
@@ -368,7 +418,7 @@ def chart_chunk(ticket_id, part_id, part_sha, doc, page, block, heading_chain=No
     hc = list(heading_chain or [])
     lines = ([("Section: " + " > ".join(hc))] if hc else []) + \
         [f"Chart or image on {_page_ref(page)}, region {ch['region'] if 'region' in ch else '?'}: "
-             f"{'its values are stored in a separate entry' if 'checked' in ch else nothing or D.CHART_NOT_READ}.",
+             f"{'its values are stored in a separate entry' if 'checked' in ch or _stored_apart(page, block) else nothing or D.CHART_NOT_READ}.",
              f"Layout class: {block.label}."]
     if "caption" in ch and ch["caption"]:
         lines.append(f"Nearby caption: {ch['caption']}")
@@ -379,7 +429,7 @@ def chart_chunk(ticket_id, part_id, part_sha, doc, page, block, heading_chain=No
                      "guaranteed): " + " ".join(block.text.split()))
     return _mk(ticket_id, part_id, part_sha, f"{block.block_id}:chart", kind=K_CHART,
                text="\n".join(lines), provenance=block.provenance, document_key=doc.document_key,
-               page=page, bbox=block.bbox, quality_class=None, flags=[] if "checked" in ch else ["no_data"] if nothing else ["chart_not_read"],
+               page=page, bbox=block.bbox, quality_class=None, flags=[] if "checked" in ch or _stored_apart(page, block) else ["no_data"] if nothing else ["chart_not_read"],
                meta={"block_id": block.block_id, "chart": {k: v for k, v in ch.items() if k != "ocr_lines"},
                      "heading_chain": hc})
 
@@ -535,6 +585,12 @@ def visual_chunks(ticket_id, part_id, part_sha, doc, page, charts: list[Chunk]) 
     if "diagram" in v:
         for i, part in enumerate(_parts(diagram_lines(v["diagram"], ref))):
             add("diagram", i, [f"Boxes and lines on {ref} ({VISUAL_NOTE}).", DIAGRAM_NOTE] + part, v["diagram"]["bbox"])
+    for i, g in enumerate(v["named"] if "named" in v else []):
+        src = max((c for c in charts if c.bbox and _shared(c.bbox, g["bbox"]) > 0), key=lambda c: _shared(c.bbox, g["bbox"]), default=None)
+        block = next((b for b in page.blocks if src is not None and b.block_id == src.meta["block_id"]), None)
+        top, title = (["Section: " + " > ".join(src.meta["heading_chain"])] if src.meta["heading_chain"] else [], _own_title(block)) if block else (top, "")
+        add("named", i, [f"Values of a figure on {ref} ({VISUAL_NOTE}; {g['how']})."] + [f"Figure: {title}"] * bool(title) + [
+            f"{n['name']}: {n['value']}" + f" (printed above it: {n['above']})" * bool(n["above"]) for n in g["items"]], g["bbox"])
     if "values" in v:
         m = v["values"]
         says = "; the figure says: " + " | ".join(f'"{t}"' for t in m["says"]) if m["says"] else ""
@@ -567,7 +623,11 @@ def chart_values_chunk(ticket_id, part_id, part_sha, doc, page, block, chart: Ch
     own = {D.search_norm(t) for t in m["series"] + [r["name"] for r in m["rows"]]}
     head = [l["text"] for l in block.chart["ocr_lines"][:3] if len(re.findall(r"[^\W\d_]{2,}", l["text"])) > 1 and D.search_norm(l["text"]) not in own]
     near = block.chart["caption"] or ""
-    title = near if near and len(near.split()) <= 20 else head[0] if head else ""
+    label = next((b.label for b in page.blocks if "caption_block" in block.chart and b.block_id == block.chart["caption_block"]), "")
+    own_title = _own_title(block)
+    if own_title and D.search_norm(own_title) in own:
+        own_title = ""
+    title = near if near and len(near.split()) <= 20 and (not own_title or label in ("chart_title", "figure_title")) else own_title or (head[0] if head else "")
     several = len(m["series"]) > 1
     lines = [f"Chart values on {_page_ref(page)} ({MEASURED_NOTE if m['how'] == 'measured' else CHART_NOTE}).",
              f"Chart: {' '.join(title.split()) or 'no title read'}"]
@@ -796,12 +856,13 @@ def document_chunks(ticket_id: str, part_id: str, part_sha: str, doc: D.Document
             chunks.extend(table_chunks(ticket_id, part_id, part_sha, doc, page, b, chain()))
             continue
         if b.kind == D.KIND_CHART:
-            cc = chart_chunk(ticket_id, part_id, part_sha, doc, page, b, chain())
+            above = _heading_above(page, b, chain())
+            cc = chart_chunk(ticket_id, part_id, part_sha, doc, page, b, above)
             chunks.append(cc)
-            fc = chart_values_chunk(ticket_id, part_id, part_sha, doc, page, b, cc, chain())
+            fc = chart_values_chunk(ticket_id, part_id, part_sha, doc, page, b, cc, above)
             if fc is not None:
                 chunks.append(fc)
-            fc = figure_text_chunk(ticket_id, part_id, part_sha, doc, page, b, cc, chain())
+            fc = figure_text_chunk(ticket_id, part_id, part_sha, doc, page, b, cc, above)
             if fc is not None:
                 chunks.append(fc)
             continue

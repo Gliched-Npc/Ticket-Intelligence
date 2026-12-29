@@ -26,21 +26,44 @@ def outlines(page, transpose, dpi):
         return out
     x, y, fill, stroke = ctypes.c_float(), ctypes.c_float(), ctypes.c_int(), ctypes.c_int()
     for o in page.get_objects(filter=[r.FPDF_PAGEOBJ_PATH], max_depth=6):
-        a, b, c, d = o.get_bounds()
         n = r.FPDFPath_CountSegments(o.raw)
         r.FPDFPath_GetDrawMode(o.raw, fill, stroke)
-        if max(c - a, d - b) > 60 or not 4 <= n <= 400 or not fill.value or stroke.value:
+        if not 4 <= n <= 400 or not fill.value or stroke.value:
             continue
         order, points = [], []
         for i in range(n):
             s = r.FPDFPath_GetPathSegment(o.raw, i)
             r.FPDFPathSegment_GetPoint(s, x, y)
             order.append(str(r.FPDFPathSegment_GetType(s))); points += [round(x.value, 3), round(y.value, 3)]
-        a, b, c, d = a - left, H - (d - bottom), c - left, H - (b - bottom)
-        box = {"none": (a, b, c, d), "ROTATE_90": (b, W - c, d, W - a), "ROTATE_180": (W - c, H - d, W - a, H - b),
-               "ROTATE_270": (H - d, a, H - b, c)}[transpose]
-        out.append(("".join(order), tuple(points), tuple(v * k for v in box)))
+        order = "".join(order)
+        for i, j, (a, b, c, d) in _apart(order, points, o):
+            if max(c - a, d - b) > 60:
+                continue
+            a, b, c, d = a - left, H - (d - bottom), c - left, H - (b - bottom)
+            box = {"none": (a, b, c, d), "ROTATE_90": (b, W - c, d, W - a), "ROTATE_180": (W - c, H - d, W - a, H - b),
+                   "ROTATE_270": (H - d, a, H - b, c)}[transpose]
+            at = points[2 * i:2 * j]
+            if j - i <= 5 and all(u == p or v == q for u, v, p, q in zip(at[::2], at[1::2], at[2::2], at[3::2])):
+                l, t, m, n = box                          # a bar as it stands on the upright page: on a turned one an l lies like a dash
+                at = [l, t, m, t, m, n, l, n, l, t][:2 * (j - i)]
+            out.append((order[i:j], tuple(round(v, 3) for v in at), tuple(v * k for v in box)))
     return out
+
+
+def _apart(order, points, obj):
+    """[(first point, end, bounds)] of a path: one, but for plain bars far from each other. The l that ends a line and the I
+    that begins the next are drawn in one go."""
+    whole = [(0, len(order), obj.get_bounds())]
+    starts = [i for i, t in enumerate(order) if t == "2"] + [len(order)]           # 2: move to
+    if len(starts) < 3 or starts[0] or max(j - i for i, j in zip(starts, starts[1:])) > 5:
+        return whole
+    m, parts = obj.get_matrix(), []
+    for i, j in zip(starts, starts[1:]):
+        at = [m.on_point(points[2 * q], points[2 * q + 1]) for q in range(i, j)]
+        parts.append((i, j, tuple(f(p[q] for p in at) for f, q in ((min, 0), (min, 1), (max, 0), (max, 1)))))
+    size = max(max(b[2] - b[0], b[3] - b[1]) for _, _, b in parts)
+    far = lambda p, q: max(max(p[0], q[0]) - min(p[2], q[2]), max(p[1], q[1]) - min(p[3], q[3])) > 0.4 * size
+    return parts if all(far(p[2], q[2]) for p, q in zip(parts, parts[1:])) else whole
 
 
 def _bare(text):
@@ -70,9 +93,10 @@ def by_line(shapes, boxes):
             size = min(b[3] - b[1], b[2] - b[0]) if b[3] - b[1] > 2.5 * (b[2] - b[0]) else b[3] - b[1]      # (a lone 1 is tall, too)
             aside = max(b[0] - x, x - b[2], 0) / size          # the reader's boxes cut a little off at the ends and below
             if aside <= 0.3 and b[1] - 0.1 * size <= y <= b[3] + 0.1 * size and high <= 1.1 * size and not (len(s[0]) <= 5 and wide > 1.2 * size):
-                near.append((abs(2 * y - b[1] - b[3]) / (b[3] - b[1]) + 4 * aside, n))                        # (no rules, no shading)
+                off = abs(2 * y - b[1] - b[3]) / (b[3] - b[1])                       # (no rules, no shading)
+                near.append((aside > 0 or off > 0.6, off + 4 * aside, n))
         if near:
-            line = out[min(near)[1]]
+            line = out[min(near)[2]]
             if not any(s[0] == t[0] and max(abs(u - v) for u, v in zip(s[2], t[2])) < 1 for t in line):
                 line.append(s)
     return [sorted(line, key=lambda s: s[2][0]) for line in out]
@@ -115,6 +139,7 @@ class Letters:
     def __init__(self):
         self.groups, self.known = collections.defaultdict(list), {}
         self.votes, self.plain = collections.defaultdict(collections.Counter), collections.defaultdict(collections.Counter)
+        self.words = collections.Counter()
 
     def kind(self, shape):
         """The number of this outline: one for all that are drawn in the same order through nearly the same points."""
@@ -128,6 +153,21 @@ class Letters:
                 self.groups[shape[0]].append((at, n))
             self.known[shape[:2]] = n
         return self.known[shape[:2]]
+
+    def l_or_i(self, word):
+        """l and I are one bar in many types. Among capitals it is an I; else the word the document has more often counts."""
+        for m in re.finditer(r"[^\W\d_]{2,}", word):
+            w = m[0]
+            if "l" in w and w.replace("l", "I").isupper() and len(re.sub("[lI]", "", w)) > 1:
+                new = w.replace("l", "I")
+            else:
+                ways = [w] + [w[:i] + ("l" if ch == "I" else "I") + w[i + 1:] for i, ch in enumerate(w) if ch in "lI"]
+                if sum(ch.isupper() for ch in w) > 1:                          # "covID": letters drawn alike small and large
+                    ways.append(w.upper())
+                new = max(ways, key=lambda v: self.words[v])
+                new = new if self.words[new] > 3 * self.words[w] else w
+            word = word[:m.start()] + new + word[m.end():]
+        return word
 
     def keys(self, line):
         """(kind, height, foot) of each outline, the last two against the line: they tell s from S and a comma from an apostrophe."""
@@ -178,6 +218,7 @@ def _doc_letters(pages):
         fits = [True, *(a is not None and _fold(a) == _fold(b) for a, b in zip(said, _bare(text))), True]
         letters.learn(line, text, [fits[i] and fits[i + 2] and sum(fits) > 0.8 * len(fits) for i in range(len(line))])
     for line, text in rows:
+        letters.words.update(re.findall(r"[^\W\d_]{2,}", text))
         if line:
             letters.learn_joined(line, text)
     return letters
@@ -206,24 +247,37 @@ def respell(line, made, letters, ways):
         return respell_sideways(line, made, letters, ways)
     said = _fill(letters.spell(made), old)
     new = "".join(ch or "\0" for ch in said)
+    if line["score"] < 0.5 and None not in letters.spell(made) and len(made) > 2 and made[-1][2][2] - made[0][2][0] > 0.7 * (line["box"][2] - line["box"][0]):
+        old = new = "".join(said := letters.spell(made))                  # more likely misread than not: what is drawn counts alone
     agree = difflib.SequenceMatcher(None, _fold(old), _fold(new), autojunk=False)
+    if None in said and not _digits(old):                                 # signs among the letters that the reader saw nothing of (arrowheads)
+        odd = {q for how, _, _, c, d in agree.get_opcodes() if how == "insert" for q in range(c, d) if new[q] == "\0"}
+        if odd and new.count("\0") == len(odd) and len(old) >= 6:
+            at = [i for i, ch in enumerate(said) for _ in (ch or "\0")]
+            gone = {at[q] for q in odd}
+            made, said = ([v for i, v in enumerate(vs) if i not in gone] for vs in (made, said))
+            new = "".join(said)
+            agree = difflib.SequenceMatcher(None, _fold(old), _fold(new), autojunk=False)
     if None in said and _fold(new.replace("\0", "")) == _fold(old):       # drawn among the letters, and none of them (an arrow)
         line["score"] = max(line["score"], CONFIRMED)
         return "same"
-    if None in said or agree.ratio() < LIKE and not (line["score"] < 0.9 and len(new) == len(old) <= 2) and not (_bare(new).isdigit() and _bare(old).isdigit() and abs(len(new) - len(old)) <= 1):
+    if None in said or agree.ratio() < LIKE and not ((line["score"] < 0.9 or "£" in new) and len(new) == len(old) <= 2) and not (_bare(new).isdigit() and _bare(old).isdigit() and abs(len(new) - len(old)) <= 1):
         if _digits(old) != _digits(new) and agree.ratio() >= LIKE and not any(ch is None for ch in said):
             line["score"] = min(line["score"], IN_DOUBT)
             return "doubt"
         return None
     keep = {}                                # where both have the same character but for case and the like, the reader's stands
     for a, b, n in agree.get_matching_blocks():
-        keep.update({b + q: old[a + q] for q in range(n)})
+        keep.update({b + q: old[a + q] for q in range(n)                 # (an M is drawn unlike an m, an S like an s)
+                     if old[a + q].lower() != new[b + q].lower() or old[a + q] == new[b + q] or new[b + q].lower() in "ckopsuvwxz"})
     owner = [s for s, ch in zip(made, said) for _ in ch]
     size = max(s[2][3] - s[2][1] for s in made)
     for how, a, b, c, d in agree.get_opcodes():
         if how == "delete" and old[a:b].isdigit() and (owner[c][2][0] if c < len(owner) else line["box"][2]) - (owner[c - 1][2][2] if c else line["box"][0]) < 0.6 * size * (b - a):
             continue                         # no room for it on the page
-        if how == "replace" and any({old[a:b], new[c:d]} <= alike for alike in ({",", "'"}, {".", "•", "·"})):    # one outline, told apart by height or size
+        if how == "delete" and b - a == 1 and (a == 0 or b == len(old)) and len(old) >= 10:
+            continue                         # the end of the text beside it, or a mark: at the edge of a line, and not drawn in it
+        if how == "replace" and any({old[a:b], new[c:d]} <= alike for alike in ({",", "'"}, {".", "•", "·"}, {"'", "l", "I"}, {"_", "-"})):    # one outline, told apart by height or size
             keep[c] = old[a:b]
         elif how == "delete" and len(new) < len(old) and any(ch.isalnum() for ch in old[a:b]):
             if _digits(old[a:b]):        # an outline may be missing here
@@ -257,6 +311,8 @@ def respell(line, made, letters, ways):
             words += [{"text": " ", "box": [x, line["box"][1], x, line["box"][3]]},
                       {"text": text[cut:], "box": [x, line["box"][1], s[2][2], line["box"][3]]}]
         last = s[2]
+    for w in words:
+        w["text"] = letters.l_or_i(w["text"])
     text = "".join(w["text"] for w in words)
     line["score"] = max(line["score"], CONFIRMED)
     if text == line["text"]:
@@ -280,12 +336,18 @@ def respell_page(lines, shapes, letters, visible=lambda box: True):
     of its lines become lines of their own ("added"), unless they cannot be seen on the page ("hidden")."""
     for l in [l for l in lines if l["box"][3] - l["box"][1] > 1.25 * (l["box"][2] - l["box"][0])]:
         made = sorted(by_line(shapes, [l["box"]])[0], key=lambda s: s[2][1])
-        rows = [[s] for s in made[:1]]
-        for s in made[1:]:
-            low, size = max(o[2][3] for o in rows[-1]), max(max(o[2][2] - o[2][0], o[2][3] - o[2][1]) for o in made)
-            rows.append([s]) if s[2][1] - low > 0.6 * size else rows[-1].append(s)
+        size = max((max(o[2][2] - o[2][0], o[2][3] - o[2][1]) for o in made), default=0)
+
+        def split(gap):
+            rows = [[s] for s in made[:1]]
+            for s in made[1:]:
+                rows.append([s]) if s[2][1] - max(o[2][3] for o in rows[-1]) > gap * size else rows[-1].append(s)
+            return rows
+        rows = split(0.6)
+        if len(rows) == 1 and not is_sideways(l, made) and any(len(r) > 2 for r in split(-0.15)[1:]):      # a sign right above a word
+            rows = split(-0.15)
         said = [letters.spell(sorted(r, key=lambda s: s[2][0]), alone=True) for r in rows]
-        if len(rows) > 1 and not any(None in t for t in said):       # no word on its side: values of a column, one under the other
+        if len(rows) > 1 and not any(None in t for t in said) and not any(len(r) > 2 and is_sideways({}, r) for r in rows):       # no word on its side: values of a column, one under the other
             was = l["first_read"] if "first_read" in l else l["text"]
             for n, (r, t) in enumerate(zip(rows, said)):
                 box = [min(s[2][0] for s in r) - 2, min(s[2][1] for s in r) - 2, max(s[2][2] for s in r) + 2, max(s[2][3] for s in r) + 2]

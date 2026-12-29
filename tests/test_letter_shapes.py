@@ -34,7 +34,8 @@ def test_lost_and_wrong_digits_come_back():
     assert line["text"] == "a 111 77" and line["first_read"] == "a 11 77" and did["changed"] == 1
     assert [w["text"] for w in line["words"]] == ["a", " ", "111", " ", "77"]
     assert reread("210 117", "210 171")[0]["text"] == "210 117"
-    assert reread("a 98", "A 98", 0.6)[0]["text"] == "A 98"                          # the same outline large and small: the reader's word stands
+    assert reread("c 98", "C 98", 0.6)[0]["text"] == "C 98"                          # the same outline large and small: the reader's word stands
+    assert reread("a 98", "A 98", 0.6)[0]["text"] == "a 98"                          # an a is drawn unlike an A
 
 
 def test_a_line_that_is_not_its_outlines_stays_as_read():
@@ -111,3 +112,48 @@ def test_a_character_there_is_no_room_for_goes():
 def test_a_lone_unsure_letter_is_what_is_drawn():
     assert reread("0", "O", 0.4)[0]["text"] == "0"
     assert reread("0", "O", 0.99)[0]["text"] == "O"
+
+
+def test_a_line_read_as_nonsense_is_what_is_drawn():
+    shapes, line = drawn("abc 98")
+    line.update(text="T 5599", score=0.45)
+    X.respell_page([line], shapes, letters())
+    assert line["text"] == "abc 98" and line["first_read"] == "T 5599"
+
+
+def test_a_sign_beside_a_word_does_not_stop_its_reading():
+    shapes, line = drawn("aabbccc")
+    odd = (shapes[0][0] + "9", shapes[0][1], (line["box"][2] + 1, line["box"][1], line["box"][2] + 3, line["box"][3]))
+    line.update(text="abbccc", score=0.8)
+    X.respell_page([line], shapes + [odd], letters())
+    assert line["text"] == "aabbccc"
+
+
+class Path:
+    """A drawn path whose own coordinates are the page's."""
+    def get_matrix(self):
+        return type("M", (), {"on_point": staticmethod(lambda x, y: (x, y))})
+
+    def get_bounds(self):
+        return (0, 0, 100, 40)
+
+
+def bar(x, y, wide=2, high=10):
+    return [x, y, x + wide, y, x + wide, y + high, x, y + high, x, y]
+
+
+def test_the_strokes_of_two_lines_drawn_in_one_go_are_two_letters():
+    assert X._apart("2000020000", bar(90, 30) + bar(0, 10), Path()) == [(0, 5, (90, 30, 92, 40)), (5, 10, (0, 10, 2, 20))]
+    assert X._apart("2000020000", bar(0, 10) + bar(4, 10), Path()) == [(0, 10, (0, 0, 100, 40))]      # "ll" of one word stays one
+
+
+def test_a_stray_letter_at_the_edge_of_a_line_goes_and_one_inside_does_not():
+    assert reread("abc 0123 456 789", "7abc 0123 456 789")[0]["text"] == "abc 0123 456 789"
+    assert reread("abc 0123 456 789", "abc 0123 c456 789")[0]["text"] == "abc 0123 c456 789"
+
+
+def test_l_and_i_are_told_apart_by_the_word():
+    known = X.Letters()
+    known.words.update({"launched": 9, "Iaunched": 1, "All": 5, "Income": 9, "COVID": 9, "NEDs": 5, "NEDS": 1})
+    said = {"ElB": "EIB", "(KPl)": "(KPI)", "Iaunched": "launched", "lncome": "Income", "All": "All", "Hill": "Hill", "Il": "Il", "covID": "COVID", "NEDs": "NEDs", "MoD": "MoD"}
+    assert {w: known.l_or_i(w) for w in said} == said

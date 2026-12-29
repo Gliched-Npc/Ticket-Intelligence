@@ -210,6 +210,37 @@ def test_no_colour_table_without_a_key_or_headings():
     assert "colour_table" not in table(CELLS, ()).read()
 
 
+def two_rings(names):
+    p = Page()
+    for k, (name, value) in enumerate(names):
+        x = 200 + 400 * k
+        p.d.ellipse([x - 90, 210, x + 90, 390], fill=(215, 145, 125))
+        p.d.pieslice([x - 90, 210, x + 90, 390], -90, -20, fill=(180, 30, 30))
+        p.d.ellipse([x - 55, 245, x + 55, 355], fill=WHITE)
+        p.text(x, 300, value, 26)
+        p.text(x + 98, 320, name, anchor="lm")
+        p.text(x, 190, "+1% (2023/24)")
+    return p.read()
+
+
+def test_two_rings_take_the_name_beside_each():
+    m = two_rings([("North", "7.9%"), ("South", "16.1%")])["named"]
+    assert [[(i["name"], i["value"], i["above"]) for i in g["items"]] for g in m] == [
+        [("North", "7.9%", "+1% (2023/24)"), ("South", "16.1%", "+1% (2023/24)")]], m
+    assert "named" not in two_rings([("North", "7.9%"), ("12", "16.1%")])          # one has no name: none is given
+
+
+def test_labels_with_their_value_need_their_names_in_a_key():
+    for key in (True, False):
+        p = Page()
+        for i, (n, v) in enumerate((("Under 30", "37%"), ("30-39", "39%"), ("40+", "24%"))):
+            p.text(100, 100 + 60 * i, f"{n}, {v}", anchor="lm")
+            if key:
+                p.text(600, 100 + 30 * i, n, anchor="lm")
+        m = p.read()
+        assert ([(i["name"], i["value"]) for i in m["named"][0]["items"]] == [("Under 30", "37%"), ("30-39", "39%"), ("40+", "24%")]) if key else "named" not in m
+
+
 if __name__ == "__main__":
     for n, f in list(globals().items()):
         if n.startswith("test_"):

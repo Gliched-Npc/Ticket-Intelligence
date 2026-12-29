@@ -120,6 +120,13 @@ def stage1_needed(run, pages):
     return out
 
 
+def numbers_in(box, lines):
+    """How many lines in this box are one number each."""
+    import chart_check
+    return sum(chart_check.number(l["text"]) is not None and box[0] <= (l["box"][0] + l["box"][2]) / 2 <= box[2]
+               and box[1] <= (l["box"][1] + l["box"][3]) / 2 <= box[3] for l in lines)
+
+
 def stage2_jobs(run, pages, force_all, charts=True):
     import stage2_worker as S2
     jobs = []
@@ -129,8 +136,10 @@ def stage2_jobs(run, pages, force_all, charts=True):
             if (t["decision"]["stage2"] or force_all) and not C.stage2_valid(run, p, t):
                 jobs.append({"page": p, "table_id": t["table_id"], "forced": force_all and not t["decision"]["stage2"]})
         s1 = C.stage1_valid(run, p) if charts else None
+        words = C.read_json(C.page_dir(run, p) / "words.json")["lines"] if s1 and s1["charts"] else []
         for c in (s1["charts"] if s1 else []):  # chart regions: read locally by the stage-2 model
-            if c["label"] in S2.CHART_READ_LABELS and not S2.chart_read_valid(run, p, c):
+            # a picture full of numbers is a chart, whatever the layout model called it; chart_check keeps only what the page confirms
+            if (c["label"] in S2.CHART_READ_LABELS or numbers_in(c["box_upright_150"], words) >= 8) and not S2.chart_read_valid(run, p, c):
                 jobs.append({"page": p, "chart_region": c["region"]})
     return jobs
 
