@@ -456,6 +456,16 @@ def usual_spelling(lines):
     return changed
 
 
+def as_lines(text, now):
+    """A title made of several lines, with each line as it is now; a footnote mark in it stays raised ("2025.90" is no number)."""
+    for was, new in now.items():
+        if len(was) > 8:
+            text = text.replace(was, new)
+    raised = {unicodedata.normalize("NFKC", w): w for l in now.values() for w in l.split() if re.search(r"[^\W\d⁰¹²³⁴⁵⁶⁷⁸⁹][⁰¹²³⁴⁵⁶⁷⁸⁹]|\.[⁰¹²³⁴⁵⁶⁷⁸⁹]", w)}
+    plain = {w for l in now.values() for w in l.split()}
+    return " ".join(raised[w] if w in raised and w not in plain else w for w in text.split(" "))
+
+
 def main():
     import common as C, pypdfium2 as pdfium, numpy as np, visual_read
     from PIL import Image
@@ -484,7 +494,7 @@ def main():
         s1["n_ocr_lines"] = len(w["lines"])
         now = {was: l["text"] for l, was in before}
         for t in s1["tables"]:
-            t["title_texts"] = [[src, now[x] if x in now else x] for src, x in t["title_texts"]]
+            t["title_texts"] = [[src, now[x] if x in now else as_lines(x, now)] for src, x in t["title_texts"]]
         if s1["printed_label"] in now and now[s1["printed_label"]].isdigit():
             s1["printed_label"] = now[s1["printed_label"]]
             C.save_record(run, dict(C.load_record(run, p), printed_label_ocr=s1["printed_label"]))

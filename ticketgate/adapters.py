@@ -1174,6 +1174,38 @@ def _against_print(r: D.Reading, lines: list[dict]) -> tuple[Counter, Counter] |
     return printed - cells - named, cells - printed
 
 
+def _words_as_printed(r: D.Reading, lines: list[dict]) -> list[str]:
+    """Two words a reader ran together where a printed line of a cell ends ("and" / "tackling"): written apart when the
+    table prints the two one after the other and nowhere the one. And a word the table prints in one way only, but for
+    its capitals. Only where the letters' outlines say what is printed."""
+    if not any("spelled" in l for l in lines):
+        return []
+    said = [ws for l in lines if (ws := re.findall(r"[^\W\d_]+", l["text"]))]
+    whole = {w for ws in said for w in ws}
+    ends = {m[1] for l in lines if (m := re.search(r"([^\W\d_]+)[.,;:]?\s*$", l["text"]))}            # not "infor-"
+    beside = {p for ws in said for p in zip(ws, ws[1:])}
+    done = []
+
+    def put(m: re.Match) -> str:
+        w = m[0]
+        like = [v for v in whole if v.lower() == w.lower()]
+        if w not in whole and len(like) == 1:            # a capital that is not printed, or the other way round
+            done.append(like[0])
+            return like[0]
+        ways = [] if w in whole else [(w[:i], w[i:]) for i in range(1, len(w)) if (w[:i], w[i:]) in beside or w[:i] in ends and w[i:] in whole and i > 1 and len(w) - i > 3]
+        if len(ways) != 1:
+            return w
+        done.append(" ".join(ways[0]))
+        return done[-1]
+    fix = lambda t: re.sub(r"[^\W\d_]{4,}", put, t) if t else t
+    r.columns = [fix(c) for c in r.columns]
+    for x in r.rows:
+        x.label = fix(x.label)
+        for c in x.cells:
+            c.raw = fix(c.raw) if c.value is None else c.raw
+    return done
+
+
 def _fill_empty(r: D.Reading, other: D.Reading) -> list[str]:
     """Cells and row names one reading left out, taken from the one row of the other that has the same values at all other places."""
     done = []
@@ -1762,6 +1794,8 @@ class FrozenRunAdapter:
             if "stage1" in readings and "stage2" in readings and readings["stage1"].columns and len(readings["stage1"].columns) == len(readings["stage2"].columns) \
                     and _names_from_other(readings["stage1"], readings["stage2"]):
                 flags.append("stage1: row names and section titles as in the other reading, which has the same words and values")
+        put = [_words_as_printed(r, list(lines)) for r in readings.values()]
+        flags += ["words written as they are printed: " + ", ".join(dict.fromkeys(w for ws in put for w in ws))] * any(put)
         for name, r in readings.items():
             off = _against_print(r, list(lines))
             if off is None:

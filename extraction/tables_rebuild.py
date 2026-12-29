@@ -336,16 +336,27 @@ def rebuild(table_box, lines, pred_html=None, gray=None):
     rows = [r for i, r in enumerate(rows) if i not in merged]
     # 4. label lines attach to the nearest value row, else become section (text-only) rows
     labels = [t for t in toks if t["kind"] not in VALUE_KINDS and t["box"][1] >= body_top - h and xc(t) < label_right]
-    text_rows = []
-    for t in labels:
-        best = min(rows, key=lambda r: abs(r["yc"] - yc(t)))
-        if abs(best["yc"] - yc(t)) <= LABEL_ATTACH * h:
-            best.setdefault("label_toks", []).append(t)
-        else:
-            if text_rows and abs(text_rows[-1]["yc"] - yc(t)) <= ROW_TOL * h:
+    def attach():
+        text_rows = []
+        for r in rows:
+            r.pop("label_toks", None)
+        for t in labels:
+            best = min(rows, key=lambda r: abs(r["yc"] - yc(t)))
+            if abs(best["yc"] - yc(t)) <= LABEL_ATTACH * h:
+                best.setdefault("label_toks", []).append(t)
+            elif text_rows and abs(text_rows[-1]["yc"] - yc(t)) <= ROW_TOL * h:
                 text_rows[-1]["label_toks"].append(t)
             else:
                 text_rows.append({"yc": yc(t), "label_toks": [t], "own": [], "vals": [], "stacked": []})
+        return text_rows
+    text_rows = attach()
+    # a name without values may have a dash drawn in every column that OCR read nothing of: then it is a row
+    dashed = [y for y in (_dashes_at(gray, cols, r["yc"], h) for r in text_rows if gray is not None) if y is not None]
+    dashed = [y for i, y in enumerate(dashed) if not any(abs(y - o) <= ROW_TOL * h for o in dashed[:i])]      # found from both lines of a name
+    if dashed:
+        rows += [{"own": [], "vals": [], "yc": y, "stacked": [], "dashed": True} for y in dashed]
+        rows.sort(key=lambda r: r["yc"])
+        text_rows = attach()
     allrows = sorted(rows + text_rows, key=lambda r: r["yc"])
     # 5. header leaf columns: header words mapped onto the value columns
     # header words -> phrases (same OCR line, gap <= 1 height), so "As stated" / "under Standard 4" map as
@@ -427,7 +438,7 @@ def rebuild(table_box, lines, pred_html=None, gray=None):
                        if any(t.get("glyph_note") for t in ts) else {})}
         # empty slots: look at the printed ink (OCR often drops a lone dash). Never invents a value.
         marks = {}
-        if gray is not None and r["vals"]:
+        if gray is not None and (r["vals"] or "dashed" in r):
             for j, c in enumerate(by_x):
                 if not c:
                     m = ink_probe(gray, cols, j, r["yc"], h)
@@ -488,6 +499,21 @@ def super_header_labels(col_labels, span_cols):
             if sup:
                 out[j] = " ".join(sup + [lab])
     return out
+
+
+def _dashes_at(gray, cols, y, h):
+    """The height of a row of drawn dashes at this name or within a line of it (the name may have two lines), else None."""
+    def drawn(at):
+        return [m["box"] for m in (ink_probe(gray, cols, j, at, h) for j in range(len(cols))) if m["mark"] == "dash_mark"]
+    for d in (0, 0.5 * h, -0.5 * h):
+        for _ in range(2):                           # again at the height that was found: nothing else may stand beside the dashes
+            at = drawn(y + d)
+            if len(at) < 2 or len(at) < 0.8 * len(cols) or max(b[1] for b in at) - min(b[1] for b in at) > 0.3 * h:
+                break
+            y, d = _median([(b[1] + b[3]) / 2 for b in at]), 0
+        else:
+            return y
+    return None
 
 
 def ink_probe(gray, cols, j, yc, h):

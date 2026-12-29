@@ -66,3 +66,16 @@ def test_names_and_section_titles_come_from_the_reading_that_keeps_them_apart():
     assert [(x.label, [c.raw for c in x.cells]) for x in r.rows] == [
         ("Assets: fair value one", [None, None]), ("Shares", ["7", "8"]), ("Assets: fair value two", [None, None]), ("Loans", ["5", "6"])]
     assert not A._names_from_other(reading(("Shares", "7", "8")), reading(("Bonds", "7", "8")))
+
+
+def test_two_words_run_together_at_a_line_end_are_written_apart():
+    r = reading(("Fund forgrowth", "aims andtackling climate change", "7"), ("Online inflow", "information", "8"))
+    page = printed("Fund for", "aims and", "growth", "Fund tackling climate change", "infor-", "mation", "Online inflow", "x")
+    assert A._words_as_printed(r, page) == ["for growth", "and tackling"]
+    assert [r.rows[0].label, r.rows[0].cells[0].raw, r.rows[1].label, r.rows[1].cells[0].raw] == [
+        "Fund for growth", "aims and tackling climate change", "Online inflow", "information"]
+    assert A._words_as_printed(reading(("andtackling", "7", "8")), printed("elsewhere", "7")) == []         # not printed so: left
+    named = reading(("Community in Liquidation", "7", "8"))
+    assert A._words_as_printed(named, printed("Community in liquidation")) == ["liquidation"] and named.rows[0].label == "Community in liquidation"
+    assert A._words_as_printed(reading(("Community", "7", "8")), printed("community COMMUNITY")) == []
+    assert A._words_as_printed(reading(("Community", "7", "8")), printed("community", spelled=False)) == []

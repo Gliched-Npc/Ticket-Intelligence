@@ -54,3 +54,17 @@ def test_a_section_title_right_under_the_headings_is_no_heading():
     head = row(None, text("2025"), text("2024"))
     assert grid_header_labels([head, title, line, row(text("Core"), None, None), line]) == (1, ["", "2025", "2024"])
     assert grid_header_labels([head, title, line, line]) == (2, ["Group", "2025", "2024"])
+
+
+def test_a_name_whose_cells_are_all_drawn_dashes_is_a_row_of_its_own():
+    import numpy as np
+    gray = np.full((300, 600), 255, np.uint8)
+    lines = [line(0, 10, ("Name", 10, 50)), line(1, 10, ("Left", 300, 340)), line(2, 10, ("Total", 480, 530)),
+             line(3, 60, ("Cash", 10, 50)), line(4, 60, ("40", 320, 340)), line(5, 60, ("12", 505, 525)),
+             line(6, 95, ("Help", 10, 50), ("Limited", 56, 120)), line(7, 113, ("(net)", 10, 50)),
+             line(8, 140, ("Homes", 10, 60)), line(9, 140, ("50", 320, 340)), line(10, 140, ("15", 505, 525))]
+    assert rows(T.rebuild([0, 0, 600, 300], lines, None, gray))[1] == ("Help Limited", [None, None])
+    gray[113:115, 325:335] = gray[113:115, 510:520] = 0              # its dashes, between the two lines of the name
+    r = T.rebuild([0, 0, 600, 300], lines, None, gray)
+    assert [x["label"] for x in r["rows"]] == ["Cash", "Help Limited (net)", "Homes"]
+    assert [c["kinds"] for c in r["rows"][1]["reading_by_x"]] == [["dash_mark"]] * 2

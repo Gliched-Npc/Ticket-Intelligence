@@ -203,3 +203,10 @@ def test_a_large_quotation_mark_is_no_number_and_an_icon_no_letter():
         lines = [line, {"id": 1, "text": "X", "score": 0.67, "box": [100, 0, 120, 20], "words": []}]
         X.respell_page(lines, shapes + [("2" + "1" * (points - 1), (0.0, 0.0) * points, (101, 1, 119, 19))], letters())
         assert len(lines) == left
+
+
+def test_a_title_of_several_lines_takes_the_corrected_lines_and_the_raised_mark():
+    now = {"The size at 31 March": "The size at 31 March", "2025.o The table sh0ws": "2025.⁹⁰ The table shows", "x": "y"}
+    assert X.as_lines("The size at 31 March 2025.90 The", now) == "The size at 31 March 2025.⁹⁰ The"
+    assert X.as_lines("The size at 31 March 2025.o The table sh0ws", now) == "The size at 31 March 2025.⁹⁰ The table shows"
+    assert X.as_lines("up 2025.90 now", {**now, "a": "2025.90"}) == "up 2025.90 now"          # the page also has it as a number
