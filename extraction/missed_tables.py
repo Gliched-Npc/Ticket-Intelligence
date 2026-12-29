@@ -60,7 +60,10 @@ def find(lines, taken):
     return out
 
 
+HELD = ("table", "chart", "image", "header_image", "footer_image", "seal", "figure")
+
+
 def regions(lines, layout):
     """The same as layout regions, for the page's own list."""
-    held = [r["coordinate"] for r in layout if r["label"] in ("table", "chart", "image", "header_image", "footer_image", "seal", "figure")]
+    held = [r["coordinate"] for r in layout if r["label"] in HELD]
     return [{"label": "table", "score": 0.0, "coordinate": b, "found_by": "rows of numbers"} for b in find(lines, held)]

@@ -12,6 +12,7 @@ import json, os, pathlib, re, sys, time, traceback
 
 sys.path.insert(0, str(pathlib.Path(__file__).parent))
 import common as C
+import missed_charts
 import missed_tables
 import read_again
 import tables_rebuild as T
@@ -342,6 +343,7 @@ def process(page_no, run, pdf, pipe, clf, vs, base):
     if regions is not None and fix is None:
         lines = merge_text_layer(lines, regions, C.read_json(pdir / "text_layer.json"))
     layout += missed_tables.regions(lines, layout)
+    layout += missed_charts.regions(np.asarray(up), lines, layout)
     # tables
     t = time.perf_counter()
     tables = table_entries(layout, lines, H, tj.get("table_res_list") or [])
