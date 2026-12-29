@@ -155,3 +155,15 @@ def test_a_running_line_down_the_side_or_seen_as_a_header_elsewhere_is_no_text()
     one = _doc([[b("p0-1", "text", "Annexes", tab)], [b("p1-1", "header", "Annexes", tab)]])
     D.mark_running_headers(one.pages)
     assert D.FLAG_RUNNING not in one.pages[0].blocks[0].flags                 # seen as a header only once: not enough
+
+
+def test_the_name_up_the_side_of_a_chart_says_what_its_values_are():
+    b = _b("c1", D.KIND_CHART, "chart", "", 100)
+    line = lambda text, x0, y0, x1, y1: {"text": text, "box": [x0, y0, x1, y1], "score": 0.99}
+    row = {"name": "2031", "values": [{"text": "about 5", "how": "measured", "sure": True}], "beside": []}
+    b.chart = {"caption": "Income by year", "ocr_lines": [line("Income (£m)", 100, 200, 120, 330), line("2031", 200, 400, 240, 420)],
+               "checked": {"axis": "x", "series": ["Income"], "how": "measured", "rows": [row], "left_over": []}}
+    doc = _doc([[b]])
+    chart = C.chart_chunk("t" * 8, "p" * 8, "s" * 64, doc, doc.pages[0], b)
+    text = C.chart_values_chunk("t" * 8, "p" * 8, "s" * 64, doc, doc.pages[0], b, chart).text
+    assert "The values are: Income (£m)" in text and "2031: about 5" in text

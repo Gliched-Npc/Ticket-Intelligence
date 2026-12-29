@@ -637,6 +637,11 @@ def chart_values_chunk(ticket_id, part_id, part_sha, doc, page, block, chart: Ch
     several = len(m["series"]) > 1
     lines = [f"Chart values on {_page_ref(page)} ({MEASURED_NOTE if m['how'] == 'measured' else CHART_NOTE}).",
              f"Chart: {' '.join(title.split()) or 'no title read'}"]
+    # the one name printed up the side of the chart says what its scale counts: "Income (£1m)"
+    side = [l["text"] for l in block.chart["ocr_lines"] if l["box"][3] - l["box"][1] > 1.5 * (l["box"][2] - l["box"][0])
+            and re.search(r"[^\W\d_]{3}", l["text"]) and D.search_norm(l["text"]) not in own]
+    if len(side) == 1 and m["axis"] == "x":
+        lines.append(f"The values are: {side[0]}")
     for r in m["rows"]:
         # one name that the colours do not confirm is settled by the others; two are not
         open_ = [s for s, v in zip(m["series"], r["values"]) if v is not None and not v["sure"]]
