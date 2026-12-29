@@ -1571,7 +1571,7 @@ class FrozenRunAdapter:
             assigned.setdefault(key, []).append(ln)
 
         # an amount alone that no region holds goes to the one short line it stands beside ("Tax covenant  £290m")
-        for ln in list(assigned.get(("none", None), [])):
+        for ln in list(assigned[("none", None)]) if ("none", None) in assigned else []:
             if re.search(r"\d", ln["text"]) and not re.search(r"[^\W\d_]{3}", ln["text"]):
                 a, b = ln["box"][1], ln["box"][3]
                 beside = [(k, l) for k, ls in assigned.items() for l in ls if l is not ln and l["box"][1] < (a + b) / 2 < l["box"][3]
