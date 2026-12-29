@@ -343,8 +343,8 @@ def respell(line, made, letters, ways):
                 return "doubt"
             return None
     at, words, last = 0, [], None
-    high = max((s[2][3] - s[2][1] for s, ch in zip(made, said) if ch.isalnum()), default=0)
-    foot = statistics.median(s[2][3] for s in made)
+    high = max((s[2][3] - s[2][1] for s, ch in zip(made, said) if ch.isalnum() or ch in "£$€¥₹"), default=0)
+    foot = statistics.median([s[2][3] for s in made if s[2][3] - s[2][1] >= 0.75 * high] or [s[2][3] for s in made])     # of the full-sized ones: in "£⁵⁶" the marks are the most
     spaces = {len(_bare(line["text"][:m.start()])) for m in re.finditer(r"\s+", line["text"])}
     spaces = {b + spot - a for a, b, n in agree.get_matching_blocks() for spot in spaces if a < spot <= a + n}
     bars, unsure = letters.bars(made, said), set()

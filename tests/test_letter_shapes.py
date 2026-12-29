@@ -240,3 +240,11 @@ def test_letters_printed_over_each_other_teach_no_spacing():
     row = lambda gap: [(*OUTLINE["1"], (0, 0, 6, 10)), (*OUTLINE["2"], (6 + gap, 0, 12 + gap, 10))]
     known.learn_gaps([row(1)] * 12 + [row(-9)] * 30)
     assert max(known.gaps.values()) == 0
+
+
+def test_a_footnote_mark_beside_a_lone_pound_sign_is_raised():
+    known = X.Letters()
+    known.spell = lambda shapes, alone=False: ["£", "5", "6"]
+    line = {"text": "£56", "score": 0.99, "box": [0, 0, 24, 20]}
+    X.respell(line, [(*OUTLINE["1"], (0, 4, 8, 20)), (*OUTLINE["2"], (9, 2, 14, 10)), (*OUTLINE["1"], (15, 2, 20, 10))], known, collections.Counter())
+    assert line["text"] == "£⁵⁶"
