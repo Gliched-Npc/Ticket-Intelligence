@@ -150,3 +150,9 @@ def test_no_verdict_when_a_value_is_not_in_the_print():
         _ln(x, 400 + 100 * k, 440 + 100 * k, 140 + 40 * i) for i, r in enumerate(STAFF) for k, x in enumerate(r[1:])]
     assert N.names_elsewhere([{"label": n, "reading_by_x": _cells(r[1:])}
                               for n, r in zip(["Doctors", "Porters", "Cooks", "Nurses"], rows)], lines) == []
+
+
+def test_the_points_of_a_list_are_no_column_names():
+    t = _table([], [], [], [], [("Members", "Areas of focus"), ("• Secretary", "• Planning"), ("• Directors", "• Pay"), ("• Clerks", None)])
+    assert t.readings["stage2"].columns == ["Areas of focus"]
+    assert _rows(t, "stage2") == [("• Secretary", "• Planning"), ("• Directors", "• Pay"), ("• Clerks", None)]

@@ -1733,6 +1733,8 @@ class FrozenRunAdapter:
                     break
                 if any(len(c["raw"].split()) > MAX_HEAD_WORDS for c in cells):
                     break                # sentences are content, not column names
+                if head_n and any(re.match(r"[•·●▪◦]\s*\w", text) for text in (r["label"] or "", *(c["raw"] for c in cells))):
+                    break                # so are the points of a list
                 head_n += 1
             # a text-only table is not all header: its first row is the header;
             # otherwise at most MAX_HEAD_ROWS header rows
