@@ -1751,6 +1751,8 @@ class FrozenRunAdapter:
             ranges2 = next((x for x in (ranges1, ranges) if len(x) == n2), None) or H.printed_columns(rows2[head_n:], list(lines), n2)
             head, off, said = H.over_columns(head, list(lines), ranges2, t["stage1"]["head_rules"] if "head_rules" in t["stage1"] else [])
             body, moved = _names_beside_their_rows(rows2[head_n:], lines)
+            body, apart = _dates_beside_their_names(body, lines)
+            moved += apart
             flags += said + moved + N.names_elsewhere(body, list(lines))
             cols2: list[str | None] = [None] * n2
             levels = H.spread(head)
@@ -2051,6 +2053,44 @@ def _names_beside_their_rows(rows: list[dict], lines: list[dict]) -> tuple[list[
             r["label"] = r["reading_by_x"][k]["raw"]
             r["reading_by_x"] = [None if j == k else c for j, c in enumerate(r["reading_by_x"])]
     return rows, flags
+
+
+_A_DATE = re.compile(r"(?:\d{1,2}(?:st|nd|rd|th)? )?(?:jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*\.?(?: \d{4})?|\d{1,2}[/.]\d{1,2}[/.]\d{2,4}", re.I)
+
+
+def _dates_beside_their_names(rows: list[dict], lines: list[dict]) -> tuple[list[dict], list[str]]:
+    """A list of names with a date each, read as one row with all names and one cell with all dates, is a row per printed line
+    again. Only where the printed lines are these names and these dates, one for one, and nothing else."""
+    out, flags, printed = [], [], None
+    for r in rows:
+        full = [k for k, c in enumerate(r["reading_by_x"]) if c is not None and c["raw"]]
+        dates = _A_DATE.findall(r["reading_by_x"][full[0]]["raw"]) if len(full) == 1 and r["label"] else []
+        if len(dates) < 2:
+            out.append(r)
+            continue
+        printed = _printed_lines(lines) if printed is None else printed
+        cell, name, want = r["reading_by_x"][full[0]], _tokens(r["label"]), _tokens(r["reading_by_x"][full[0]]["raw"])
+        for i in range(len(printed)):
+            made, names, seen = [], [], []
+            for x in printed[i:]:
+                date = x[-1]["text"].strip() if _A_DATE.fullmatch(x[-1]["text"].strip()) and len(x) > 1 else None
+                label = " ".join(l["text"].strip() for l in (x[:-1] if date else x))
+                names += _tokens(label); seen += _tokens(date or "")
+                if names != name[:len(names)] or seen != want[:len(seen)]:
+                    break
+                if made and not date and label[:1].islower():          # a name goes on in a second line
+                    made[-1] = (f"{made[-1][0]} {label}", made[-1][1])
+                else:
+                    made.append((label, date))
+                if names == name:
+                    break
+            if names == name and seen == want and sum(d is not None for _, d in made) == len(dates):
+                out += [dict(r, label=n, reading_by_x=[dict(cell, raw=d) if d and k == full[0] else None for k in range(len(r["reading_by_x"]))]) for n, d in made]
+                flags.append(f"{len(dates)} dates read as one cell put back beside their names, as printed")
+                break
+        else:
+            out.append(r)
+    return out, flags
 
 
 def _heading_line_again(lines: list[dict]) -> bool:
