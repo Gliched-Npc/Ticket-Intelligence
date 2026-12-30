@@ -203,6 +203,8 @@ def test_every_lone_dash_has_one_sign_and_a_text_with_a_dash_stays():
 def test_plain_slips():
     assert A._plain_slips("IIl-health, HM Revenue& Customs") == "Ill-health, HM Revenue & Customs"
     assert A._plain_slips("Tonnes CO{2} e") == "Tonnes CO2e" and A._plain_slips(r"travel\(^{3,4}\)") == "travel³,⁴"
+    assert A._plain_slips("schemes⁵⁹,£7.7m; (the Fund).The fee; NWF⁹³are") == "schemes⁵⁹, £7.7m; (the Fund). The fee; NWF⁹³ are"
+    assert A._plain_slips("10 m² of roof, CO²e, £5,£6, f(x).y") == "10 m² of roof, CO²e, £5,£6, f(x).y"
     assert A._plain_slips(". Fees rose") == "• Fees rose" and A._plain_slips(".5 of it. Fees") == ".5 of it. Fees"
     assert A._plain_slips("World War II led R&D in Part III") == "World War II led R&D in Part III"
 

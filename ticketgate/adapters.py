@@ -1227,6 +1227,8 @@ def _plain_slips(text: str) -> str:
     text = re.sub(r"\\\(\^\{?([\d,]+)\}?\\\)", lambda m: m[1].translate(_RAISED), text)
     text = re.sub(r"(?<=[A-Z])\{(\d)\} ?", r"\1", text)                     # "CO{2} e"
     text = re.sub(r"^\. (?=['‘“\"]?[A-Z])", "• ", text)
+    text = re.sub(r"(?<=[a-z⁰¹²³⁴⁵⁶⁷⁸⁹)]),(?=[£$€]\d)|(?<=[a-z]\)[.,])(?=[A-Z][a-z])|(?<=[A-Za-z][⁰¹²³⁴⁵⁶⁷⁸⁹])(?=[a-z]{2})|(?<=[A-Za-z][⁰¹²³⁴⁵⁶⁷⁸⁹]{2})(?=[a-z]{2})",
+                  lambda m: m[0] + " ", text)                               # the space behind a comma, a full stop or a footnote mark
     return re.sub(r"(?<=[a-z])& (?=[A-Z])", " & ", re.sub(r"\bIIl(?![A-Z])", "Ill", text))
 
 
