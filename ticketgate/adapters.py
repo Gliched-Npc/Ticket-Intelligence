@@ -197,8 +197,15 @@ def xy_cut(items: list[tuple[list[float], object]], page_width: float, *, min_gu
     return rec(list(range(len(items))))[0]
 
 
-def _one_box_per_text(regions: list[dict]) -> list[dict]:
-    """Two text regions over the same lines (one paragraph found twice) are one: else its lines would be shared out between them."""
+def _one_box_per_text(regions: list[dict], lines: list[dict] = ()) -> list[dict]:
+    """Two text regions over the same lines (one paragraph found twice) are one: else its lines would be shared out between them.
+    Lines found both as text and as a heading are the heading, unless they end as a sentence does."""
+    def heading_too(r: dict) -> bool:
+        a = r["coordinate"]
+        same = [t for t in regions if t["label"] == "paragraph_title" and _box_overlap(a, t["coordinate"]) > 0.8 * max(_area(a), _area(t["coordinate"]))]
+        inside = [l["text"] for l in lines if _box_overlap(l["box"], a) > 0.5 * _area(l["box"])] if same else []
+        return bool(inside) and not re.search(r"[.:;,]$", inside[-1].strip())
+    regions = [r for r in regions if r["label"] != "text" or not heading_too(r)]
     out: list[dict] = []
     for r in sorted(regions, key=lambda r: -_area(r["coordinate"])):
         box = [float(v) for v in r["coordinate"]]
@@ -1609,7 +1616,7 @@ class FrozenRunAdapter:
             for t in tables_file["tables"]:
                 tables_meta[t["table_id"]] = t
 
-        regions = _one_box_per_text(regions)
+        regions = _one_box_per_text(regions, all_lines)
         assigned: dict[tuple, list[dict]] = {}
         for ln in all_lines:
             box = [float(v) for v in ln["box"]]

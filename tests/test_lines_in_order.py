@@ -54,3 +54,11 @@ def test_a_paragraph_found_twice_is_one_region():
         return {"label": label, "score": 0.5, "coordinate": list(box)}
     got = _one_box_per_text([region(10, 40, 400, 60), region(10, 10, 410, 100), region(10, 90, 400, 200), region(12, 12, 100, 30, label="paragraph_title")])
     assert [(r["label"], r["coordinate"]) for r in got] == [("text", [10, 90, 400, 200]), ("text", [10, 10, 410, 100]), ("paragraph_title", [12, 12, 100, 30])]
+
+
+def test_a_line_found_as_text_and_as_a_heading_is_the_heading():
+    from ticketgate.adapters import _one_box_per_text
+    both = [{"label": k, "score": s, "coordinate": [10, 10, 300, 30]} for k, s in (("text", 0.6), ("paragraph_title", 0.54))]
+    labels = lambda text: [r["label"] for r in _one_box_per_text(both, [{"text": text, "box": [12, 12, 290, 28]}])]
+    assert labels("Credit risk") == ["paragraph_title"]
+    assert labels("It has seven parts:") == ["text", "paragraph_title"]
