@@ -67,6 +67,7 @@ PROBLEM_FACTS_NO_CLAIM = ("the answer states facts but gives no claim for them: 
                           "and quote, or leave the statement out")
 FLAG_WRONG_SIZE = "the answer gives a table's number in another unit: status downgraded from answered to partly"
 WRONG_CURRENCY = "wrong currency"
+WRONG_SIGN = "lost minus sign"
 FLAG_NO_CLAIM = "no claim could be verified against its quote: downgraded to abstain"
 FLAG_DASH = "a cell printed as a dash or left empty is stated as a number or zero"
 FLAG_CONFLICT = "source conflict reported"
@@ -1399,6 +1400,67 @@ def _unsaid_currency(n: dict, text: str, printed: list[tuple], cited: dict) -> s
     return found.pop() if len(found) == 1 and found <= _CURRENCIES else None
 
 
+# Words that say an amount is owed, lost or taken off, so it needs no minus of its own.
+_MINUS_SAID = re.compile(
+    r"\b(?:minus|negative|liabilit\w+|debts?|ow(?:e[sd]?|ing)|deficits?|loss(?:es)?|lost|shortfalls?|overspen[dt]\w*|outflows?|"
+    r"decreas\w+|declin\w+|fell|fall(?:s|en|ing)?|dropp?\w*|reduc\w+|lower|less|fewer|shrank|contracted|"
+    r"write-?(?:offs?|downs?)|excess)\b", re.I)
+_NET_OF_DEBTS = re.compile(r"\bassets?\s+(?:less|minus|net\s+of)\s+(?:\w+\s+){0,2}(?:liabilit\w+|debts?)", re.I)
+# Words that say an amount is there to have: a minus amount cannot be one. "Transfers to reserves" and
+# "surplus on disposals" are flows, which a report may print in brackets only because they are taken off.
+_PLUS_SAID = re.compile(
+    r"\b(?:net\s+assets?|net\s+worth|assets?\s+(?:less|minus|net\s+of)|(?<!to )(?<!from )(?:total\s+)?reserves|"
+    r"(?:total|taxpayers['\u2019]?|shareholders['\u2019]?|owners['\u2019]?)\s+equity|(?:surplus|profits?)\b(?!\)?\s+(?:on|from)\b))", re.I)
+# "Surplus/(deficit)", "(increase)/decrease": the name itself says what an amount in brackets is.
+_TWO_WAY = re.compile(r"\w\s*/\s*\(([^()]+)\)|\(([^()]+)\)\s*/\s*\w")
+_AGREES = re.compile(r"\W*(?:yes|correct|(?:that|this|it|the\s+\w+)\s+is\s+(?:indeed\s+)?(?:correct|right|true))\b", re.I)
+_SENTENCE_END = re.compile(r"(?<=[.!?])\s+|\n+")
+
+
+def _sentence_at(text: str, pos: int) -> str:
+    start = max((m.end() for m in _SENTENCE_END.finditer(text) if m.end() <= pos), default=0)
+    m = _SENTENCE_END.search(text, pos)
+    return text[start:m.start() if m else len(text)]
+
+
+def _column_kind(column: str) -> str:
+    """A column's name without its year or date: this year's and last year's column hold the same kind of amount."""
+    return " ".join(w for w in re.findall(r"[^\W\d_]+", column.lower()) if w != "restated" and not re.fullmatch(_MONTH, w))
+
+
+def lost_minus(answer: str, claims: list[dict], chunks: dict) -> list[tuple[str, str, str]]:
+    """(number as said, as printed, row) for each cell found for a claim that holds a minus amount the text states as a plus.
+    Brackets are also how a report prints what it takes off (costs, debts, income in a table of costs), so a
+    bracket counts only when the answer calls the amount something to have, when the name of the row or column says
+    what brackets mean, or when the row has a plus amount for another year.
+    shortcut: English words only, and a word about another number in the same sentence counts; add words per language
+    when reports in other languages come in."""
+    cells = [(r["cell"], parse_operand(r["cell"]["stored"] or "")) for r in claims
+             if "cell" in r and "stored" in r["cell"]]
+    plus = {v.normalize() for _, v in cells if v is not None and v > 0}
+    said = [n for n in numbers_in(mask_non_quantities(answer)[0]) if n["value"] is not None]
+    out = []
+    for cell, v in cells:
+        if v is None or v >= 0 or abs(v).normalize() in plus:
+            continue
+        row = chunks[cell["chunk_id"]]
+        unit = unit_scale(cell["unit"]) if "unit" in cell else None
+        same = [n for n in said if n["value"] == abs(v) or unit and _is_cell_in_full(n, answer, [abs(v)], unit)]
+        around = [_sentence_at(answer, n["start"]) for n in same]
+        names = [x or y for name in (cell["row_label"] or "", cell["column"]) for x, y in _TWO_WAY.findall(name)]
+        in_brackets = {w.lower() for name in names for w in re.findall(r"[^\W\d_]{4,}", name)}
+        if not same or any(n["neg"] for n in same) or any(
+                _MINUS_SAID.search(t := _NET_OF_DEBTS.sub(" ", s)) or any(w in t.lower() for w in in_brackets) for s in around):
+            continue
+        other_years = [parse_operand(x["raw"] or "") for x in _cells(row) if _column_kind(x["column"]) == _column_kind(cell["column"])]
+        if "(" not in cell["stored"] or names or any(o is not None and o > 0 for o in other_years) \
+                or any(map(_PLUS_SAID.search, around)):
+            found = (_with_unit(answer, same[0]), cell["stored"], cell["row_label"])
+            if found not in out:
+                out.append(found)
+    return out
+
+
 def _is_page_count(n: dict, text: str, chunks: list[dict]) -> bool:
     """n is written as the page count of one of these chunks' attachment ("page 12 of 12", "a 12-page report")."""
     return any(A.page_count(ch) == n["value"] for ch in chunks) and (
@@ -2609,6 +2671,19 @@ def verify_answers(obj: dict, pack: A.Pack, prompt: str, *, reduced: set, fallba
         if wrong_currency and a["status"] == "answered":
             flags.append(f"{WRONG_CURRENCY}: status downgraded from answered to partly")
             a["status"] = "partly"
+        # also for an answer marked "abstain" or withheld: the repair call has to be told
+        wrote = a["answer"] or a["answer_model_text"]
+        found_claims = [r for k in a["asks"] for r in k["claims"]]
+        no_minus = lost_minus(wrote, found_claims, pack.chunks)
+        flags += [f'{WRONG_SIGN}: the answer states {said} but "{row}" is printed as {raw}' for said, raw, row in no_minus]
+        if _AGREES.match(wrote):              # "Yes, it was negative £5m" still agrees with "net assets of £5m"
+            agreed = lost_minus(q["quote"], found_claims, pack.chunks)
+            flags += [f'{WRONG_SIGN}: the answer agrees with {said} in the question but "{row}" is printed as {raw}'
+                      for said, raw, row in agreed]
+            no_minus += agreed
+        if no_minus and a["status"] == "answered":
+            flags.append(f"{WRONG_SIGN}: status downgraded from answered to partly")
+            a["status"] = "partly"
         a["numbers_unsupported"] = unsupported
         a["numbers_rounded"] = rounded
         a["numbers_not_checked"] = ignored
@@ -2686,6 +2761,9 @@ def verify_answers(obj: dict, pack: A.Pack, prompt: str, *, reduced: set, fallba
             a["answer"] += "\n\nUnit in the table: " + "; ".join(f"{x} is in {u}" for x, u in no_unit.items()) + "."
         if a["answer"] and no_currency and a["status"] != "abstain":
             a["answer"] += "\n\nCurrency in the source: " + "; ".join(f"{x} is in {u}" for x, u in no_currency.items()) + "."
+        if a["answer"] and no_minus:                 # first, so that nobody reads a wrong "yes" without it
+            a["answer"] = "Careful about plus and minus: " + "; ".join(_dedup_strs(
+                [f'"{row}" is printed as {raw}, which is a minus amount' for _, raw, row in no_minus])) + ".\n\n" + a["answer"]
         if a["answer"] and a["unsupported_asks"] and a["status"] != "abstain":
             a["answer"] += "\n\nNot supported by the cited evidence: " + "; ".join(
                 f"{k['ask_id']} {k['ask']}" + (" (only partly)" if k["status"] == "partly" else "")
@@ -2797,6 +2875,10 @@ def _build_repair_candidates(a: dict, calcs: list[dict], dv: list[str], flags: l
         if f.startswith(f"{WRONG_CURRENCY}: the answer states"):
             cands.append({"category": "wrong_currency", "ask_id": None, "citation": None, "detail": f,
                           "hint": "write the amount with the currency and size its source states"})
+        if f.startswith(f"{WRONG_SIGN}: the answer "):
+            cands.append({"category": "wrong_sign", "ask_id": None, "citation": None, "detail": f,
+                          "hint": "write the minus, or say what it is (a net liability, a deficit, a loss, a fall); "
+                                  "when the question gives it as a plus amount, begin with No and say what is printed"})
         if f in (FLAG_UNCITED, FLAG_NO_CLAIM):
             cands.append({"category": "status_downgrade", "ask_id": None, "citation": None, "detail": f, "hint": None})
     return cands

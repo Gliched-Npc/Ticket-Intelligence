@@ -205,7 +205,8 @@ def _actionable_verify_problems(a: dict) -> list[str]:
     if any(f.startswith(V.FLAG_LEAK) for f in a["flags"]):
         return []
     if a["model_status"] == "abstain" and a["status"] == "abstain" \
-            and not any(V.PROBLEM_FACTS_NO_CLAIM in k["problems"] for k in a["asks"]):
+            and not any(V.PROBLEM_FACTS_NO_CLAIM in k["problems"] for k in a["asks"]) \
+            and not any(f.startswith(V.WRONG_SIGN) for f in a["flags"]):
         return []
     probs: list[str] = []
     if "repair_candidates" in a and isinstance(a["repair_candidates"], list):
