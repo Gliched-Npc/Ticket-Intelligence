@@ -8,7 +8,7 @@ label_pass:  printed page labels from OCR, checked against neighbouring pages' o
 finalise_page: result.json, every piece marked with its source (text_layer / ocr),
   stage-1 and stage-2 readings both kept, with the escalation reason.
 """
-import pathlib, sys
+import pathlib, re, sys
 sys.path.insert(0, str(pathlib.Path(__file__).parent))
 import common as C
 import grid_place
@@ -40,7 +40,7 @@ def analyse_page(run, p):
         rules = T.head_rules(gray, t["box_upright_150"], min(ys) - 12) if ys else []
         tables.append({"head_rules": rules, "table_id": t["table_id"], "box_upright_150": t["box_upright_150"],
                        "word_extent_150": t["word_extent_150"], "layout_score": t["layout_score"],
-                       "title": title_of(title_like, regions, t["box_upright_150"]),
+                       "title": title_of(title_like, regions, t["box_upright_150"], w["lines"]),
                        "unit": unit, "source": "ocr", "rebuild": tb, "decision": dec})
         C.log_event(run, f"p{p} table {t['table_id']}: {dec['decision']}")
     out = {"page": p, "analysis_hash": C.analysis_hash(), "stage1_hash": s1["stage1_hash"], "finished": C.now_iso(),
@@ -53,7 +53,7 @@ def text_in(lines, box):
     return " ".join(l["text"] for l in sorted((l for l in lines if T.inside(l["box"], box)), key=lambda l: (l["box"][1], l["box"][0])))
 
 
-def title_of(titles, regions, box):
+def title_of(titles, regions, box, lines=()):
     """The table's title among the headings above it, nearest first. A heading over a side column of text names that column,
     not the wider table below; a sentence that leads to the table is only taken when there is nothing better."""
     def of_a_column(text):
@@ -66,7 +66,19 @@ def title_of(titles, regions, box):
     good = [t for src, t in titles if src != "layout:paragraph_title" or not of_a_column(t)]
     def sentence(t):
         return len(t.split()) > 20 or t.strip()[-1:] == ":" or t.strip()[-1:] == "." and len(t.split()) > 5           # "13. Derivatives" can come as "Derivatives 13."
-    return next((t for t in good if not sentence(t)), good[0] if good else None)
+    return whole_sentence(next((t for t in good if not sentence(t)), good[0] if good else None), lines, regions, box)
+
+
+def whole_sentence(title, lines, regions, box):
+    """A title that is only the last line of a paragraph above the table: the whole last sentence of that paragraph, or none
+    when the paragraph is a side column or its sentence goes on elsewhere."""
+    for r in regions if title else ():
+        c = r["coordinate"]
+        inside = sorted((l for l in lines if T.inside(l["box"], c)), key=lambda l: l["box"][1]) if r["label"] == "text" else []
+        if len(inside) > 1 and " ".join(inside[-1]["text"].split()) == " ".join(title.split()):
+            last = re.split(r"(?<=[.!?])\s+(?=[A-Z])", " ".join(l["text"].strip() for l in inside))[-1]
+            return last if last[-1] in ":." and c[2] - c[0] >= 0.6 * (box[2] - box[0]) else None
+    return title
 
 
 def label_pass(run, pages, n_pages):
@@ -142,6 +154,11 @@ def finalise_page(run, p, stage2_all=False):
                 "quality": "approximate, local model read"}))
         res["tables"] = []
         lines = C.read_json(C.page_dir(run, p) / "words.json")["lines"] if an["tables"] else []
+        gray = None
+        if an["tables"] and (C.page_dir(run, p) / "page150_upright.png").is_file():      # a text-layer page has none
+            import numpy as np
+            from PIL import Image
+            gray = np.asarray(Image.open(C.page_dir(run, p) / "page150_upright.png").convert("L"))
         for t in an["tables"]:
             tb = t["rebuild"]
             entry = {"table_id": t["table_id"], "source": "ocr", "unit": t["unit"], "title": t["title"],
@@ -163,7 +180,7 @@ def finalise_page(run, p, stage2_all=False):
                     raw = (C.page_dir(run, p) / s2["attempts"][s2["final_attempt"]]["raw_file"]).read_text(encoding="utf-8")
                     here = [l for l in lines if T.inside(l["box"], t["box_upright_150"])]
                     g = grid_place.unglue(max(T.otsl_grid(raw) or [[]], key=len), here)
-                    placed = grid_place.place(T.grid_reading(g), here)
+                    placed = grid_place.place(T.grid_reading(g), here, gray, t["box_upright_150"][2])
                     rows = placed["rows"]
                     leaf = tb.get("header_leaf_value_columns")
                     n_grid = max((len(r) for r in g), default=0)
@@ -181,7 +198,7 @@ def finalise_page(run, p, stage2_all=False):
                         "header_rows": head_n, "column_labels": s2_labels,
                         # the page itself is the judge where it can be; stage 1's column count only where the numbers were not found
                         "row_check": placed["wrong"] if placed["located"] >= 0.8 else T.grid_row_check(rows[head_n:], leaf) if leaf else None,
-                        "placed": {k: placed[k] for k in ("located", "moved", "added", "filled")},
+                        "placed": {k: placed[k] for k in ("located", "moved", "added", "filled", "dashes")},
                         "arithmetic": T.arithmetic(rows, s2_labels),
                         "rows": rows, "compare_with_stage1": compare(tb.get("rows", []), rows)}
             else:

@@ -695,7 +695,8 @@ def chunk_label_text(c: dict, *, has_chart_reading: bool = False) -> dict:
     if "row_label" in m:
         e["row"] = m["row_label"]
     if c["kind"] == "table_row" and "cells" in m:
-        e["cells"] = [{"column": x["column"], "value": x["raw"] if x["raw"] is not None else "[no value read]"}
+        e["cells"] = [{"column": x["column"], "value": x["raw"] if x["raw"] is not None else
+                       "[blank on the page]" if "kinds" in x and "empty" in x["kinds"] else "[no value read]"}
                       for x in m["cells"]]
     if c["quality_class"] in LOW_CONFIDENCE:
         e["warning"] = ("low-confidence table reading: the two machine readings of this table "

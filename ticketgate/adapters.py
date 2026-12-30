@@ -1110,6 +1110,12 @@ class NativeTextAdapter:
                        provenance=D.PROV_TEXT_LAYER, words=text.split(), table=table)
 
 
+def _named_by_first_row(r: D.Reading) -> str | None:
+    """A table without a title whose first row is one name and nothing else, the only such row: the name of what follows."""
+    names = [i for i, x in enumerate(r.rows) if x.label and all(c.raw is None for c in x.cells)]
+    return r.rows[0].label if names == [0] and len(r.rows) > 1 and D.AS_LINES not in r.flags else None
+
+
 def _title_tables(blocks: list[D.Block], size: float) -> None:
     """Title and unit of Docling's tables: its caption, else a one-line block just above the table, else the
     label header, where a title inside the table's box ends up. The lower part of a split table (key 'p0001-t001-2')
@@ -1172,6 +1178,11 @@ _CLASS_MAP_PREFIX = [
     ("unresolved: both fail", D.Q_FAILED),
     ("unresolved: both pass", D.Q_UNRESOLVED),   # becomes agreed if numbers are identical
 ]
+
+
+def _plain_slips(text: str) -> str:
+    """Two slips that no English word can be: "IIl" for "Ill" (one bar drawn three times), and "Revenue& Customs"."""
+    return re.sub(r"(?<=[a-z])& (?=[A-Z])", " & ", re.sub(r"\bIIl(?![A-Z])", "Ill", text))
 
 
 PRINT_OK = "every number checked against the drawn letters"
@@ -1502,7 +1513,7 @@ class FrozenRunAdapter:
             size = [float(v) for v in stage1["size_upright_150"]]
         else:
             size = [sizes_pt[phys - 1][0] * scale, sizes_pt[phys - 1][1] * scale]
-        ocr_lines = list(words["lines"]) if words is not None else []
+        ocr_lines = [dict(l, text=_plain_slips(l["text"])) for l in words["lines"]] if words is not None else []
         tl_lines = _text_layer_lines(tl["words"], scale, ocr_lines) if tl is not None else []
         all_lines = ocr_lines + tl_lines
         printed = res["printed_label"]
@@ -1628,6 +1639,8 @@ class FrozenRunAdapter:
                     _choose_part_reading(table, n, len(parts))
                 elif _heading_line_again(plines):
                     table.flags.append("the first heading line is printed again lower down: this may be more than one table, not split")
+                if len(parts) > 1:
+                    table.title = table.title or _named_by_first_row(table.readings[table.primary])
                 text = "\n".join(l["text"] for l in sorted(plines, key=lambda l: (l["box"][1], l["box"][0])))
                 blocks.append(D.Block(block_id=bid("t"), kind=D.KIND_TABLE, label="table", bbox=pbox,
                                       order=0, text=text, text_norm=D.clean_text(text),
@@ -1992,9 +2005,12 @@ def _fit_header_to_body(head: list[list], body_w: int) -> list[list]:
 def _row(r: dict, n_cols: int, *, stage: int) -> D.Row:
     cells: list[D.Cell] = []
     src = list(r["reading_by_x"]) + [None] * (n_cols - len(r["reading_by_x"]))
-    for c in src[:n_cols]:
+    blank = r["blank"] if "blank" in r else []       # nothing is printed there: seen on the page image
+    for k, c in enumerate(src[:n_cols]):
         if c is None:
-            cells.append(D.Cell(raw=None, kinds=["missing"], value=None))
+            cells.append(D.Cell(raw=None, kinds=["empty" if k in blank else "missing"], value=None))
+        elif c["kinds"] in (["dash_empty"], ["dash_mark"]) and c["raw"].lower() != "nil":    # one sign for every printed dash
+            cells.append(D.Cell(raw="-", kinds=list(c["kinds"]), value=None))
         else:
             cells.append(D.Cell(raw=c["raw"], kinds=list(c["kinds"]), value=c["value"]))
     flags = []

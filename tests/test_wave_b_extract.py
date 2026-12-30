@@ -579,3 +579,15 @@ def test_small_print_read_badly_is_read_again_at_double_size(monkeypatch):
     texts, box = after(0.95)
     assert texts == ["Trust Statement"] + ["appropriation account"] * 6 and box == [50, 150, 250, 162]
     assert after(0.71)[0][0] == "apprpriatin acount" and after(0.95, "account")[0][0] == "apprpriatin acount"     # no better; text lost
+
+
+def test_a_title_cut_out_of_a_paragraph_is_the_whole_last_sentence():
+    import analyse as A
+    ln = lambda text, y: {"text": text, "box": [100, y, 850, y + 18]}
+    lines = [ln("Fees rose this year. A summary of the fees that", 600), ln("were paid is as follows:", 625)]
+    regions = [{"label": "text", "coordinate": [95, 595, 860, 650], "text": ""}]
+    title = [("layout:line_above", "were paid is as follows:")]
+    assert A.title_of(title, regions, [100, 700, 900, 1000], lines) == "A summary of the fees that were paid is as follows:"
+    side = [{"label": "text", "coordinate": [95, 595, 400, 650], "text": ""}]          # the end of a side column names nothing
+    narrow = [dict(l, box=[100, l["box"][1], 390, l["box"][3]]) for l in lines]
+    assert A.title_of(title, side, [100, 700, 900, 1000], narrow) is None

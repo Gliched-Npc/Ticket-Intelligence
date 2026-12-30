@@ -5,6 +5,7 @@ from __future__ import annotations
 import pytest
 
 from ticketgate import adapters as A
+from ticketgate import chunking as C
 from ticketgate import docmodel as D
 from ticketgate import row_names as N
 
@@ -187,3 +188,16 @@ def test_a_diagram_drawn_as_a_table_keeps_every_line_as_printed():
                     ([("Member", "Role", "Term"), ("Ann", "Chair", "Open"), ("Bob", "Clerk", "Open")], 0)):
         r = _table([], [], [], [], rows, header_rows=n).readings["stage2"]
         assert D.AS_LINES not in r.flags and r.columns == list(rows[0][1:])
+
+
+def test_every_lone_dash_has_one_sign_and_a_text_with_a_dash_stays():
+    c = lambda raw, *kinds: {"raw": raw, "kinds": list(kinds), "value": None}
+    row = {"label": "Rail", "blank": [4], "reading_by_x": [c("一", "dash_empty"), c("", "dash_mark"), c("Chair – until 2031", "text", "dash_empty", "text", "year"), c("nil", "dash_empty"), None, None]}
+    r = A._row(row, 6, stage=2)
+    assert [x.raw for x in r.cells] == ["-", "-", "Chair – until 2031", "nil", None, None]
+    assert [C._cell_text(x) for x in r.cells[4:]] == ["[blank on the page]", "[no value read]"]
+
+
+def test_plain_slips():
+    assert A._plain_slips("IIl-health, HM Revenue& Customs") == "Ill-health, HM Revenue & Customs"
+    assert A._plain_slips("World War II led R&D in Part III") == "World War II led R&D in Part III"

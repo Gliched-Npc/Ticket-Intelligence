@@ -118,7 +118,7 @@ def _page_ref(page: D.Page) -> str:
 
 def _cell_text(cell: D.Cell) -> str:
     if cell.raw is None:
-        return "[no value read]"
+        return "[blank on the page]" if "empty" in cell.kinds else "[no value read]"
     if cell.raw == "":
         return "[" + "/".join(cell.kinds) + ", no text]" if cell.kinds else "[empty]"
     return cell.raw
@@ -434,7 +434,10 @@ def chart_chunk(ticket_id, part_id, part_sha, doc, page, block, heading_chain=No
         lines.append(f"Nearby caption: {ch['caption']}")
     else:
         lines.append("Nearby caption: none found")
-    if block.text.strip():
+    read = [l for l in ch["ocr_lines"] if re.search(r"[^\W_]", l["text"])] if "ocr_lines" in ch else []
+    if len(read) == 1 and block.label == "image" and read[0]["score"] < 0.7:       # windows of a house read as "64300"
+        lines.append(f"Read in the picture with low certainty, probably no text at all: {' '.join(block.text.split())}")
+    elif block.text.strip():
         lines.append("OCR text found inside the region (not interpreted, layout order not "
                      "guaranteed): " + " ".join(block.text.split()))
     return _mk(ticket_id, part_id, part_sha, f"{block.block_id}:chart", kind=K_CHART,

@@ -110,3 +110,34 @@ def test_words_glued_inside_a_printed_line_come_apart():
 def test_the_mark_of_a_footnote_comes_from_the_page():
     lines = [{"text": t, "box": [0, 40 * i, 90, 40 * i + 20]} for i, t in enumerate(["Rishi Sunak⁵²", "15–20³⁸", "Fees⁶⁹", "Total 7"])]
     assert G.unglue([["Rishi Sunak", "15-2038", "Fees\\(^{69}\\)", "Total 7"]], lines) == [["Rishi Sunak⁵²", "15–20³⁸", "Fees⁶⁹", "Total 7"]]
+
+
+def _drawn_on(lines, dashes=(), width=800, height=400):
+    """A page image with a block for every printed word and a short stroke for every dash (right edge, y)."""
+    import numpy as np
+    g = np.full((height, width), 255, np.uint8)
+    for l in lines:
+        x0, y0, x1, y1 = map(int, l["box"])
+        g[y0 + 3:y1 - 2, max(0, x0):x1] = 0
+    for x, y in dashes:
+        g[y:y + 2, x - 9:x] = 0
+    return g
+
+
+def test_open_cells_become_dashes_or_blanks_as_the_page_shows():
+    grid = [["Item", "2031", "2032", "2033", "Total"], ["Oslo", "4,100", "2,300", "1,000", "7,400"], ["Bergen", "3,200", "", "", "3,200"],
+            ["Molde", "710", "", "", "710"], ["Narvik", "640", "-", "", "640"], ["Bodo", "350", "", "", "350"]]
+    lines = _page([[c if c != "-" else "" for c in r] for r in grid], RIGHTS)
+    y = lambda i: 100 + 40 * i
+    gray = _drawn_on(lines, [(460, y(2)), (600, y(2)), (460, y(4)), (460, y(5))])
+    out = G.place(T.grid_reading(grid), lines, gray, 760)
+    got = {r["label"]: ([c["raw"] if c else None for c in r["reading_by_x"]], r["blank"] if "blank" in r else []) for r in out["rows"]}
+    assert got["Bergen"] == (["3,200", "-", "-", "3,200"], []) and out["dashes"] == 2
+    assert got["Molde"] == (["710", None, None, "710"], [1, 2])
+    assert got["Narvik"] == (["640", "-", None, "640"], [2])
+    assert got["Bodo"] == (["350", None, None, "350"], [])          # one dash for two open cells: not known which
+
+
+def test_a_footnote_mark_read_as_a_number_behind_a_name_is_raised_again():
+    lines = [_line("Ann Lee²²", 300, 100), _line("Flat 22", 300, 140)]
+    assert G.unglue([["Ann Lee 22", "Flat 22"]], lines) == [["Ann Lee²²", "Flat 22"]]

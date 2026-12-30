@@ -5,7 +5,8 @@ Each value is looked up on its printed line; the column it stands in is where mo
 place(rows, lines) -> {"rows", "moved", "wrong", "located", "added"}: rows with values put back under their own column, the
 rows that were changed, those whose values stand under other columns and could not be put back, the share of values found,
 the numbers it left out in a column it has ("filled"), and the headings the reader left out although the same heading stands again in that line ("Level 1 | Level 2 | Level 1 | Level 2").
-A row found on the page gets its height there ("y").
+A row found on the page gets its height there ("y"). With the page image, open cells between two found numbers become dashes
+when as many dashes are drawn there as cells are open ("dashes"), and are known to be blank when nothing is drawn (row["blank"]).
 """
 import re
 import statistics
@@ -190,8 +191,9 @@ def _left_out(rows, block, lines, h):
     return row, new, centre, next(rows[row]["reading_by_x"][k] for k, w in names if tuple(w) == want)
 
 
-def place(rows, lines):
-    """See the module text. rows: the second reader's grid; lines: the OCR lines inside the region."""
+def place(rows, lines, gray=None, right=None):
+    """See the module text. rows: the second reader's grid; lines: the OCR lines inside the region; gray, right: the page image
+    and where the table ends on it."""
     printed = _printed(lines)
     rows = [dict(r) for r in rows]
     want = [_values(r) for r in rows]
@@ -231,6 +233,54 @@ def place(rows, lines):
             out["added"].append({"row": rows[row]["row"], "column": k, "heading": name["raw"]})
         else:
             _place_block(rows, whole, out, {i: at[i][1] for i in whole})
+    out["dashes"] = _open_cells(rows, {i: x[0] for i, x in at.items()}, lines, gray, right) if gray is not None else 0
+    return out
+
+
+def _open_cells(rows, at, lines, gray, right):
+    """Sets the open cells of each row that the page shows as dashes, or as blank. Returns how many dashes were set."""
+    n = 0
+    for i, hit in at.items():
+        r, vals = rows[i], _values(rows[i])
+        if len(vals) != len(hit) or any(v != _norm(t["text"]) for (_, v), (_, t) in zip(vals, hit)):
+            continue
+        cells, boxes = r["reading_by_x"], [t["box"] for _, t in hit]
+        y0, y1 = statistics.median(b[1] for b in boxes), statistics.median(b[3] for b in boxes)
+        names = [l["box"][2] for l in lines if l["box"][1] < y1 and l["box"][3] > y0 and l["box"][2] <= boxes[0][0] and re.search(r"[^\W\d_]{2}", l["text"])]
+        ends = [(-1, max(names))] if names else []
+        ends += [(k, b) for (k, _), b in zip(vals, boxes)] + [(len(cells), right)]
+        for (a, left), (b, r1) in zip(ends, ends[1:]):
+            free = [k for k in range(a + 1, b) if cells[k] is None or cells[k]["kinds"] == ["dash_empty"]]
+            none = [k for k in free if cells[k] is None]
+            if not none or len(free) != b - a - 1:
+                continue
+            marks = _drawn(gray, left if a < 0 else left[2], r1 if b == len(cells) else r1[0], y0, y1)
+            if marks is not None and len(marks) == len(free) - len(none):      # every drawn dash was read
+                r["blank"] = [*(r["blank"] if "blank" in r else []), *none]
+            elif marks is not None and len(marks) == len(free):
+                for k in none:
+                    cells[k] = {"raw": "-", "kinds": ["dash_empty"], "value": None, "dec": 0, "source": "ink"}
+                    n += 1
+    return n
+
+
+def _drawn(gray, x0, x1, y0, y1):
+    """The dashes drawn between x0 and x1 on the line y0..y1, left to right; None when something else is printed there."""
+    h, m = y1 - y0, (y0 + y1) / 2
+    ink = gray[max(0, int(m - 0.4 * h)):int(m + 0.4 * h) + 1, max(0, int(x0 + 0.15 * h)):max(0, int(x1 - 0.15 * h))] < 128
+    if not ink.size:
+        return None
+    ink = ink & (ink.mean(axis=0) <= 0.8)            # a drawn upright line between two columns
+    out, start, last = [], None, None
+    for x in [*ink.any(axis=0).nonzero()[0].tolist(), None]:
+        if start is not None and (x is None or x - last > 0.3 * h):
+            ys = ink[:, start:last + 1].any(axis=1).nonzero()[0]
+            if last - start + 1 > 1.5 * h or last - start + 1 < 0.2 * h or ys[-1] - ys[0] + 1 > 0.3 * h:
+                return None
+            out.append((start, last))
+            start = None
+        if x is not None:
+            start, last = x if start is None else start, x
     return out
 
 
@@ -309,6 +359,14 @@ def unglue(grid, lines):
     for w in known:                                                        # the mark of a footnote, which the table model takes for a digit or leaves out
         if re.search("[⁰¹²³⁴⁵⁶⁷⁸⁹]", w):
             pairs.update({x: w for x in (re.sub("[⁰¹²³⁴⁵⁶⁷⁸⁹]", "", w), unicodedata.normalize("NFKC", w)) if x and x not in known})
+    apart = {}                                                             # the same mark read as a number of its own: "Ann Lee 22"
+    for w in known:
+        if m := re.fullmatch("([^⁰¹²³⁴⁵⁶⁷⁸⁹]*[^\\W\\d_⁰¹²³⁴⁵⁶⁷⁸⁹][^⁰¹²³⁴⁵⁶⁷⁸⁹]*)([⁰¹²³⁴⁵⁶⁷⁸⁹]+)", w):
+            v = f"{m[1]} {unicodedata.normalize('NFKC', m[2])}"
+            if not any(v in " ".join(ws) for ws, _ in text):
+                apart[v] = w
     plain = lambda w: re.sub(r"\\\(\^\{?(\d+)\}?\\\)", r"\1", w).replace("’", "'").replace("–", "-")
     pairs = {plain(k): v for k, v in pairs.items()}
+    if apart:
+        grid = [[re.sub(r"(?<!\S)(?:" + "|".join(map(re.escape, apart)) + r")(?!\S)", lambda m: apart[m[0]], c) for c in r] for r in grid]
     return [[" ".join(pairs[plain(w)] if plain(w) in pairs else w for w in re.sub(r"\s+(?=\\\(\^)", "", c).split(" ")) for c in r] for r in grid]

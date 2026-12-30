@@ -44,6 +44,8 @@ def outer_names(columns: list[str | None], label_header: str | None, rows: list[
     for r, c, label in zip(rows, names, labels):
         now = label if c is not None and label else now if c is None or spans_rows else ""
         r["label"], r["reading_by_x"] = _named(c["raw"] if c is not None else label, now), r["reading_by_x"][1:]
+        if "blank" in r:
+            r["blank"] = [k - 1 for k in r["blank"] if k]
     del columns[0]
     return True
 
