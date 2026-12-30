@@ -92,3 +92,10 @@ def test_two_words_run_together_at_a_line_end_are_written_apart():
     assert A._words_as_printed(named, printed("Community in liquidation")) == ["liquidation"] and named.rows[0].label == "Community in liquidation"
     assert A._words_as_printed(reading(("Community", "7", "8")), printed("community COMMUNITY")) == []
     assert A._words_as_printed(reading(("Community", "7", "8")), printed("community", spelled=False)) == []
+
+
+def test_the_words_of_a_text_layer_are_the_printed_ones():
+    lines = [{"text": t, "score": 1.0, "source": "text_layer"} for t in PAGE]
+    good = [reading(("Cash", "41", "2"))]
+    assert A._against_print(good[0], lines) is not None
+    assert A._against_print(good[0], [*lines, {"text": "Misc 7", "score": 0.5, "source": "ocr"}]) is None      # one line is not sure

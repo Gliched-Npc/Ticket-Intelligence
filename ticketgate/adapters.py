@@ -1317,7 +1317,7 @@ def _plain_slips(text: str) -> str:
     return re.sub(r"(?<=[a-z])& (?=[A-Z])", " & ", re.sub(r"\bIIl(?![A-Z])", "Ill", text))
 
 
-PRINT_OK = "every number checked against the drawn letters"
+PRINT_OK = "every number checked against the print"
 _NUMBER = re.compile(r"([(\-]?)[£$€]?(\d+(?:[.,]\d+)*)")
 
 
@@ -1329,9 +1329,10 @@ def _numbers(texts) -> Counter:
 
 def _against_print(r: D.Reading, lines: list[dict]) -> tuple[Counter, Counter] | None:
     """(printed numbers the reading does not have, numbers of its cells that are not printed), where the letters' outlines
-    say for certain what is printed; None where they do not."""
+    or the text layer say for certain what is printed; None where they do not."""
+    known = lambda l: "spelled" in l or "source" in l and l["source"] == "text_layer"
     lines = [l for l in lines if any(ch.isdigit() for ch in l["text"])]
-    if not lines or not all("spelled" in l or l["score"] >= 0.95 for l in lines) or not any("spelled" in l for l in lines):
+    if not lines or not all(known(l) or l["score"] >= 0.95 for l in lines) or not any(map(known, lines)):
         return None
     printed = _numbers(l["text"] for l in lines)
     cells = _numbers(c.raw for x in r.rows for c in x.cells)
@@ -2030,7 +2031,7 @@ class FrozenRunAdapter:
                     + [f"in this reading, not printed: {', '.join(sorted(off[1].elements()))}"] * bool(off[1])
         other = next((k for k in readings if k != primary), None)
         if other and PRINT_OK in readings[other].flags and any("not printed" in f or "not in this reading" in f for f in readings[primary].flags) \
-                and readings[other].arithmetic != "FAIL" and readings[other].headers_complete \
+                and readings[other].arithmetic != "FAIL" and readings[other].headers_complete and len(readings[other].columns) >= len(readings[primary].columns) \
                 and all(r.label.strip() for r in readings[other].rows if any(c.raw for c in r.cells)):
             primary = selected = other           # the only one of the two that has the printed numbers
             q = D.Q_STAGE1_SELECTED if other == "stage1" else D.Q_STAGE2_SELECTED
