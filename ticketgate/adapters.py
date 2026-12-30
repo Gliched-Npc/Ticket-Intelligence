@@ -1563,6 +1563,7 @@ class FrozenRunAdapter:
         ocr_lines = [dict(l, text=_plain_slips(l["text"])) for l in words["lines"]] if words is not None else []
         tl_lines = _text_layer_lines(tl["words"], scale, ocr_lines) if tl is not None else []
         all_lines = ocr_lines + tl_lines
+        SN.units_again(all_lines)                       # before the words are counted
         printed = res["printed_label"]
         orientation = res["ocr"]["orientation"] if "ocr" in res else None
         page = D.Page(physical=phys, printed=None if printed is None else str(printed),
@@ -1600,7 +1601,6 @@ class FrozenRunAdapter:
             for t in tables_file["tables"]:
                 tables_meta[t["table_id"]] = t
 
-        SN.units_again(all_lines)
         regions = _one_box_per_text(regions)
         assigned: dict[tuple, list[dict]] = {}
         for ln in all_lines:
