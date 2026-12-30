@@ -412,6 +412,7 @@ class _Seg:
     bottom: float
     size: float
     line: int = -1          # baseline number (words only)
+    bold: bool = False      # the name of its font says so
 
 
 @dataclass
@@ -665,7 +666,7 @@ class NativeTextAdapter:
             scale = abs(m.a * m.d - m.b * m.c) ** 0.5 \
                 if pdfium_c.FPDFText_GetMatrix(tp.raw, i, ctypes.byref(m)) else 1.0
             size = float(pdfium_c.FPDFText_GetFontSize(tp.raw, i)) * scale or (bottom - top)
-            chars.append((ch, l, r, top, bottom, size, i))
+            chars.append((ch, l, r, top, bottom, size, i, self._bold(tp, i, pdfium_c)))
         chars.sort(key=lambda c: (c[4], c[1]))
         groups: list[list] = []
         for c in chars:
@@ -690,11 +691,17 @@ class NativeTextAdapter:
         return words
 
     @staticmethod
+    def _bold(tp, i: int, pdfium_c) -> bool:
+        name, flags = ctypes.create_string_buffer(128), ctypes.c_int()
+        pdfium_c.FPDFText_GetFontInfo(tp.raw, i, name, 128, flags)
+        return b"bold" in name.value.lower()
+
+    @staticmethod
     def _seg(buf, line: int) -> _Seg:
         return _Seg(text="".join(c[0] for c in buf), x0=min(c[1] for c in buf),
                     x1=max(c[2] for c in buf), top=min(c[3] for c in buf),
                     bottom=max(c[4] for c in buf), size=statistics.median(c[5] for c in buf),
-                    line=line)
+                    line=line, bold=all(c[7] for c in buf))
 
     def _line(self, words: list[_Seg]) -> _Line:
         """Words of one baseline -> segments split at wide gaps."""
@@ -714,7 +721,7 @@ class NativeTextAdapter:
     def _join(ws: list[_Seg]) -> _Seg:
         return _Seg(text=" ".join(x.text for x in ws), x0=min(x.x0 for x in ws), x1=max(x.x1 for x in ws),
                     top=min(x.top for x in ws), bottom=max(x.bottom for x in ws),
-                    size=statistics.median(x.size for x in ws), line=ws[0].line)
+                    size=statistics.median(x.size for x in ws), line=ws[0].line, bold=all(x.bold for x in ws))
 
     # -- page: XY-cut leaves -> lines -> blocks ---------------------------------
     def _page_blocks(self, page_no: int, words: list[_Seg], figs: list[list[float]],
@@ -747,7 +754,8 @@ class NativeTextAdapter:
             else:
                 fig_words[k].append(wd)
         # tables are set in smaller print: beside them the body text itself would pass for headings
-        running = statistics.median(x.size for x in flow) if len(flow) >= MIN_RUNNING_WORDS else 0.0
+        plain = [x.size for x in flow if not x.bold]
+        running = statistics.median(plain) if len(plain) >= MIN_RUNNING_WORDS else 0.0
         items = [([wd.x0, wd.top, wd.x1, wd.bottom], wd.line) for wd in flow] + \
                 [(list(f), None) for f in figs] + [(list(tb["bbox"]), None) for tb in tables or []]
         leaves = xy_cut(items, page_w, min_gutter=1.0 * body, min_vgap=0.5 * body,
@@ -910,13 +918,16 @@ class NativeTextAdapter:
                 counter: list[int], spacing_tables: bool = True, running: float = 0.0) -> list[D.Block]:
         """Blocks of one reading-order leaf; body is the page's body size and
         counter the page's block number, so ids run on across leaves. running: the size of the text outside
-        the tables; a heading is larger than that too."""
+        the tables; a heading is larger than that too, or bold."""
         if not lines:
             return []
         blocks: list[D.Block] = []
         run_end = _table_run_end if spacing_tables else (lambda _lines, k: k)
         i = 0
-        large = max(self.heading_ratio * body, 1.05 * running)
+
+        def large(ln: _Line) -> bool:
+            return ln.size >= self.heading_ratio * body and (
+                ln.size >= 1.05 * running or all(s.bold for s in ln.segs))
         inherit: list[_Line] = []     # header lines of the statement so far: a later piece of it has the same columns
 
         def bid() -> str:
@@ -969,9 +980,9 @@ class NativeTextAdapter:
                 i = j
                 continue
             # heading: larger font than the body text
-            if ln.size >= large:
+            if large(ln):
                 k = i + 1
-                while k < len(lines) and lines[k].size >= large \
+                while k < len(lines) and large(lines[k]) \
                         and len(lines[k].segs) < 3:
                     k += 1
                 blocks.append(self._text_block(bid(), D.KIND_HEADING, "large_font", lines[i:k]))
@@ -985,7 +996,7 @@ class NativeTextAdapter:
                 gap = nxt.top - lines[k - 1].bottom
                 if run_end(lines, k) - k >= 2:
                     break
-                if nxt.size >= large:
+                if large(nxt):
                     break
                 if gap > 0.8 * max(lines[k - 1].size, 1.0):
                     break
