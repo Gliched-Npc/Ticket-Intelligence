@@ -678,7 +678,7 @@ def to_reading(table: dict, page_words: set[str], reader: str, lines: list[list[
     if any(sum(_heading_again(header[k], row[k]) for k in under) >= 2 for row in body):
         doubts.append("the headings are printed again lower down; the rows below may belong to another period")
     columns = [header[k] for k in value_cols]
-    cores = {_core(w) for w in page_words}
+    cores = {_core(D.clean_text(w)) for w in page_words}
     printed = [[_plain(t) for t in ln] for ln in lines or []]
 
     def glued(t: str) -> bool:

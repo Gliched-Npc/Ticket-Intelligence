@@ -23,7 +23,7 @@ import json
 import math
 import re
 import unicodedata
-from dataclasses import asdict, dataclass, field, replace
+from dataclasses import asdict, dataclass, field, fields, is_dataclass, replace
 
 KIND_HEADING = "heading"
 KIND_PARAGRAPH = "paragraph"
@@ -218,6 +218,52 @@ class Document:
         for p in self.pages:
             for b in p.blocks:
                 yield p, b
+
+
+# what PDF readers give for the hyphen a word is broken with at the end of a line: U+FFFE, U+0002 or the soft hyphen
+HIDDEN_HYPHEN = "\ufffe\x02\u00ad"
+_BROKEN_WORD = re.compile(rf"([^\W_]+)([{HIDDEN_HYPHEN}]\s*|-\s+)([^\W_]+)")
+
+
+def show_hidden_hyphens(doc: Document) -> None:
+    """Hidden hyphens written out. How the word is spelled is taken from the rest of the document: "long-term" or
+    "international"; a word printed nowhere else keeps its hyphen, as on the page. Block.words stay as read."""
+    texts = [b.text for _, b in doc.blocks()]
+    if not any(ch in t for t in texts for ch in HIDDEN_HYPHEN):
+        return
+
+    def hidden(sep: str) -> bool:
+        return any(ch in sep for ch in HIDDEN_HYPHEN)
+    whole = {w for t in texts for w in re.findall(
+        r"[^\W_]+(?:-[^\W_]+)*", _BROKEN_WORD.sub(lambda m: " " if hidden(m[2]) else m[0], t).lower())}
+
+    def fix(x, stems: set[str]):
+        """stems: a table reader writes the break as "Interna- tional"; these first parts are known to be broken there."""
+        if isinstance(x, str):
+            def word(m) -> str:
+                a, sep, b = m.groups()
+                if not hidden(sep) and a.lower() not in stems:
+                    return m[0]
+                one = (a + b).lower() in whole and f"{a}-{b}".lower() not in whole
+                return a + b if one else f"{a}-{b}"
+            return re.sub(f"[{HIDDEN_HYPHEN}]", "-", _BROKEN_WORD.sub(word, x))
+        if isinstance(x, list):
+            return [fix(v, stems) for v in x]
+        if isinstance(x, dict):
+            return {k: fix(v, stems) for k, v in x.items()}
+        if is_dataclass(x):
+            for f in fields(x):
+                setattr(x, f.name, fix(getattr(x, f.name), stems))
+        return x
+    for p in doc.pages:
+        for b in p.blocks:
+            if b.table is not None:
+                # its text runs across the columns: the next word there is another cell's
+                b.table = fix(b.table, {w[:-1].lower() for w in b.words if w[-1] in HIDDEN_HYPHEN})
+                b.text, b.text_norm = (re.sub(f"[{HIDDEN_HYPHEN}]", "-", t) for t in (b.text, b.text_norm))
+            else:
+                b.text, b.text_norm, b.chart = fix(b.text, set()), fix(b.text_norm, set()), fix(b.chart, set())
+        p.visual = fix(p.visual, set())
 
 
 def canonical_json(obj) -> str:

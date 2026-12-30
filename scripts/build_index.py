@@ -188,6 +188,8 @@ def main() -> int:
                         del data
                         continue
                 del data
+                D.show_hidden_hyphens(doc)
+                A.number_pages(doc)
                 documents.append((p.part_id, R.document_id(args.ticket, p.part_id, doc.model_sha256()), doc))
             elif p.part_id in read_parts:
                 data = store.fetch_released_part(conn, args.user, args.ticket, p.part_id)
