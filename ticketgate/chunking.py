@@ -636,7 +636,8 @@ def visual_chunks(ticket_id, part_id, part_sha, doc, page, charts: list[Chunk]) 
 
 CHART_NOTE = ("names and numbers found on the page; which number belongs to which name was read by a local model and "
               "held against positions and colours")
-MEASURED_NOTE = "no number is printed at the bars or lines: measured against the scale of the chart, approximate"
+MEASURED_NOTE = ("approximate, not exact, because no number is printed at the bars or lines: "
+                 "each value is read from where its bar or line stands against the scale of the chart")
 
 
 def chart_values_chunk(ticket_id, part_id, part_sha, doc, page, block, chart: Chunk, heading_chain=None) -> Chunk | None:
@@ -663,7 +664,8 @@ def chart_values_chunk(ticket_id, part_id, part_sha, doc, page, block, chart: Ch
     for r in m["rows"]:
         # one name that the colours do not confirm is settled by the others; two are not
         open_ = [s for s, v in zip(m["series"], r["values"]) if v is not None and not v["sure"]]
-        got = [f"{s} = {v['text']}" if several else v["text"] for s, v in zip(m["series"], r["values"]) if v is not None and v["how"] != "not found"]
+        said = lambda v: re.sub("^about ", "approximately ", v["text"]) if v["how"] == "measured" else v["text"]
+        got = [f"{s} = {said(v)}" if several else said(v) for s, v in zip(m["series"], r["values"]) if v is not None and v["how"] != "not found"]
         gone = [s for s, v in zip(m["series"], r["values"]) if v is not None and v["how"] == "not found"]
         ln = f"{r['name']}: " + ("; ".join(got) or "no value read")
         if r["beside"]:

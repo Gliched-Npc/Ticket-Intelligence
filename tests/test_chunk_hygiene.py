@@ -166,4 +166,4 @@ def test_the_name_up_the_side_of_a_chart_says_what_its_values_are():
     doc = _doc([[b]])
     chart = C.chart_chunk("t" * 8, "p" * 8, "s" * 64, doc, doc.pages[0], b)
     text = C.chart_values_chunk("t" * 8, "p" * 8, "s" * 64, doc, doc.pages[0], b, chart).text
-    assert "The values are: Income (£m)" in text and "2031: about 5" in text
+    assert "The values are: Income (£m)" in text and "2031: approximately 5" in text and "approximate, not exact, because no number is printed" in text
