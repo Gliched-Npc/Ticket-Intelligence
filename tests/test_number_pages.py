@@ -29,5 +29,12 @@ def test_a_spread_prints_two_pages():
     assert _labels(spreads, size=(1200, 800), printed="3") == ["8-9", "10-11", "12-13", "14-15", "16-17"]
 
 
+def test_a_spread_without_a_number_is_inferred_and_the_wrong_single_one_goes():
+    spreads = [f"{n}\n{n + 1}" for n in range(0, 14, 2)]
+    spreads[0] = spreads[3] = "Harbour"
+    got = _labels(spreads, size=(1200, 800), printed="7")
+    assert got[3] == "6-7" and got[0] is None
+
+
 def test_a_label_read_before_stays():
     assert _labels([f"{n} Harbour" for n in range(5, 10)], printed="iv") == ["iv"] * 5

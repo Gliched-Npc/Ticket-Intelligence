@@ -591,11 +591,22 @@ class NativeTextAdapter:
         pdf = pdfium.PdfDocument(pdf_bytes)
         pages: list[D.Page] = []
         try:
+            read, plain = [], []             # the words of every page; sizes of the document's words outside tables
+            for i in range(len(pdf)):
+                page = pdf[i]
+                tp = page.get_textpage()
+                read.append(self._words(page, tp, pdfium_c))
+                boxes = [tb["bbox"] for tb in tables[1][i + 1]] if tables and i + 1 in tables[1] else []
+                plain += [x.size for x in read[-1] if not x.bold
+                          and not any(_inside(((x.x0 + x.x1) / 2, (x.top + x.bottom) / 2), box, pad=1.0) for box in boxes)]
+                tp.close()
+                page.close()
+            usual = statistics.median(plain) if plain else 0.0
             for i in range(len(pdf)):
                 page = pdf[i]
                 w, h = page.get_size()
                 tp = page.get_textpage()
-                words = self._words(page, tp, pdfium_c)
+                words = read[i]
                 n_chars = tp.count_chars()
                 # As the screen routes pages: little text needs OCR only with an image to OCR. Without
                 # one the page is read from its text layer (a divider title) or is blank; much drawing
@@ -622,7 +633,7 @@ class NativeTextAdapter:
                     figs = self._figures(page, pdfium_c, w, h, pg)
                     page_tables = None if tables is None else tables[1][i + 1] if i + 1 in tables[1] else []
                     pg.blocks = self._page_blocks(i + 1, words, figs, w, page_tables, tables[0] if tables else None,
-                                                  _drawn(page, pdfium_c) if page_tables else None)
+                                                  _drawn(page, pdfium_c) if page_tables else None, usual)
                     _attach_captions(pg.blocks, [w, h])
                 else:
                     pg.blank = True
@@ -726,7 +737,8 @@ class NativeTextAdapter:
     # -- page: XY-cut leaves -> lines -> blocks ---------------------------------
     def _page_blocks(self, page_no: int, words: list[_Seg], figs: list[list[float]],
                      page_w: float, tables: list[dict] | None = None, reader: str | None = None,
-                     drawn: tuple[list, list] | None = None) -> list[D.Block]:
+                     drawn: tuple[list, list] | None = None, usual: float = float("inf")) -> list[D.Block]:
+        """usual: the size of the document's running text; the words of a page of tables may be headings only."""
         if not words and not figs:
             return []
         page_words = {x.text for x in words}
@@ -755,7 +767,7 @@ class NativeTextAdapter:
                 fig_words[k].append(wd)
         # tables are set in smaller print: beside them the body text itself would pass for headings
         plain = [x.size for x in flow if not x.bold]
-        running = statistics.median(plain) if len(plain) >= MIN_RUNNING_WORDS else 0.0
+        running = min(usual, statistics.median(plain)) if len(plain) >= MIN_RUNNING_WORDS else 0.0
         items = [([wd.x0, wd.top, wd.x1, wd.bottom], wd.line) for wd in flow] + \
                 [(list(f), None) for f in figs] + [(list(tb["bbox"]), None) for tb in tables or []]
         leaves = xy_cut(items, page_w, min_gutter=1.0 * body, min_vgap=0.5 * body,
@@ -1258,10 +1270,18 @@ def number_pages(doc: D.Document) -> None:
             best = max(found, default=(0, 0))
             if best[0] < SAME_COUNT or sum(c == best[0] for c, _ in found) > 1:
                 continue
-            if two or p.printed is None:
+            if (two or p.printed is None) and best[1] > 0:
                 p.printed = f"{best[1]}-{best[1] + 1}" if two else str(best[1])
                 p.printed_source = f"number in the header or footer; {best[0]} pages around it count on with it"
             break
+        else:
+            # a spread that prints no number of its own: the spreads around it say which two it is
+            due = Counter(n + 2 * (p.physical - q) for q in range(p.physical - NEAR_PAGES, p.physical + NEAR_PAGES + 1) if wide and q in seen
+                          for n in seen[q] if n + 1 in seen[q])
+            n, votes = max(due.items(), key=lambda x: x[1], default=(0, 0))
+            if votes >= SAME_COUNT:
+                p.printed = f"{n}-{n + 1}" if n > 0 else None
+                p.printed_source = f"not printed here; inferred from {votes} spreads around it" if n > 0 else None
 
 
 # ---------------------------------------------------------------------------
