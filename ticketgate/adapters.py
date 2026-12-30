@@ -1110,6 +1110,44 @@ class NativeTextAdapter:
                        provenance=D.PROV_TEXT_LAYER, words=text.split(), table=table)
 
 
+_CUT = re.compile(r"(?:\b(?:and|or|of|the|for|to|in|on|as|with|by|from|at)|:)$")
+_NUMBERED = re.compile(r"(\d{1,2})\. [A-Z]")
+
+
+def _whole_headings(blocks: list[D.Block]) -> list[D.Block]:
+    """Headings the layout saw in part: "Recruitment and", whose second line went to the text below, and "2. Ann Lee" where
+    "1. Bo Dahl" and "3. Cy Fox", printed the same, were left as text."""
+    height = lambda b: (b.bbox[3] - b.bbox[1]) / (b.text.count("\n") + 1)
+    short = lambda b: b.kind == D.KIND_PARAGRAPH and b.bbox and len(b.text.split()) <= 16 and b.text.count("\n") < 4 \
+        and not re.search(r"[.;,]$", b.text.strip()) and not re.match(r"\W*[•·●▪◦]", b.text)
+    alike = lambda a, b: 0.7 <= height(a) / height(b) <= 1.4
+    out: list[D.Block] = []
+    for b in blocks:
+        h = out[-1] if out else None
+        if h is not None and h.kind == D.KIND_HEADING and h.label == "paragraph_title" and h.bbox and _CUT.search(h.text.strip()) and short(b) \
+                and alike(h, b) and abs(b.bbox[0] - h.bbox[0]) <= 0.6 * height(h) and -0.5 * height(h) <= b.bbox[1] - h.bbox[3] <= 0.6 * height(h):
+            text = h.text.strip() + "\n" + b.text.strip()
+            out[-1] = replace(h, text=text, text_norm=D.clean_text(text), words=[*h.words, *b.words],
+                              bbox=[min(h.bbox[0], b.bbox[0]), h.bbox[1], max(h.bbox[2], b.bbox[2]), b.bbox[3]])
+        else:
+            out.append(b)
+    def named(i: int) -> int | None:
+        """The number of a short numbered line that has a text of its own below it."""
+        m = _NUMBERED.match(out[i].text) if short(out[i]) else None
+        return int(m[1]) if m and i + 1 < len(out) and out[i + 1].kind == D.KIND_PARAGRAPH and not _NUMBERED.match(out[i + 1].text) else None
+    seen = {int(m[1]): b for b in out if b.kind == D.KIND_HEADING and b.bbox and (m := _NUMBERED.match(b.text))}
+    lone = {n: b for i, b in enumerate(out) if (n := named(i)) is not None}
+    if not seen and len(lone) > 2 and sorted(lone) == list(range(min(lone), max(lone) + 1)):      # 4., 5., 6., each with its text
+        seen = {min(lone): lone[min(lone)]}
+    todo = True
+    while seen and todo:
+        todo = [(i, n) for i in range(len(out)) if (n := named(i)) is not None
+                and any(k in seen and alike(seen[k], out[i]) for k in (n - 1, n, n + 1)) and (n not in seen or seen[n] is out[i])]
+        for i, n in todo:
+            out[i] = seen[n] = replace(out[i], kind=D.KIND_HEADING, label="paragraph_title")
+    return out
+
+
 def _named_by_first_row(r: D.Reading) -> str | None:
     """A table without a title whose first row is one name and nothing else, the only such row: the name of what follows."""
     names = [i for i, x in enumerate(r.rows) if x.label and all(c.raw is None for c in x.cells)]
@@ -1674,6 +1712,7 @@ class FrozenRunAdapter:
         page.notes += _letters_unsure([l for ls in assigned.values() for l in ls], self._known_words())
         reading_order(blocks, size[0])
         blocks = _large_lines(blocks, *([l for (what, _), ls in assigned.items() if what in w for l in ls] for w in (("region", "none"), ("chart",))), size[1])
+        blocks = _whole_headings(blocks)
         _attach_captions(blocks, size)
         page.blocks = blocks
         if not blocks:

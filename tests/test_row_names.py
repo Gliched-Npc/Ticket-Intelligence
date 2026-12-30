@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from dataclasses import replace
+
 import pytest
 
 from ticketgate import adapters as A
@@ -201,3 +203,26 @@ def test_every_lone_dash_has_one_sign_and_a_text_with_a_dash_stays():
 def test_plain_slips():
     assert A._plain_slips("IIl-health, HM Revenue& Customs") == "Ill-health, HM Revenue & Customs"
     assert A._plain_slips("World War II led R&D in Part III") == "World War II led R&D in Part III"
+
+
+def _block(kind, text, x, y, label="text", h=20):
+    n = text.count("\n") + 1
+    return D.Block(block_id=f"b{x}-{y}", kind=kind, label=label, bbox=[x, y, x + 200, y + h * n], order=0, text=text, text_norm=text, provenance=D.PROV_OCR, words=[])
+
+
+def test_a_heading_cut_after_a_joining_word_gets_its_second_line():
+    head, body = _block(D.KIND_HEADING, "Hiring and", 100, 100, "paragraph_title"), _block(D.KIND_PARAGRAPH, "We hired nine people.\nAll of them stayed.", 100, 160)
+    got = A._whole_headings([head, _block(D.KIND_PARAGRAPH, "Growing the team", 100, 122), body])
+    assert [(b.kind, b.text) for b in got] == [(D.KIND_HEADING, "Hiring and\nGrowing the team"), (body.kind, body.text)]
+    same = [head, body]                                        # sentences are no second line
+    assert A._whole_headings(same) == same
+
+
+def test_numbered_names_printed_alike_are_all_headings_and_a_plain_list_is_not():
+    text = lambda x: _block(D.KIND_PARAGRAPH, "She has led the office\nsince the spring of 2030.", x, 200)
+    one, two, three = (_block(D.KIND_PARAGRAPH, f"{n}. {who}\nOffice head", 300 * n, 100) for n, who in ((1, "Ann Lee"), (2, "Bo Dahl"), (3, "Cy Fox")))
+    kinds = lambda bs: [b.kind == D.KIND_HEADING for b in A._whole_headings(bs)]
+    assert kinds([one, text(300), replace(two, kind=D.KIND_HEADING, label="paragraph_title"), text(600), three, text(900)]) == [True, False] * 3
+    assert kinds([one, text(300), two, text(600), three, text(900)]) == [True, False] * 3
+    assert kinds([one, text(300), two, text(600)]) == [False] * 4               # two alone may be anything
+    assert kinds([one, two, three, text(900)]) == [False] * 4                    # a list
