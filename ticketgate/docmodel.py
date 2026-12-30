@@ -28,6 +28,7 @@ from dataclasses import asdict, dataclass, field, replace
 KIND_HEADING = "heading"
 KIND_PARAGRAPH = "paragraph"
 KIND_TABLE = "table"
+AS_LINES = "a diagram without column names, not a table: its lines are stored as printed"
 KIND_CHART = "chart"
 KIND_OTHER = "other"
 KINDS = (KIND_HEADING, KIND_PARAGRAPH, KIND_TABLE, KIND_CHART, KIND_OTHER)

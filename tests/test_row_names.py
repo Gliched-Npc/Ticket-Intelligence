@@ -18,7 +18,7 @@ def _cells(raws):
             for r in raws]
 
 
-def _table(rows1, ranges, columns, lines, rows2=(), matrix=None):
+def _table(rows1, ranges, columns, lines, rows2=(), matrix=None, header_rows=1):
     """rows1: (y, label, raw values); a raw value "" is a mark the reader could not read."""
     t = {"table_id": 0, "title": None, "unit": {"unit": None, "raw": None, "source": None},
          "decision": {"decision": "d", "triggered": []},
@@ -26,7 +26,8 @@ def _table(rows1, ranges, columns, lines, rows2=(), matrix=None):
                     "rows": [{"label": n, "y": y, "reading_by_x": _cells(v), "unread_marks": {
                         str(k): {} for k, x in enumerate(v) if x == ""}} for y, n, v in rows1]},
          "stage2": {"reader": "s2", "rows": [{"label": r[0], "reading_by_x": _cells(r[1:])} for r in rows2],
-                    "arithmetic": {"status": "NOT_CHECKABLE"}, "unresolved": not rows2, "row_check": []}}
+                    "arithmetic": {"status": "NOT_CHECKABLE"}, "unresolved": not rows2, "row_check": [],
+                    "header_rows": header_rows}}
     return A.FrozenRunAdapter("unused")._table(
         1, t, {"rebuild": {"column_x_ranges": [list(r) for r in ranges], "column_header_labels": columns, "label_header": ""}},
         {"class": "unresolved: both fail", "selected": None}, None, {"rule": "r"}, lines, matrix)
@@ -178,8 +179,11 @@ def test_column_names_below_the_title_row_of_a_table_are_column_names():
     assert _rows(t, "stage2")[0][0] == "Group A"
 
 
-def test_words_under_the_same_name_twice_may_be_a_diagram_and_that_is_said():
-    said = lambda t: any("may be its first row" in f for f in t.readings["stage2"].flags)
-    assert said(_table([], [], [], [], [("Board led", "Main Committee", "Main Committee"), ("Staff led", "Working Group", None), ("Working level", "Group A", "Group B")]))
-    assert not said(_table([], [], [], [], [("Item", "Cost", "Cost"), ("Rail", "5", "6"), ("Road", "7", "8")]))
-    assert not said(_table([], [], [], [], [("Member", "Role", "Term"), ("Ann", "Chair", "Open"), ("Bob", "Clerk", "Open")]))
+def test_a_diagram_drawn_as_a_table_keeps_every_line_as_printed():
+    levels = [("Board led", "Main Committee", "Main Committee"), ("Staff led", "Working Group", None), ("Working level", "Group A", "Group B")]
+    r = (t := _table([], [], [], [], levels, header_rows=0)).readings["stage2"]
+    assert D.AS_LINES in r.flags and r.columns == [None, None] and _rows(t, "stage2") == levels
+    for rows, n in ((levels, 1), ([("Item", "Cost", "Cost"), ("Rail", "5", "6"), ("Road", "7", "8")], 0),
+                    ([("Member", "Role", "Term"), ("Ann", "Chair", "Open"), ("Bob", "Clerk", "Open")], 0)):
+        r = _table([], [], [], [], rows, header_rows=n).readings["stage2"]
+        assert D.AS_LINES not in r.flags and r.columns == list(rows[0][1:])

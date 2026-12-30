@@ -1796,6 +1796,12 @@ class FrozenRunAdapter:
                 n2, ranges2 = n2 - 1, ranges2[1:] if ranges2 else ranges2
             else:
                 flags += SN.sideways(body, list(lines))
+            # words only, the reader saw no heading row, and one "name" would stand over several columns: a diagram, not a table
+            as_lines = "header_rows" in s2 and s2["header_rows"] == 0 and body and any(c and cols2.count(c) > 1 for c in cols2) \
+                and not any(c is not None and c["value"] is not None for r in rows2 for c in r["reading_by_x"])
+            if as_lines:
+                n2, ranges2, lh, body = max(len(r["reading_by_x"]) for r in rows2), None, None, [*rows2[:head_n], *body]
+                cols2 = [None] * n2
             r2 = D.Reading(name="stage2", reader=s2["reader"], provenance=D.PROV_STAGE2,
                            columns=cols2, label_header=lh,
                            headers_complete=n2 > 0 and all(bool(c) for c in cols2) and not any(H.NOT_CERTAIN in x for x in said),
@@ -1810,10 +1816,8 @@ class FrozenRunAdapter:
                 r2.flags.append("stage2_read_unresolved")
             if s2["row_check"]:
                 r2.flags.append(f"row_check:{len(s2['row_check'])}")
-            twice = next((c for c in cols2 if c and cols2.count(c) > 1), None)
-            if twice and body and not any(c is not None and c["value"] is not None for r in body for c in r["reading_by_x"]):
-                r2.flags.append(f"several columns are named {twice!r} and the table holds no numbers: not certain that these are column names, "
-                                "they may be its first row (a diagram drawn as a table)")
+            if as_lines:
+                r2.flags.append(D.AS_LINES)
             readings["stage2"] = r2
             if r2.headers_complete and len(cols) == n2 and all(cols) and len(set(cols)) < n2 \
                     and all(set(_tokens(x)) <= set(_tokens(y)) for x, y in zip(cols, cols2)):

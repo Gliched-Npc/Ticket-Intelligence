@@ -197,6 +197,16 @@ def table_chunks(ticket_id, part_id, part_sha, doc: D.Document, page: D.Page,
                  block: D.Block, heading_chain: list[str] | None = None) -> list[Chunk]:
     t = block.table
     prim = t.readings[t.primary]
+    if D.AS_LINES in prim.flags:
+        rows = [" | ".join(x for x in (r.label, *(c.raw for c in r.cells)) if x) for r in prim.rows]
+        have = set(re.findall(r"\w+", " ".join(rows).lower()))
+        loose = [w for w in block.words if not set(re.findall(r"\w+", w.lower())) <= have]
+        text = [*(["Section: " + " > ".join(heading_chain)] if heading_chain else []), *([t.title] if t.title else []),
+                "A diagram without column names, in the order printed from top to bottom:", *rows,
+                *(["Other text in the diagram: " + " ".join(loose)] if loose else [])]
+        return [_mk(ticket_id, part_id, part_sha, f"{block.block_id}:lines", kind=K_PARAGRAPH, text="\n".join(text),
+                    provenance=block.provenance, document_key=doc.document_key, page=page, bbox=block.bbox, flags=[D.AS_LINES],
+                    meta={"block_id": block.block_id, "label": "diagram", "heading_chain": list(heading_chain or [])})]
     alt = t.readings[t.alternate] if t.alternate is not None else None
     match = align_rows(prim, alt) if alt is not None else []
     flags = list(t.flags) + list(prim.flags)
