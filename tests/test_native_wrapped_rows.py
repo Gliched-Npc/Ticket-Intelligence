@@ -8,6 +8,7 @@ Made-up names and values."""
 
 from __future__ import annotations
 
+import pytest
 from test_native_scaled_text import _scaled_pdf
 from ticketgate import adapters as A
 from ticketgate import docmodel as D
@@ -237,6 +238,70 @@ def test_text_pages_of_an_ocr_routed_document_get_the_text_layer_reader():
     frozen2.pages[0].route = "MIXED"
     frozen2.pages[0].blocks[0].provenance = D.PROV_OCR
     assert A.text_pages_from_layer(frozen2, copy.deepcopy(native)) == []
+
+
+def _mixed_page_with_a_table_read_from_its_picture():
+    """(the document as the picture reader left it: MIXED, all words from the text layer, one table; the text-layer reader's)"""
+    import copy
+    lines = (_row(700, "Gizmo staff", "10", "20", "30") + _row(684, "Widget staff", "5", "6", "7")
+             + _row(668, "Total", "15", "26", "37"))
+    native = A.NativeTextAdapter().build(_scaled_pdf(lines))
+    for b in native.pages[0].blocks:
+        if b.table is not None:
+            r = b.table.readings[b.table.primary]
+            r.columns, r.headers_complete = ["North", "South", "East"], True
+    frozen = copy.deepcopy(native)
+    p = frozen.pages[0]
+    p.route = "MIXED"
+    for b in p.blocks:
+        b.bbox = [v * 150 / 72 for v in b.bbox]
+        if b.table is not None:
+            b.provenance = D.PROV_STAGE2
+            b.table.title = "read from the picture"
+    return frozen, native
+
+
+def test_a_table_read_from_the_picture_gives_way_to_the_same_print_in_the_text_layer():
+    frozen, native = _mixed_page_with_a_table_read_from_its_picture()
+    p = frozen.pages[0]
+    old = next(b for b in p.blocks if b.table is not None)
+    old.table.table_key = "p0001-t0"
+    old.table.readings[old.table.primary].rows.pop()               # the picture reader lost a row
+    p.blocks.append(D.Block(block_id="h", kind=D.KIND_HEADING, label="table_title", bbox=[0.0, 0.0, 9.0, 9.0], order=0, text="Harbour", text_norm="Harbour",
+                            provenance=D.PROV_OCR, words=["Harbour"]))
+    p.n_source_words = sum(len(b.words) for b in p.blocks)
+    rows = [len(b.table.readings[b.table.primary].rows) for b in native.pages[0].blocks if b.table is not None]
+    assert A.text_pages_from_layer(frozen, native) == []           # the page stays as read, with its headings
+    (new,) = [b for b in p.blocks if b.table is not None]
+    assert [len(new.table.readings[new.table.primary].rows)] == rows and new.provenance == D.PROV_TEXT_LAYER
+    assert new.table.title == "read from the picture" and p.blocks[-1].text == "Harbour"
+    assert new.bbox == pytest.approx(old.bbox) and p.n_source_words == sum(len(b.words) for b in p.blocks)
+
+
+def test_a_table_read_from_the_picture_stays_when_the_print_is_not_the_same():
+    def more(b): b.text += " 1"                                      # a word seen only in the picture
+    def elsewhere(b): b.bbox = [v + 5000 for v in b.bbox]
+    def none(b): b.table = None
+    first = lambda b: b.table.readings[b.table.primary]
+    def value_not_placed(b): first(b).rows[1].cells[0] = D.Cell(raw=None, kinds=["missing"], value=None)
+    def no_column_name(b): first(b).columns[0], first(b).headers_complete = None, False
+    def row_in_the_names(b): first(b).columns = [f"{n} {c.raw}" for n, c in zip(first(b).columns, first(b).rows.pop(0).cells)]
+    def no_row_name(b): first(b).rows[0].label = ""
+    for change in (more, elsewhere, none, value_not_placed, no_column_name, row_in_the_names, no_row_name):
+        frozen, native = _mixed_page_with_a_table_read_from_its_picture()
+        for b in native.pages[0].blocks:
+            if b.table is not None:
+                change(b)
+        A.text_pages_from_layer(frozen, native)
+        assert [b.provenance for b in frozen.pages[0].blocks if b.table is not None] == [D.PROV_STAGE2], change.__name__
+
+
+def test_a_diagram_kept_as_lines_does_not_become_a_table():
+    frozen, native = _mixed_page_with_a_table_read_from_its_picture()
+    t = next(b.table for b in frozen.pages[0].blocks if b.table is not None)
+    t.readings[t.primary].flags.append(D.AS_LINES)
+    A.text_pages_from_layer(frozen, native)
+    assert [b.provenance for b in frozen.pages[0].blocks if b.table is not None] == [D.PROV_STAGE2]
 
 
 def test_a_small_raised_digit_after_a_number_is_a_footnote_marker():

@@ -2631,19 +2631,83 @@ def _join_over_pages(doc: D.Document) -> None:
     _note_on_both(doc.pages)
 
 
+def _as_whole(new: list[D.Block], old: list[D.Block]) -> bool:
+    """The new tables lose nothing the old ones have: every printed number stands in a row or a heading, no value of a row
+    went into a column name, and no more columns or rows are without a name."""
+    a, b = ([x.table.readings[x.table.primary] for x in bs] for bs in (new, old))
+    names = lambda rs: [c or "" for r in rs for c in (r.label_header, *r.columns)]
+    placed = _numbers(names(a) + [t for r in a for x in r.rows for t in (x.label, *(c.raw for c in x.cells))])
+    values = {c.raw.strip() for r in b for x in r.rows for c in x.cells if c.value is not None and "year" not in c.kinds}
+    unnamed = lambda rs: sum(not x.label.strip() for r in rs for x in r.rows if any(c.raw for c in x.cells))
+    return not _numbers(x.text for x in new) - placed \
+        and not values & ({w for c in names(a) for w in c.split()} - {w for c in names(b) for w in c.split()}) \
+        and (all(r.columns and r.headers_complete for r in a) or not all(r.headers_complete for r in b)) and unnamed(a) <= unnamed(b)
+
+
+def _tables_from_layer(page: D.Page, native: D.Page, scale: float) -> dict[str, str]:
+    """A page with shaded table cells looks as if a figure were drawn on it, so its tables were read from the picture. Where
+    the text-layer reader has tables of exactly the same printed characters at the same place, and as whole, they take that
+    place: there the characters are known, and a picture can be misread. {key of a table that went: key of the one in its place}"""
+    def printed(blocks) -> Counter:
+        return Counter(ch for b in blocks for ch in unicodedata.normalize("NFKC", b.text) if ch.isalnum() or ch in "()£$€%")
+
+    def met(a, b) -> bool:
+        return _box_overlap(a, b) >= 0.5 * min(_area(a), _area(b)) > 0
+
+    became: dict[str, str] = {}
+    new = [(b, [v * scale for v in b.bbox]) for b in native.blocks if b.table is not None and b.bbox]
+    left = [b for b in page.blocks if b.table is not None and b.bbox]
+    while left:
+        olds, news = [left.pop(0)], []
+        while True:                          # all tables, old and new, that lie on one another
+            n = [x for x in new if x not in news and any(met(x[1], o.bbox) for o in olds)]
+            o = [x for x in left if any(met(b, x.bbox) for _, b in n)]
+            if not n and not o:
+                break
+            news, olds, left = news + n, olds + o, [x for x in left if x not in o]
+        if not news or any(b.table.joined or D.AS_LINES in b.table.readings[b.table.primary].flags for b in olds) or printed(olds) != printed(b for b, _ in news) \
+                or not _as_whole([b for b, _ in news], olds):
+            continue
+        at = min(page.blocks.index(b) for b in olds)
+        page.n_source_words += sum(len(b.words) for b, _ in news) - sum(len(b.words) for b in olds)     # "2 % " and "2%" are the same print
+        for b, box in news:
+            b.bbox, b.order = box, olds[0].order
+            if len(news) == len(olds) == 1:
+                b.table.title = olds[0].table.title                  # named by the layout of the page
+        became.update({b.table.table_key: news[0][0].table.table_key for b in olds})
+        page.blocks = [b for b in page.blocks[:at] if b not in olds] + [b for b, _ in news] + [b for b in page.blocks[at:] if b not in olds]
+    return became
+
+
+def _links_after_a_swap(doc: D.Document, became: dict[str, str]) -> None:
+    """"Continues table ..." names the table that now stands there; a link to a table that is not in the document goes."""
+    tables = [b.table for p in doc.pages for b in p.blocks if b.table is not None]
+    keys = {t.table_key for t in tables}
+    link = re.compile(r"(possible continuation of |possibly continued by )(\S+)$")
+    for t in tables:
+        if t.continuation_of in became:
+            t.continuation_of = became[t.continuation_of]
+        if t.continuation_of not in keys:
+            t.continuation_of = None
+        flags = [link.sub(lambda m: m[1] + (became[m[2]] if m[2] in became else m[2]), f) for f in t.flags]
+        t.flags = [f for f in flags if not (m := link.match(f)) or m[2] in keys]
+
+
 def text_pages_from_layer(doc: D.Document, native: D.Document) -> list[int]:
     """Pages of a frozen-run document whose content all came from the text layer (route TEXT, or MIXED with
     nothing read by OCR) are replaced by the text-layer reader's page, which also builds tables: one image
     page (a cover) sends the whole PDF through OCR, and that route builds no tables on text pages.
+    A page that stays as read may still get the text-layer reader's tables (_tables_from_layer).
     Coordinates move to the run's px150 space. Returns the pages replaced."""
     if native.n_pages != doc.n_pages:
         return []
     k = _FROZEN_DPI / 72.0
-    done = []
+    done, became = [], {}
     for i, (fp, npg) in enumerate(zip(doc.pages, native.pages)):
         if fp.route not in ("TEXT", "MIXED") or npg.route != "TEXT_LAYER" or not npg.blocks:
             continue
         if any(b.provenance != D.PROV_TEXT_LAYER for b in fp.blocks):
+            became.update(_tables_from_layer(fp, npg, k))
             continue                         # something on the page was read by OCR: keep the page as read
         for b in npg.blocks:
             if b.bbox:
@@ -2655,6 +2719,8 @@ def text_pages_from_layer(doc: D.Document, native: D.Document) -> list[int]:
         npg.visual = fp.visual
         doc.pages[i] = npg
         done.append(fp.physical)
+    if became:
+        _links_after_a_swap(doc, became)
     if done:
         doc.binding = dict(doc.binding or {}, text_layer_pages=done)
     return done
