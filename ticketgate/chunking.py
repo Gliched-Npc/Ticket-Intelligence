@@ -189,6 +189,11 @@ def _numbers(row: D.Row) -> tuple:
     return vals if any(v is not None for v in vals) else ()
 
 
+def _named(row: D.Row) -> str:
+    """The name of a row in front of its values; a name may be printed with a colon of its own."""
+    return row.label.rstrip().removesuffix(":") or "[no label]"
+
+
 def _row_values(reading: D.Reading, row: D.Row) -> list[str]:
     return [_cell_text(c) for c in row.cells]
 
@@ -246,22 +251,22 @@ def table_chunks(ticket_id, part_id, part_sha, doc: D.Document, page: D.Page,
     lines.append(f"Rows ({t.primary} reading):")
     diffs = []
     for i, r in enumerate(prim.rows):
-        lines.append(f"{r.label or '[no label]'}: " + " | ".join(_row_values(prim, r)))
+        lines.append(f"{_named(r)}: " + " | ".join(_row_values(prim, r)))
         if alt is not None:
             j = match[i]
             if j is None:
-                diffs.append(f"{r.label or '[no label]'}: no matching row in {t.alternate}")
+                diffs.append(f"{_named(r)}: no matching row in {t.alternate}")
             else:
                 av = _row_values(alt, alt.rows[j])
                 if av != _row_values(prim, r):
-                    diffs.append(f"{alt.rows[j].label or '[no label]'}: " + " | ".join(av))
+                    diffs.append(f"{_named(alt.rows[j])}: " + " | ".join(av))
     if alt is not None:
         acols = [_col_name(alt, i) for i in range(len(alt.columns))]
         lines.append(f"Alternate reading ({t.alternate}), columns: "
                      f"{alt.label_header or 'row label'} | " + " | ".join(acols))
         unmatched = set(range(len(alt.rows))) - {j for j in match if j is not None}
         for j in sorted(unmatched):
-            diffs.append(f"{alt.rows[j].label or '[no label]'}: "
+            diffs.append(f"{_named(alt.rows[j])}: "
                          + " | ".join(_row_values(alt, alt.rows[j])) + " (no matching row)")
         if diffs:
             lines.append(f"Alternate reading rows that differ ({len(diffs)}):")
@@ -301,7 +306,7 @@ def table_chunks(ticket_id, part_id, part_sha, doc: D.Document, page: D.Page,
                 if av != _row_values(prim, r):
                     alt_vals = {"label": ar.label, "values": av,
                                 "columns": [_col_name(alt, c) for c in range(len(ar.cells))]}
-                    rl.append(f"Alternate reading ({t.alternate}), row {ar.label or '[no label]'}: "
+                    rl.append(f"Alternate reading ({t.alternate}), row {_named(ar)}: "
                               + "; ".join(f"{_col_name(alt, c)}: {v}" for c, v in enumerate(av)))
         rflags = flags + list(r.flags)
         out.append(_mk(ticket_id, part_id, part_sha, f"{block.block_id}:row{i}", kind=K_TABLE_ROW,
@@ -342,7 +347,7 @@ def joined_chunks(ticket_id, part_id, part_sha, doc: D.Document, chunks: list[Ch
         for p, b in run:
             r = b.table.readings[b.table.primary]
             lines.append(f"On {_page_ref(p)}:")
-            lines += [f"{x.label or '[no label]'}: " + " | ".join(_row_values(r, x)) for x in r.rows]
+            lines += [f"{_named(x)}: " + " | ".join(_row_values(r, x)) for x in r.rows]
         checked = end.joined.startswith("total checked")
         out.append(_mk(ticket_id, part_id, part_sha, f"{first.block_id}:joined", kind=K_TABLE, text="\n".join(lines),
                        provenance=first.provenance, document_key=doc.document_key, page=page, bbox=first.bbox,

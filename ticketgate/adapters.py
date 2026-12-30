@@ -1218,8 +1218,15 @@ _CLASS_MAP_PREFIX = [
 ]
 
 
+_RAISED = str.maketrans("0123456789", "⁰¹²³⁴⁵⁶⁷⁸⁹")
+
+
 def _plain_slips(text: str) -> str:
-    """Two slips that no English word can be: "IIl" for "Ill" (one bar drawn three times), and "Revenue& Customs"."""
+    """Slips that no English word can be: "IIl" for "Ill" (one bar drawn three times), "Revenue& Customs", a full stop for the
+    point of a list, and the readers' codes for raised and lowered digits."""
+    text = re.sub(r"\\\(\^\{?([\d,]+)\}?\\\)", lambda m: m[1].translate(_RAISED), text)
+    text = re.sub(r"(?<=[A-Z])\{(\d)\} ?", r"\1", text)                     # "CO{2} e"
+    text = re.sub(r"^\. (?=['‘“\"]?[A-Z])", "• ", text)
     return re.sub(r"(?<=[a-z])& (?=[A-Z])", " & ", re.sub(r"\bIIl(?![A-Z])", "Ill", text))
 
 
@@ -1677,8 +1684,11 @@ class FrozenRunAdapter:
                     _choose_part_reading(table, n, len(parts))
                 elif _heading_line_again(plines):
                     table.flags.append("the first heading line is printed again lower down: this may be more than one table, not split")
-                if len(parts) > 1:
-                    table.title = table.title or _named_by_first_row(table.readings[table.primary])
+                first = table.readings[table.primary]
+                if len(parts) > 1 or not any(first.columns):
+                    table.title = table.title or _named_by_first_row(first)
+                if table.title and (m := re.fullmatch(r"(\D+) (\d{1,2}\.)", table.title)):       # the number of a heading stands on a line of its own height
+                    table.title = f"{m[2]} {m[1]}"
                 text = "\n".join(l["text"] for l in sorted(plines, key=lambda l: (l["box"][1], l["box"][0])))
                 blocks.append(D.Block(block_id=bid("t"), kind=D.KIND_TABLE, label="table", bbox=pbox,
                                       order=0, text=text, text_norm=D.clean_text(text),
@@ -2058,7 +2068,7 @@ def _row(r: dict, n_cols: int, *, stage: int) -> D.Row:
             flags.append("collision")
         if "unread_marks" in r and r["unread_marks"]:
             flags.append("unread_marks")
-    return D.Row(label=r["label"] or "", cells=cells, flags=flags)
+    return D.Row(label=_plain_slips(r["label"] or ""), cells=cells, flags=flags)
 
 
 def _tokens(text: str) -> list[str]:
