@@ -532,6 +532,56 @@ def _heading_again(name: str | None, t: str) -> bool:
             and f" {t.lower()} " in f" {(name or '').lower()} ")
 
 
+def whole_names(table: dict, rules: list[tuple]) -> dict:
+    """A name beside several rows, in a cell of its own: the table reader gives it to the row in its middle, or cuts a
+    wrapped name over the rows. Where lines are drawn between the rows of the other columns and not across the first
+    column, the rows between two lines across it have the one name that is printed there. The cell gets all these
+    rows and is marked "whole". Without such lines nothing is changed."""
+    cells = [c for c in table["cells"] if "box" in c and c["box"] and c["text"].strip()]
+    names = [c for c in cells if c["c0"] == 0 and c["c1"] == 1]
+    rest = [c for c in cells if c["c0"] > 0]
+    if not names or not rest:
+        return table
+    x0, y0, x1, y1 = table["bbox"]
+    left = min(c["box"][0] for c in names)
+    inside = sorted((r for r in rules if y0 - 4 <= r[2] <= y1 + 4 and r[1] > x0 and r[0] < x1), key=lambda r: r[2])
+    levels: list[list[tuple]] = []
+    for r in inside:
+        if levels and r[2] - levels[-1][0][2] <= 2:
+            levels[-1].append(r)
+        else:
+            levels.append([r])
+
+    def over(level: list[tuple], x: float) -> bool:
+        return any(r[0] - 1 <= x <= r[1] + 1 for r in level)
+    starts = {k: min(c["box"][0] for c in rest if c["c0"] == k) for k in {c["c0"] for c in rest}}
+    across = [n for n, lv in enumerate(levels) if over(lv, left)]
+    changed, out = False, list(table["cells"])
+    for a, b in zip(across, across[1:]):
+        inner = levels[a + 1:b]
+        # a line under the numbers only (above a total) is not a line between rows
+        if not inner or not all(over(lv, x) for lv in inner for x in starts.values()):
+            continue
+        top, end = levels[a][0][2], levels[b][0][2]
+        ys = {r: [c for c in rest if c["r0"] == r and top < (c["box"][1] + c["box"][3]) / 2 < end] for r in range(table["n_rows"])}
+        rows = [r for r in ys if ys[r]]
+        own = [c for c in names if top < (c["box"][1] + c["box"][3]) / 2 < end]
+        cuts = [lv[0][2] for lv in inner]
+        bands = [sum(y < min((c["box"][1] + c["box"][3]) / 2 for c in ys[r]) for y in cuts) for r in rows]
+        if not own or bands != list(range(len(rows))) or len(rows) != len(cuts) + 1 or rows != list(range(rows[0], rows[-1] + 1)) \
+                or any(c["r0"] < rows[0] or c["r1"] > rows[-1] + 1 or c["header"] for c in own):
+            continue
+        own.sort(key=lambda c: c["box"][1])
+        if len(own) == 1 and (own[0]["r0"], own[0]["r1"]) == (rows[0], rows[-1] + 1):
+            continue                     # the reader saw the merged cell itself
+        boxes = [c["box"] for c in own]
+        out = [c for c in out if not any(c is o for o in own)]
+        out.append({**own[0], "r0": rows[0], "r1": rows[-1] + 1, "text": " ".join(c["text"].strip() for c in own), "whole": True,
+                    "box": [min(q[0] for q in boxes), min(q[1] for q in boxes), max(q[2] for q in boxes), max(q[3] for q in boxes)]})
+        changed = True
+    return {**table, "cells": sorted(out, key=lambda c: (c["r0"], c["c0"]))} if changed else table
+
+
 def split_repeated(table: dict) -> list[dict]:
     """A table whose headings are printed again lower down is two tables read as one ('2024 | Stock | Loans' above
     '2023 | Stock | Loans'): each with its own headings. Only where the lower one prints a name of its own, beside
@@ -662,6 +712,10 @@ def to_reading(table: dict, page_words: set[str], reader: str, lines: list[list[
                and any(_is_number(t) for row in body for t in row[first + 2:]))
     if grouped:
         label_cols = [first, first + 1]
+    else:
+        for c in table["cells"]:
+            for r in range(c["r0"], c["r1"]) if "whole" in c else ():
+                grid[r][0] = D.clean_text(c["text"])
     value_cols = [k for k in range(n_cols) if k not in label_cols]
     # without a label column the first column holds the row names
     under = value_cols if label_cols else value_cols[1:]

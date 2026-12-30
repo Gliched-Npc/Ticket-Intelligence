@@ -725,6 +725,8 @@ class NativeTextAdapter:
         page_words = {x.text for x in words}
         if tables:
             from ticketgate import docling_tables as DT
+            tables = [{**DT.whole_names(tb, (drawn or ([], []))[1]), **({"again": [DT.whole_names(x, (drawn or ([], []))[1]) for x in tb["again"]]}
+                                                                        if "again" in tb else {})} for tb in tables]
             tables = [self._best_reading(page_no, tb, words, page_words, reader, drawn or ([], [])) for tb in tables]
             tables = [{**part, "key": f"{n:03d}" + (f"-{m}" if m > 1 else "")} for n, tb in enumerate(tables, 1)
                       for m, part in enumerate(DT.split_repeated(tb), 1)]
