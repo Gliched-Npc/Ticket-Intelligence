@@ -176,3 +176,10 @@ def test_column_names_below_the_title_row_of_a_table_are_column_names():
     assert _rows(t, "stage2") == [("Liabilities", None, None), ("Guarantee", "Yes", "Yes"), ("Indemnity", "Yes", "No")]
     t = _table([], [], [], [], [("Group A", None, None), ("Guarantee", "Yes", "No"), ("Indemnity", "Yes", "No")])
     assert _rows(t, "stage2")[0][0] == "Group A"
+
+
+def test_words_under_the_same_name_twice_may_be_a_diagram_and_that_is_said():
+    said = lambda t: any("may be its first row" in f for f in t.readings["stage2"].flags)
+    assert said(_table([], [], [], [], [("Board led", "Main Committee", "Main Committee"), ("Staff led", "Working Group", None), ("Working level", "Group A", "Group B")]))
+    assert not said(_table([], [], [], [], [("Item", "Cost", "Cost"), ("Rail", "5", "6"), ("Road", "7", "8")]))
+    assert not said(_table([], [], [], [], [("Member", "Role", "Term"), ("Ann", "Chair", "Open"), ("Bob", "Clerk", "Open")]))

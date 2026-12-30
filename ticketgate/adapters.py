@@ -1810,6 +1810,10 @@ class FrozenRunAdapter:
                 r2.flags.append("stage2_read_unresolved")
             if s2["row_check"]:
                 r2.flags.append(f"row_check:{len(s2['row_check'])}")
+            twice = next((c for c in cols2 if c and cols2.count(c) > 1), None)
+            if twice and body and not any(c is not None and c["value"] is not None for r in body for c in r["reading_by_x"]):
+                r2.flags.append(f"several columns are named {twice!r} and the table holds no numbers: not certain that these are column names, "
+                                "they may be its first row (a diagram drawn as a table)")
             readings["stage2"] = r2
             if r2.headers_complete and len(cols) == n2 and all(cols) and len(set(cols)) < n2 \
                     and all(set(_tokens(x)) <= set(_tokens(y)) for x, y in zip(cols, cols2)):
