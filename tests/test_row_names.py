@@ -230,3 +230,10 @@ def test_numbered_names_printed_alike_are_all_headings_and_a_plain_list_is_not()
     assert kinds([one, text(300), two, text(600), three, text(900)]) == [True, False] * 3
     assert kinds([one, text(300), two, text(600)]) == [False] * 4               # two alone may be anything
     assert kinds([one, two, three, text(900)]) == [False] * 4                    # a list
+
+
+def test_a_line_put_right_has_its_words_put_right_too():
+    line = {"text": "IIl-health (the Fund).The fee", "box": [0, 0, 9, 9], "words": [{"text": w, "box": [0, 0, 9, 9]} for w in ("IIl-health", " ", "(the", " ", "Fund).The", " ", "fee")]}
+    got = A._without_slips(line)
+    assert all(w["text"] in got["text"] for w in got["words"]) and got["text"] == "Ill-health (the Fund). The fee"
+    assert line["words"][0]["text"] == "IIl-health"

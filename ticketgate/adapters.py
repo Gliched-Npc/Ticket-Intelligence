@@ -1110,6 +1110,14 @@ class NativeTextAdapter:
                        provenance=D.PROV_TEXT_LAYER, words=text.split(), table=table)
 
 
+def _without_slips(line: dict) -> dict:
+    """The line put right by _plain_slips, and its words with it: a word that is stored nowhere stops the build."""
+    line = dict(line, text=_plain_slips(line["text"]))
+    if "words" in line and line["words"]:
+        line["words"] = [dict(w, text=_plain_slips(w["text"])) for w in line["words"]]
+    return line
+
+
 _CUT = re.compile(r"(?:\b(?:and|or|of|the|for|to|in|on|as|with|by|from|at)|:)$")
 _NUMBERED = re.compile(r"(\d{1,2})\. [A-Z]")
 
@@ -1560,7 +1568,7 @@ class FrozenRunAdapter:
             size = [float(v) for v in stage1["size_upright_150"]]
         else:
             size = [sizes_pt[phys - 1][0] * scale, sizes_pt[phys - 1][1] * scale]
-        ocr_lines = [dict(l, text=_plain_slips(l["text"])) for l in words["lines"]] if words is not None else []
+        ocr_lines = [_without_slips(l) for l in words["lines"]] if words is not None else []
         tl_lines = _text_layer_lines(tl["words"], scale, ocr_lines) if tl is not None else []
         all_lines = ocr_lines + tl_lines
         SN.units_again(all_lines)                       # before the words are counted
