@@ -746,10 +746,10 @@ class NativeTextAdapter:
                 flow.append(wd)
             else:
                 fig_words[k].append(wd)
-        items = [([wd.x0, wd.top, wd.x1, wd.bottom], wd.line) for wd in flow] + \
-                [(list(f), None) for f in figs] + [(list(tb["bbox"]), None) for tb in tables or []]
         # tables are set in smaller print: beside them the body text itself would pass for headings
         running = statistics.median(x.size for x in flow) if len(flow) >= MIN_RUNNING_WORDS else 0.0
+        items = [([wd.x0, wd.top, wd.x1, wd.bottom], wd.line) for wd in flow] + \
+                [(list(f), None) for f in figs] + [(list(tb["bbox"]), None) for tb in tables or []]
         leaves = xy_cut(items, page_w, min_gutter=1.0 * body, min_vgap=0.5 * body,
                         piece_gap=self.column_gap_em * body, min_lines=2)
         counter = [0]
@@ -916,9 +916,9 @@ class NativeTextAdapter:
         blocks: list[D.Block] = []
         run_end = _table_run_end if spacing_tables else (lambda _lines, k: k)
         i = 0
+        large = max(self.heading_ratio * body, 1.05 * running)
         inherit: list[_Line] = []     # header lines of the statement so far: a later piece of it has the same columns
 
-        large = max(self.heading_ratio * body, 1.05 * running)
         def bid() -> str:
             counter[0] += 1
             return f"p{page_no:04d}-b{counter[0]:03d}"
@@ -1221,6 +1221,36 @@ def _number_and_label_pages(pages: list[D.Page]) -> None:
                     p.printed = toks[0]
                     p.printed_source = "running header/footer number"
                     break
+
+
+NEAR_PAGES, SAME_COUNT = 4, 3
+
+
+def number_pages(doc: D.Document) -> None:
+    """The printed page number of every page, from the numbers in its header and footer. Which one it is, is said by the
+    pages around it: a page number counts on with the pages, a year or the number of a chapter does not. A spread (two
+    printed pages side by side) counts on by two and prints both, "36-37". A label that is there already is only
+    replaced on a spread, where one number cannot be right. Without enough pages that agree nothing is changed."""
+    seen: dict[int, set[int]] = {}
+    for p in doc.pages:
+        margin = [b for b in p.blocks if D.FLAG_RUNNING in b.flags or b.label in D.FURNITURE_LABELS]
+        seen[p.physical] = {int(t) for b in margin for t in re.findall(r"(?<![\w.,/\u2013-])\d{1,4}(?![\w/\u2013-]|[.,]\d)", b.text)}
+
+    def agreeing(p: int, n: int, step: int) -> int:
+        near = range(p - NEAR_PAGES, p + NEAR_PAGES + 1)
+        return sum(q in seen and n + step * (q - p) in seen[q] and (step == 1 or n + 1 + step * (q - p) in seen[q]) for q in near)
+    for p in doc.pages:
+        wide = bool(p.size) and p.size[0] > p.size[1]
+        spread = [(agreeing(p.physical, n, 2), n) for n in seen[p.physical] if wide and n + 1 in seen[p.physical]]
+        single = [(agreeing(p.physical, n, 1), n) for n in seen[p.physical]]
+        for found, two in ((spread, True), (single, False)):
+            best = max(found, default=(0, 0))
+            if best[0] < SAME_COUNT or sum(c == best[0] for c, _ in found) > 1:
+                continue
+            if two or p.printed is None:
+                p.printed = f"{best[1]}-{best[1] + 1}" if two else str(best[1])
+                p.printed_source = f"number in the header or footer; {best[0]} pages around it count on with it"
+            break
 
 
 # ---------------------------------------------------------------------------
@@ -1670,6 +1700,8 @@ class FrozenRunAdapter:
             label = r["label"]
             kind = D.KIND_HEADING if label in HEADING_LABELS else (
                 D.KIND_OTHER if label in OTHER_LABELS else D.KIND_PARAGRAPH)
+            if kind == D.KIND_HEADING and sum(len(l["text"].split()) for l in lines) > MAX_HEAD_WORDS:
+                kind = D.KIND_PARAGRAPH          # a paragraph the layout model took for a title
             blocks.append(self._ocr_block(bid(), kind, label, lines, r["score"]))
         # lines outside every region: consecutive groups become paragraphs
         if ("none", None) in assigned:
@@ -1702,8 +1734,6 @@ class FrozenRunAdapter:
             for n, (pt, pmeta, plines, pbox) in enumerate(parts, 1):
                 table = self._table(phys, pt, pmeta, sel_by[key] if len(parts) == 1 or len(blank) > 1 else
                                     {"class": "unresolved: both fail", "selected": None},
-            if kind == D.KIND_HEADING and sum(len(l["text"].split()) for l in lines) > MAX_HEAD_WORDS:
-                kind = D.KIND_PARAGRAPH          # a paragraph the layout model took for a title
                                     sum_by[key] if key in sum_by else None, sel, plines, _matrix_in(page.visual, pbox))
                 if len(blank) > 1:
                     table.table_key += f"-{n}" if n > 1 else ""
