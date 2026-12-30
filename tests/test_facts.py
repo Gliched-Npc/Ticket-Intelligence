@@ -3,6 +3,8 @@ question, and when it must be left to RAG. Generic tables, no document text."""
 
 from __future__ import annotations
 
+import pytest
+
 from ticketgate import facts as F
 
 
@@ -293,3 +295,23 @@ def test_group_marking_needs_both_versions_and_a_name_not_a_sentence():
     assert marked("Consolidated balance sheet", "Consolidated cash flow", "Segments") == 0       # only one version printed
     note = "The notes are an integral part of the consolidated financial statements."
     assert marked("Balance sheet", "Group balance sheet", note, "Staff by ethnic group", "Group and Company costs") == 1
+
+
+FERRY = [("31 March 2031 Company", "(1,250)"), ("31 March 2031 Whole group", "(1,475)"), ("31 March 2030 Whole group", "(1,310)")]
+
+
+@pytest.mark.parametrize("columns, values, disputed", [
+    (["31 March 2031 Company", "Whole group", "Whole group"], ["(1,250)", "(1,475)", "(1,310)"], False),   # only the date is left out
+    (["31 March 2031 Company", "Whole group", "Whole group"], ["(1,250)", "(1,415)", "(1,310)"], True),    # another number
+    (["31 March 2031 Company", "Whole group", "Whole group"], ["(1,250)", "(1,310)", "(1,475)"], True),    # the number of another year
+    (["31 March 2031 Company", "31 March 2030", "Whole group"], ["(1,250)", "(1,475)", "(1,310)"], True),  # another year's name
+    (["Company", "Whole group"], ["(1,250)", "(1,475)"], True),                                            # a column is missing
+    (["31 March 2031 Company", "column 2 header unknown", "x"], ["(1,250)", "(1,475)", "(1,310)"], True),  # no name
+    (["31 March 2031 Company", "", "x"], ["(1,250)", "(1,475)", "(1,310)"], True),
+    (["31 March 2031 Company", "Whole group", "31 March 2031 Whole group"], ["(1,250)", "(1,475)", "(1,310)"], True),  # its name stands elsewhere
+    (["31 March 2031 group"], ["(1,475)"], False),                                                         # fits this column only
+    (["31 March 2031 group"], ["(1,310)"], True),
+])
+def test_a_column_name_cut_short_in_the_other_reading_is_no_dispute(columns, values, disputed):
+    _, row = _row("c1", "Total equity", FERRY, alt={"label": "Total equity", "columns": columns, "values": values})
+    assert F._alternate_disagrees(row, row["meta"]["cells"][1]) is disputed

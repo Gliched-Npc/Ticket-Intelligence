@@ -74,7 +74,17 @@ def _alternate_disagrees(row: dict, cell: dict) -> bool:
     for col, val in zip(alt["columns"], alt["values"]):
         if V.norm_label(col) == V.norm_label(cell["column"]):
             return V.parse_operand(str(val)) != V.parse_operand(cell["raw"])
-    return True                       # the other reading has no such column: not confirmed
+    # No column of that name. The other reading may have cut it short ("Whole group" for "31 March 2031 Whole
+    # group"). It is this column when it stands in the same place, or when the short name fits no other.
+    cells = row["meta"]["cells"]
+    names = [set(V.norm_label(c["column"]).split()) for c in cells]
+    here = next((k for k, c in enumerate(cells) if c is cell), None)
+    found = []
+    for j, (col, val) in enumerate(zip(alt["columns"], alt["values"])):
+        fits = [k for k, name in enumerate(names) if (short := set(V.norm_label(col).split())) and short <= name]
+        if here in fits and (len(fits) == 1 or j == here and len(alt["columns"]) == len(cells)):
+            found.append(V.parse_operand(str(val)))
+    return not found or any(v != V.parse_operand(cell["raw"]) for v in found)      # not found: not confirmed
 
 
 def lookup(question: dict, chunks: dict) -> dict | None:
