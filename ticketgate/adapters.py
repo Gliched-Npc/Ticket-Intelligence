@@ -562,6 +562,9 @@ def pdf_box(page, x0: float, top: float, x1: float, bottom: float) -> tuple[floa
             180: (w - x1, top, w - x0, bottom), 270: (h - bottom, w - x1, h - top, w - x0)}[page.get_rotation()]
 
 
+MIN_RUNNING_WORDS = 20    # words outside tables that show the size of the running text
+
+
 class NativeTextAdapter:
     """Pages with a text layer. A page whose layer has fewer than
     min_chars characters and that has an image is reported as needing OCR
@@ -743,6 +746,8 @@ class NativeTextAdapter:
                 fig_words[k].append(wd)
         items = [([wd.x0, wd.top, wd.x1, wd.bottom], wd.line) for wd in flow] + \
                 [(list(f), None) for f in figs] + [(list(tb["bbox"]), None) for tb in tables or []]
+        # tables are set in smaller print: beside them the body text itself would pass for headings
+        running = statistics.median(x.size for x in flow) if len(flow) >= MIN_RUNNING_WORDS else 0.0
         leaves = xy_cut(items, page_w, min_gutter=1.0 * body, min_vgap=0.5 * body,
                         piece_gap=self.column_gap_em * body, min_lines=2)
         counter = [0]
@@ -766,7 +771,7 @@ class NativeTextAdapter:
                 above = [ln for ln in lines if (ln.top + ln.bottom) / 2 < end]
                 lines = [ln for ln in lines if (ln.top + ln.bottom) / 2 >= end]
                 if above:
-                    blocks += self._blocks(page_no, above, body, counter, spacing_tables=tables is None)
+                    blocks += self._blocks(page_no, above, body, counter, spacing_tables=tables is None, running=running)
             blocks += [self._figure_block(page_no, k, figs[k], fig_words[k]) for k in leaf_figs]
             blocks += [self._docling_block(page_no, tables[k], table_words[k], page_words, reader, body, *(drawn or ([], [])))
                        for k in leaf_tables]
@@ -900,9 +905,10 @@ class NativeTextAdapter:
 
     # -- lines -> blocks --------------------------------------------------------
     def _blocks(self, page_no: int, lines: list[_Line], body: float,
-                counter: list[int], spacing_tables: bool = True) -> list[D.Block]:
+                counter: list[int], spacing_tables: bool = True, running: float = 0.0) -> list[D.Block]:
         """Blocks of one reading-order leaf; body is the page's body size and
-        counter the page's block number, so ids run on across leaves."""
+        counter the page's block number, so ids run on across leaves. running: the size of the text outside
+        the tables; a heading is larger than that too."""
         if not lines:
             return []
         blocks: list[D.Block] = []
@@ -910,6 +916,7 @@ class NativeTextAdapter:
         i = 0
         inherit: list[_Line] = []     # header lines of the statement so far: a later piece of it has the same columns
 
+        large = max(self.heading_ratio * body, 1.05 * running)
         def bid() -> str:
             counter[0] += 1
             return f"p{page_no:04d}-b{counter[0]:03d}"
@@ -960,9 +967,9 @@ class NativeTextAdapter:
                 i = j
                 continue
             # heading: larger font than the body text
-            if ln.size >= self.heading_ratio * body:
+            if ln.size >= large:
                 k = i + 1
-                while k < len(lines) and lines[k].size >= self.heading_ratio * body \
+                while k < len(lines) and lines[k].size >= large \
                         and len(lines[k].segs) < 3:
                     k += 1
                 blocks.append(self._text_block(bid(), D.KIND_HEADING, "large_font", lines[i:k]))
@@ -976,7 +983,7 @@ class NativeTextAdapter:
                 gap = nxt.top - lines[k - 1].bottom
                 if run_end(lines, k) - k >= 2:
                     break
-                if nxt.size >= self.heading_ratio * body:
+                if nxt.size >= large:
                     break
                 if gap > 0.8 * max(lines[k - 1].size, 1.0):
                     break
@@ -1693,6 +1700,8 @@ class FrozenRunAdapter:
             for n, (pt, pmeta, plines, pbox) in enumerate(parts, 1):
                 table = self._table(phys, pt, pmeta, sel_by[key] if len(parts) == 1 or len(blank) > 1 else
                                     {"class": "unresolved: both fail", "selected": None},
+            if kind == D.KIND_HEADING and sum(len(l["text"].split()) for l in lines) > MAX_HEAD_WORDS:
+                kind = D.KIND_PARAGRAPH          # a paragraph the layout model took for a title
                                     sum_by[key] if key in sum_by else None, sel, plines, _matrix_in(page.visual, pbox))
                 if len(blank) > 1:
                     table.table_key += f"-{n}" if n > 1 else ""

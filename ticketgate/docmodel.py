@@ -378,6 +378,7 @@ CODES = "AED|AUD|BRL|CAD|CNY|CZK|DKK|HKD|HUF|IDR|ILS|KRW|MXN|MYR|NOK|NZD|PLN|RUB
 _UNIT = (r"(?:(?:[£$€¥₹]|\b(?:GBP|USD|EUR|JPY|CHF|INR|" + CODES + r"))\s?(?:['’]?000s?|['’]?(?:mn?|bn|thousands?|millions?|billions?)\b)"
          r"|\bthousands?\b|\bmillions?\b|\bbillions?\b)")
 _UNIT_RE = re.compile("(" + _UNIT + "|%)", re.I)
+_AMOUNT_BEFORE = re.compile(r"(?:^|[^\d/.,\u2013-])\d{1,3}(?:[.,]\d+)?\s?$")        # "at least 50%" is no unit, "2024/25 %" is one
 # where a title says its unit, not where it only has the word ("Grants over 3 million")
 _TITLE_UNIT = re.compile(r"(?:^|[,(:;\u2013-]|\bin)\s*(?:in\s+)?(" + _UNIT + r")\s*(?:$|[),:;])", re.I)
 
@@ -393,7 +394,7 @@ def find_unit(texts: list[str]) -> tuple[str | None, str | None]:
         if not t:
             continue
         t = _unit_signs(t)
-        m = _UNIT_RE.search(t)
+        m = next((m for m in _UNIT_RE.finditer(t) if m[1] != "%" or not _AMOUNT_BEFORE.search(t[:m.start()])), None)
         if m:
             raw = m.group(1)
             norm = re.sub(r"[\s'’]", "", raw).lower().replace("000s", "000")
