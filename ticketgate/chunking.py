@@ -396,6 +396,14 @@ def _section_of(page: D.Page, block: D.Block, chain: list[str], titles: set[str]
     return chains[near.block_id] if near.block_id in chains else chain
 
 
+def _heading_beside(page: D.Page, block: D.Block) -> str | None:
+    """Block id of the heading a wordless picture, such as an icon, stands beside (adapters._attach_captions found it), or None."""
+    if block.kind != D.KIND_CHART or block.text.strip() or not block.bbox or "caption_block" not in (block.chart or {}):
+        return None
+    h = next((b for b in page.blocks if b.block_id == block.chart["caption_block"] and b.kind == D.KIND_HEADING and b.bbox), None)
+    return h.block_id if h and (h.bbox[0] >= block.bbox[2] or h.bbox[2] <= block.bbox[0]) else None
+
+
 def _page_title(page: D.Page, block: D.Block, body: float) -> tuple[str, float] | None:
     """(text, size) of the title in large print at the top of a picture that fills most of the page: such a page starts a part
     of the document of its own, though the layout saw no heading on it. body: the size of the document's running text."""
@@ -952,6 +960,13 @@ def document_chunks(ticket_id: str, part_id: str, part_sha: str, doc: D.Document
             continue
         items.append((page, b))
 
+    # an icon is read before the heading beside it: it goes right after, into the section it belongs to
+    for icon, h in [(it, h) for it in items if (h := _heading_beside(*it))]:
+        at = next((k for k, (_, b) in enumerate(items) if b.block_id == h), -1)
+        if at > items.index(icon):
+            items.remove(icon)
+            items.insert(at, icon)
+
     def list_tail(i: int, page: D.Page, b: D.Block) -> int:
         """B3: a paragraph that introduces a list (ends with ':') or is itself
         a list item keeps the list items that follow it on the same page."""
@@ -1048,7 +1063,8 @@ def document_chunks(ticket_id: str, part_id: str, part_sha: str, doc: D.Document
                 section, section_height, section_page, part = *opening, 0, None
                 if section_height >= doc_height > 0:
                     doc_heading = None
-            above = _heading_above(page, b, _section_of(page, b, chain(), titles, chains))
+            beside = _heading_beside(page, b)
+            above = chains[beside] if beside in chains else _heading_above(page, b, _section_of(page, b, chain(), titles, chains))
             cc = chart_chunk(ticket_id, part_id, part_sha, doc, page, b, above)
             chunks.append(cc)
             fc = chart_values_chunk(ticket_id, part_id, part_sha, doc, page, b, cc, above)

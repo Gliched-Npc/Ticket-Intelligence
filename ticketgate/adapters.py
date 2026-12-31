@@ -30,10 +30,10 @@ from ticketgate import side_names as SN
 
 NATIVE_VERSION = "native-text/11"   # 2: XY-cut reading order, embedded figures; 3: sideways pages read as displayed
 MANY_SEGMENTS = 40                  # a low-text page drawing more line segments than this gets a note
-FROZEN_VERSION = "frozen-run/8"   # 2: figure OCR lines kept with boxes (B1); no header promotion (B3); 3: visual.json;
+FROZEN_VERSION = "frozen-run/9"   # 2: figure OCR lines kept with boxes (B1); no header promotion (B3); 3: visual.json;
                                   # 4: tables split at a repeated heading and joined over a page break; 5: row names from the print
                                   # 6: group headings by repeated names, column names carried to the next page; 7: icons take the heading beside them
-                                  # 8: a heading names the figure below it, not the one above
+                                  # 8: a heading names the figure below it, not the one above; 9: a photo is no icon of the heading beside it
 
 
 class AdapterError(Exception):
@@ -2404,6 +2404,9 @@ def _choose_part_reading(t: D.TableData, n: int, of: int) -> None:
     t.flags.append("the columns of this table could not be told with certainty: values may be missing or under the wrong heading")
 
 
+ICON_HEIGHT = 5     # an icon is at most this many times as high as the heading beside it; a photo beside another column is far higher
+
+
 def _attach_captions(blocks: list[D.Block], size: list[float]) -> None:
     """Nearby caption text for chart blocks: the closest heading or paragraph
     block just above or below, overlapping horizontally. A picture without
@@ -2434,7 +2437,8 @@ def _attach_captions(blocks: list[D.Block], size: list[float]) -> None:
             if o is b or o.kind not in (D.KIND_HEADING, D.KIND_PARAGRAPH) or not o.bbox:
                 continue
             gap = max(o.bbox[0] - b.bbox[2], b.bbox[0] - o.bbox[2])
-            if not b.text.strip() and o.kind == D.KIND_HEADING and b.bbox[1] <= (o.bbox[1] + o.bbox[3]) / 2 <= b.bbox[3] and 0 <= gap <= near:
+            if not b.text.strip() and o.kind == D.KIND_HEADING and b.bbox[1] <= (o.bbox[1] + o.bbox[3]) / 2 <= b.bbox[3] and 0 <= gap <= near \
+                    and b.bbox[3] - b.bbox[1] <= ICON_HEIGHT * (o.bbox[3] - o.bbox[1]):
                 if best_d is None or (-1, gap) < best_d:
                     best, best_d = o, (-1, gap)
                 continue
