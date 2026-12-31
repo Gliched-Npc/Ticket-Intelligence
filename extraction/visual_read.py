@@ -52,6 +52,10 @@ def _area(b):
     return (b["x1"] - b["x0"]) * (b["y1"] - b["y0"])
 
 
+def _box(b):
+    return [int(b[k]) for k in ("x0", "y0", "x1", "y1")]
+
+
 def _coloured(rgb):
     return max(rgb) - min(rgb) > 25
 
@@ -174,21 +178,23 @@ def timeline(img, bs, lines):
         ink[y0:y1, x0:x1] = 0
         out.append((x0, y0, x1, y1, b))
     _, lab, st, _ = cv2.connectedComponentsWithStats(ink, connectivity=8)
-    labels, parents = {}, {}
+    labels, parents, on_line = {}, {}, {}
     for i in np.flatnonzero(np.maximum(st[:, 2], st[:, 3]) >= 10):
         if i == 0:
             continue
         cx0, cy0, cx1, cy1 = st[i][0] - 3, st[i][1] - 3, st[i][0] + st[i][2] + 3, st[i][1] + st[i][3] + 3
-        above, side = [], []
+        above, side, below = [], [], []
         for x0, y0, x1, y1, b in out:
             if x1 < cx0 or x0 > cx1 or y1 < cy0 or y0 > cy1:
                 continue
             if (lab[y1:y1 + 3, x0:x1] == i).any():
                 above.append(b)
             elif (lab[max(0, y0 - 3):y0, x0:x1] == i).any():
-                continue                             # the next label down the line
+                below.append(b)                      # the next label down the line
             elif (lab[y0:y1, x1:x1 + 3] == i).any() or (lab[y0:y1, max(0, x0 - 3):x0] == i).any():
                 side.append(b)
+        if len(above) == 1:
+            on_line.update({id(b): b for b in above + below})
         if len(above) == 1 and side:
             labels[id(above[0])] = above[0]
             for b in side:
@@ -198,9 +204,15 @@ def timeline(img, bs, lines):
             or any(k in labels for k in parents):
         return None
     ev = sorted((b for b, _ in parents.values()), key=lambda b: b["y0"])
-    return {"labels": [{"label": m["text"], "events": [b["text"] for b in ev if parents[id(b)][1][0] is m]}
-                       for m in sorted(labels.values(), key=lambda b: b["y0"])],
-            "bbox": _extent(ev + list(labels.values()))}
+    # a label with no event, drawn like the others on the same line, is one where the page shows nothing
+    first = next(iter(labels.values()))
+    empty = [b for k, b in on_line.items() if k not in labels and k not in parents and _near(b["rgb"], first["rgb"])
+             and abs((b["x0"] + b["x1"]) / 2 - spine[0]) <= 0.02 * img.shape[1] and abs(b["y1"] - b["y0"] - first["y1"] + first["y0"]) <= PAD]
+    out = []
+    for m in sorted([*labels.values(), *empty], key=lambda b: b["y0"]):
+        mine = [b for b in ev if parents[id(b)][1][0] is m]
+        out.append({"label": m["text"], "events": [b["text"] for b in mine], "boxes": [_box(b) for b in mine]})
+    return {"labels": out, "bbox": _extent(ev + list(labels.values()) + empty)}
 
 
 _VALUE = re.compile(r"([£$€]?)(\d[\d,]*(?:\.\d+)?)\s*(bn|m|k|%)?$")
