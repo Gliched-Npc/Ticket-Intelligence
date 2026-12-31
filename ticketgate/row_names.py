@@ -98,12 +98,48 @@ def place_names(rows: list[dict], ranges: list, lines: list[dict], matrix: dict 
     printed = A._printed_lines(header)
     # one line across the names, over a line that names each of their columns: the title of the table
     title = printed.pop(0)[0]["text"] if len(printed) > 1 and len(printed[0]) == 1 and len(printed[-1]) > 1 else None
-    loose = [l["text"] for l in sorted(zone, key=lambda l: (l["box"][1], l["box"][0])) if id(l) not in used
-             and _middle(l["box"]) >= top and D.clean_text(l["text"]) not in in_names]
+    left = [l for l in sorted(zone, key=lambda l: (l["box"][1], l["box"][0])) if id(l) not in used
+            and _middle(l["box"]) >= top and D.clean_text(l["text"]) not in in_names]
+    under = _group_rows([r["y"] for r in rows], [None if i in names else [l for l in on[i] if l in zone] for i in range(len(rows))],
+                        left, near) if names else {}
+    for i, l in under.items():
+        out[i]["under"] = l["text"].strip()
+    loose = [l["text"] for l in left if not any(l is x for x in under.values())]
     return {"rows": out, "cut": cut, "matched": len(names), "loose": loose,
-            "agrees": bool(matrix) and len(names) == len(matrix["rows"]),
+            "confirmed": sorted(names), "agrees": bool(matrix) and len(names) == len(matrix["rows"]),
             "title": title,
             "header": " ".join(" / ".join(l["text"] for l in x) for x in printed) or None}
+
+
+def _group_rows(ys: list[float], own: list, loose: list[dict], near: float) -> dict[int, dict]:
+    """row index -> the heading it stands under, among the names printed beside no single row. own: the names printed on each
+    row, None where the colour reading gave the row its whole name. Such a heading stands on a line of its own above its rows,
+    or in the middle of them, left of their names; any other place says nothing."""
+    out: dict[int, dict] = {}
+    alone = [l for l in loose if min(abs(_middle(l["box"]) - y) for y in ys) >= 3 * near]          # near: a quarter of a step
+
+    def run(i: int, step: int, l: dict) -> list[int]:
+        """The rows from i on that have names only right of the middle of l, up to a heading on a line of its own."""
+        got = []
+        while 0 <= i < len(ys) and own[i] and all(o["box"][0] >= (l["box"][0] + l["box"][2]) / 2 for o in own[i]):
+            got.append(i)
+            i += step
+            if 0 <= i < len(ys) and any(min(ys[i], ys[i - step]) < _middle(a["box"]) < max(ys[i], ys[i - step]) for a in alone):
+                break
+        return got
+    for l in loose:
+        y = _middle(l["box"])
+        after = next((i for i, v in enumerate(ys) if v > y), len(ys))
+        rows = run(after, 1, l)
+        if not any(l is a for a in alone):
+            rows += run(after - 1, -1, l)
+            if len(rows) < 2 or abs(statistics.mean(ys[i] for i in rows) - y) > near:
+                continue
+        for i in rows:
+            if i in out:                 # two headings for one row: neither is certain
+                return {}
+            out[i] = l
+    return out
 
 
 _ARROW = re.compile(r"\W*[→➔➜⟶►▶]\W*")

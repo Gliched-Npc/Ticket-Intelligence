@@ -194,6 +194,33 @@ def _named(row: D.Row) -> str:
     return row.label.rstrip().removesuffix(":") or "[no label]"
 
 
+def _under(row: D.Row) -> str | None:
+    """The heading a row stands under, where the page shows it (row_names)."""
+    return next((f[len(D.UNDER):] for f in row.flags if f.startswith(D.UNDER)), None)
+
+
+def long_names(doc: D.Document, text: str) -> list[str]:
+    """"HRB = Harbour Repair Board" for every short name in the text that the document spells out, always in the same words:
+    "Harbour Repair Board (HRB)". Small words between the names count only when the short name has a letter for them."""
+    short = [w for w in dict.fromkeys(re.findall(r"\b[A-Z][A-Za-z]{1,7}\b", text)) if sum(ch.isupper() for ch in w) > 1]
+    out = []
+    for s in short:
+        found = set()
+        for page, b in doc.blocks():
+            for m in re.finditer(rf"\({s}\)", b.text):
+                words, want, k = re.findall(r"[^\W\d_][\w'\u2019-]*", b.text[:m.start()])[-2 * len(s):], s.lower(), 0
+                while words and want:
+                    k -= 1
+                    if -k > len(words) or words[k][0].lower() != want[-1] and words[k][0].isupper():
+                        break
+                    want = want[:-1] if words[k][0].lower() == want[-1] else want
+                if not want:
+                    found.add(" ".join(words[k:]))
+        if len({f.lower() for f in found}) == 1:
+            out.append(f"{s} = {min(found)}")
+    return out
+
+
 def _row_values(reading: D.Reading, row: D.Row) -> list[str]:
     return [_cell_text(c) for c in row.cells]
 
@@ -250,7 +277,11 @@ def table_chunks(ticket_id, part_id, part_sha, doc: D.Document, page: D.Page,
     lines = list(head)
     lines.append(f"Rows ({t.primary} reading):")
     diffs = []
+    group = None
     for i, r in enumerate(prim.rows):
+        if _under(r) != group:
+            group = _under(r)
+            lines.append(f"Under the heading {group}:" if group else "Under no heading:")
         lines.append(f"{_named(r)}: " + " | ".join(_row_values(prim, r)))
         if alt is not None:
             j = match[i]
@@ -288,8 +319,11 @@ def table_chunks(ticket_id, part_id, part_sha, doc: D.Document, page: D.Page,
     for i, r in enumerate(prim.rows):
         rl = [f"Table row: {r.label or '[no label]'}",
               f"Table: {t.title or 'untitled'} ({t.table_key}), {_page_ref(page)}",
-              f"Quality: {t.quality_class}; reading {t.primary}",
+              f"Quality: {D.Q_UNRESOLVED if D.IN_FAILED_SUM in r.flags else t.quality_class}; reading {t.primary}"
+              + f"; {D.IN_FAILED_SUM}" * (D.IN_FAILED_SUM in r.flags),
               f"Unit: {unit_txt}"]
+        if _under(r):
+            rl.insert(1, f"Under the heading: {_under(r)}")
         if section:
             rl.insert(2, section)
         rl += about
@@ -298,7 +332,8 @@ def table_chunks(ticket_id, part_id, part_sha, doc: D.Document, page: D.Page,
         mr = _matrix_row(page, block, r, prim)
         says = matrix_says(page.visual["colour_matrix"], mr) if mr is not None else None
         if says:
-            rl.append(f"{says} (read from the colours of the cells and the colour key)")
+            short = long_names(doc, says)
+            rl.append(f"{says} (read from the colours of the cells and the colour key" + "".join(f"; {x}" for x in short) + ")")
         alt_vals = None
         if alt is not None:
             j = match[i]
@@ -316,7 +351,7 @@ def table_chunks(ticket_id, part_id, part_sha, doc: D.Document, page: D.Page,
         out.append(_mk(ticket_id, part_id, part_sha, f"{block.block_id}:row{i}", kind=K_TABLE_ROW,
                        text="\n".join(rl), provenance=block.provenance,
                        document_key=doc.document_key, page=page, bbox=block.bbox,
-                       quality_class=t.quality_class, flags=rflags,
+                       quality_class=D.Q_UNRESOLVED if D.IN_FAILED_SUM in r.flags else t.quality_class, flags=rflags,
                        meta=dict(base_meta, row_index=i, row_label=r.label,
                                  table_chunk_id=whole_id, alternate_row=alt_vals,
                                  cells=[{"column": _col_name(prim, c), "raw": cell.raw,
@@ -758,7 +793,8 @@ def visual_chunks(ticket_id, part_id, part_sha, doc, page, on_page: list[Chunk])
             for meaning in dict.fromkeys(t for _, t in r["cells"]):
                 cols = [c for c, t in r["cells"] if t == meaning]
                 lines.append(f"{meaning}: first {cols[0]}, last {cols[-1]}; coloured columns: " + ", ".join(cols))
-            add("colour_matrix", i, lines + [key], m["bbox"])
+            short = long_names(doc, "\n".join(lines))
+            add("colour_matrix", i, lines + [key] + ["Short names: " + "; ".join(short)] * bool(short), m["bbox"])
     if "colour_table" in v:
         m = v["colour_table"]
         key = "Colour key: " + "; ".join(f"{k['colour']} = {k['meaning']}" for k in m["key"])

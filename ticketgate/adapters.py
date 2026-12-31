@@ -1885,6 +1885,9 @@ class FrozenRunAdapter:
         if s1["rows"] is None:
             r1.flags.append("stage1_no_rows: structure not read")
         if named:
+            for row, r in zip(r1.rows, s1_rows):
+                if "under" in r:
+                    row.flags.append(D.UNDER + r["under"])
             r1.flags.append("stage1: row names taken from the words printed on the same line")
             if named["loose"]:
                 r1.flags.append("printed beside no single row, not placed: " + "; ".join(named["loose"]))
@@ -2011,9 +2014,19 @@ class FrozenRunAdapter:
                 q, selected, r1.passes = D.Q_STAGE1_SELECTED, "stage1", True
                 rule = "the colour reading has the same rows with the same values, every row is named, no total fails"
             else:
-                flags += [f"total row {r1.rows[x['row']].label!r} does not add up under {r1.columns[x['column']]!r}"
-                          for x in D.total_row_checks(r1) if not x["ok"] and not D.subtotals_explain(r1, x)]
-                q = D.Q_UNRESOLVED       # read the same two ways: what is open is the printed sum, not the reading
+                # read the same two ways: what is open is the printed sum, not the reading. Only its rows that were read
+                # once stay open, the total among them.
+                q, selected, r1.passes = D.Q_STAGE1_SELECTED, "stage1", True
+                rule = "the colour reading has the same rows with the same values; a printed total does not add up, its rows read once stay open"
+                flags.append(D.TOTAL_OFF)
+                totals = [-1, *sorted({x["row"] for x in D.total_row_checks(r1)})]
+                for x in D.total_row_checks(r1):
+                    if x["ok"] or D.subtotals_explain(r1, x):
+                        continue
+                    flags.append(f"total row {r1.rows[x['row']].label!r} does not add up under {r1.columns[x['column']]!r}")
+                    for i in range(max(t for t in totals if t < x["row"]) + 1, x["row"] + 1):
+                        if i not in named["confirmed"] and D.IN_FAILED_SUM not in r1.rows[i].flags:
+                            r1.rows[i].flags.append(D.IN_FAILED_SUM)
         if q == D.Q_UNRESOLVED and len(readings) == 2 and all(r.passes for r in readings.values()):
             said = [[(sorted(_tokens(r.label)), *_values(r)) for r in x.rows if any(c.raw for c in r.cells)] for x in readings.values()]
             if said[0] and said[0] == said[1]:
