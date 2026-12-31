@@ -198,8 +198,67 @@ def _row_values(reading: D.Reading, row: D.Row) -> list[str]:
     return [_cell_text(c) for c in row.cells]
 
 
+_POINTS_BELOW = re.compile(r"\btables?\b(?! above)|\bbelow\b|\bas follows\b", re.I)
+NAME_CHARS = 500            # a longer introduction is a text of its own, not the name of a table
+
+
+def _introduction(text: str) -> str | None:
+    """The sentences of a paragraph that introduce the table printed under it: from the first one that points to it
+    ("the table below", "as follows") to the end; else the last one, when it ends with a colon."""
+    said = re.split(r"(?<=[.!?])\s+(?=[^\W\d_a-z]|[£$€])", " ".join(D.clean_text(text).split()))
+    start = next((i for i, x in enumerate(said) if _POINTS_BELOW.search(x)), len(said) - 1 if said[-1].endswith(":") else None)
+    intro = " ".join(said[start:]) if start is not None else ""
+    return intro if 0 < len(intro) <= NAME_CHARS else None
+
+
+def _total_line(t: D.TableData) -> tuple | None:
+    """(name, first value) of the total a table ends with."""
+    rows = t.readings[t.primary].rows
+    last = rows[-1] if rows else None
+    if last is None or not D.clean_text(last.label).lower().startswith("total"):
+        return None
+    value = next((c for c in last.cells if c.value is not None), None)
+    return (D.clean_text(last.label), value.raw) if value is not None else None
+
+
+def table_names(doc: D.Document) -> tuple[dict[str, str], dict[str, str]]:
+    """What each table is called in its chunks, by table key: its printed title; without one, or with a mere repeat of the
+    heading, the sentence that introduces it; a part of a joined table takes the name of the first part. A table with neither
+    that stands directly under another one says so. Nothing is made up: a table with none of these stays "untitled".
+    Second: where a table goes on, for each part of a joined table but the last."""
+    names: dict[str, str] = {}
+    goes_on: dict[str, str] = {}
+    pages: dict[str, D.Page] = {}
+    for page, b in doc.blocks():
+        t = b.table
+        if t is None:
+            continue
+        pages[t.table_key] = page
+        if t.joined and t.continuation_of in names:
+            first = names[t.continuation_of].split(" (continued from page ")[0]
+            goes_on[t.continuation_of] = f"{_page_ref(page)}, table {t.table_key}"
+            names[t.table_key] = f"{first} (continued from {_page_ref(pages[t.continuation_of])})"
+            continue
+        headings = {D.clean_text(o.text) for o in page.blocks if o.kind == D.KIND_HEADING}
+        above = [o for o in page.blocks if o is not b and b.bbox and o.bbox and o.bbox[3] <= b.bbox[1] + 5
+                 and min(o.bbox[2], b.bbox[2]) > max(o.bbox[0], b.bbox[0])
+                 and o.label not in D.FURNITURE_LABELS and D.FLAG_RUNNING not in o.flags]
+        near = max(above, key=lambda o: o.bbox[3], default=None)
+        name = t.title or "untitled"
+        if near is not None and (not t.title or D.clean_text(t.title) in headings):
+            if near.kind == D.KIND_PARAGRAPH and (intro := _introduction(near.text)):
+                name = f"{t.title}: {intro}" if t.title else intro
+            elif not t.title and near.table is not None and near.table.table_key in names and not names[near.table.table_key].startswith("untitled"):
+                total = _total_line(t)
+                name += f", printed directly below the table \"{names[near.table.table_key].split(' (continued from page ')[0]}\"" + (
+                    f" and with the same total ({total[0]}: {total[1]})" if total and total == _total_line(near.table) else "")
+        names[t.table_key] = name
+    return names, goes_on
+
+
 def table_chunks(ticket_id, part_id, part_sha, doc: D.Document, page: D.Page,
-                 block: D.Block, heading_chain: list[str] | None = None) -> list[Chunk]:
+                 block: D.Block, heading_chain: list[str] | None = None, name: str | None = None, goes_on: str | None = None) -> list[Chunk]:
+    """name, goes_on: from table_names."""
     t = block.table
     prim = t.readings[t.primary]
     if D.AS_LINES in prim.flags:
@@ -212,6 +271,7 @@ def table_chunks(ticket_id, part_id, part_sha, doc: D.Document, page: D.Page,
         return [_mk(ticket_id, part_id, part_sha, f"{block.block_id}:lines", kind=K_PARAGRAPH, text="\n".join(text),
                     provenance=block.provenance, document_key=doc.document_key, page=page, bbox=block.bbox, flags=[D.AS_LINES],
                     meta={"block_id": block.block_id, "label": "diagram", "heading_chain": list(heading_chain or [])})]
+    name = name or t.title or "untitled"
     alt = t.readings[t.alternate] if t.alternate is not None else None
     match = align_rows(prim, alt) if alt is not None else []
     flags = list(t.flags) + list(prim.flags)
@@ -235,7 +295,7 @@ def table_chunks(ticket_id, part_id, part_sha, doc: D.Document, page: D.Page,
                ("read the same two ways, but a printed total is not the sum of its rows; "
                 if any(f.startswith("agrees with the colour reading") for f in flags) else "no reading selected (readings disagree or both fail); ") +
                f"{t.primary} shown first" + (f", {t.alternate} kept" if t.alternate else ""))
-    head = [f"Table: {t.title or 'untitled'}",
+    head = [f"Table: {name}",
             f"Location: {_page_ref(page)}, table {t.table_key}",
             f"Quality: {t.quality_class}; {sel_txt}",
             f"Unit: {unit_txt}",
@@ -245,6 +305,8 @@ def table_chunks(ticket_id, part_id, part_sha, doc: D.Document, page: D.Page,
     if t.continuation_of:
         head.append(f"Continues table {t.continuation_of} ({t.joined})" if t.joined else
                     f"Possibly continues table {t.continuation_of}")
+    if goes_on:
+        head.append(f"Continues on {goes_on}: the rows here are not the whole table")
     head += [f[0].upper() + f[1:] for f in t.flags if f.startswith(("possibly continued by ", "not joined with "))]
     head += about
     lines = list(head)
@@ -287,7 +349,7 @@ def table_chunks(ticket_id, part_id, part_sha, doc: D.Document, page: D.Page,
     whole_id = out[0].chunk_id
     for i, r in enumerate(prim.rows):
         rl = [f"Table row: {r.label or '[no label]'}",
-              f"Table: {t.title or 'untitled'} ({t.table_key}), {_page_ref(page)}",
+              f"Table: {name} ({t.table_key}), {_page_ref(page)}",
               f"Quality: {t.quality_class}; reading {t.primary}",
               f"Unit: {unit_txt}"]
         if section:
@@ -321,7 +383,7 @@ def table_chunks(ticket_id, part_id, part_sha, doc: D.Document, page: D.Page,
     return out
 
 
-def joined_chunks(ticket_id, part_id, part_sha, doc: D.Document, chunks: list[Chunk]) -> list[Chunk]:
+def joined_chunks(ticket_id, part_id, part_sha, doc: D.Document, chunks: list[Chunk], names: dict[str, str]) -> list[Chunk]:
     """One more whole-table chunk for each table that runs over a page break (docmodel.TableData.joined). It has no row
     chunks of its own: its rows are the row chunks of its parts, which name it (joined_chunk_id) and stay as they are."""
     runs: dict[str, list[tuple[D.Page, D.Block]]] = {}
@@ -337,7 +399,7 @@ def joined_chunks(ticket_id, part_id, part_sha, doc: D.Document, chunks: list[Ch
         head = next(c for c in parts if c.kind == K_TABLE and c.meta["table_key"] == keys[0])
         quality = max((b.table.quality_class for _, b in run), key=JOINED_QUALITY.index)
         lines = ["Section: " + " > ".join(head.meta["heading_chain"])] if head.meta["heading_chain"] else []
-        lines += [f"Table: {t.title or 'untitled'}",
+        lines += [f"Table: {names[t.table_key]}",
                   "Location: one table over " + " and ".join(_page_ref(p) for p, _ in run) + f", tables {' + '.join(keys)}",
                   f"Quality: {quality}; joined from its parts, which are also stored one by one",
                   f"Joined: the same headings are printed on each page; {end.joined}",
@@ -829,6 +891,7 @@ LARGER_HEADING = 1.33
 def document_chunks(ticket_id: str, part_id: str, part_sha: str, doc: D.Document, embedder,
                     *, token_limit: int = DEFAULT_PROSE_TOKEN_LIMIT) -> tuple[list[Chunk], dict]:
     """Chunks for one document, plus a report of blocks not chunked and why."""
+    names, goes_on = table_names(doc)
     chunks: list[Chunk] = []
     skipped: list[dict] = []
     doc_heading: str | None = None
@@ -954,7 +1017,8 @@ def document_chunks(ticket_id: str, part_id: str, part_sha: str, doc: D.Document
                               page=page, bbox=bbox, flags=flags, meta=meta))
             continue
         if b.kind == D.KIND_TABLE:
-            chunks.extend(table_chunks(ticket_id, part_id, part_sha, doc, page, b, chain()))
+            chunks.extend(table_chunks(ticket_id, part_id, part_sha, doc, page, b, chain(), names[b.table.table_key],
+                                       goes_on[b.table.table_key] if b.table.table_key in goes_on else None))
             continue
         if b.kind == D.KIND_CHART:
             above = _heading_above(page, b, chain())
@@ -977,7 +1041,7 @@ def document_chunks(ticket_id: str, part_id: str, part_sha: str, doc: D.Document
                           page=page, bbox=b.bbox, flags=b.flags,
                           meta={"block_id": b.block_id, "label": b.label}))
     flush_heading()
-    chunks.extend(joined_chunks(ticket_id, part_id, part_sha, doc, chunks))
+    chunks.extend(joined_chunks(ticket_id, part_id, part_sha, doc, chunks, names))
     for page in doc.pages:
         chunks.extend(visual_chunks(ticket_id, part_id, part_sha, doc, page, [
             c for c in chunks if c.page_physical == page.physical]))
