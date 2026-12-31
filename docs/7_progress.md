@@ -1521,5 +1521,5 @@ Checks: a Total column is compared with the columns it covers; a sum per kind of
 is found (13 false "Note 15" findings gone); a total that is off counts as a misprint only when another column adds up or one digit differs.
 Finance, all five checked by eye: 18 (0.4% / 0.2%), 109 (Capital 29,296,261 / 29,296,161), 115 (1,852,317 / 1,852,117), 183 (10,544 / 10,554),
 233 (2024-25 totals leave out 13.6). The four other loaded reports: the two new checks raise nothing.
-The stored findings are from the old checks: until `scripts/validate_document.py --reread` is run, only 18, 109 and 115 are marked, with whole boxes.
+Merged into `docling-tables`; both stored finance copies were checked again (`scripts/validate_document.py --reread`): the five pages show in the app.
 Exact places need the frozen OCR lines; a report read from its own text layer gets the box of the block or table.
