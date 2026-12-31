@@ -200,13 +200,14 @@ def _under(row: D.Row) -> str | None:
 
 
 def long_names(doc: D.Document, text: str) -> list[str]:
-    """"HRB = Harbour Repair Board" for every short name in the text that the document spells out, always in the same words:
-    "Harbour Repair Board (HRB)". Small words between the names count only when the short name has a letter for them."""
+    """"HRB = Harbour Repair Board" for every short name in the text that the document spells out in one way:
+    "Harbour Repair Board (HRB)"; "and" for "or" is the same way, the more frequent one is given. Small words between the names
+    count only when the short name has a letter for them."""
     short = [w for w in dict.fromkeys(re.findall(r"\b[A-Z][A-Za-z]{1,7}\b", text)) if sum(ch.isupper() for ch in w) > 1]
     out = []
     for s in short:
-        found = set()
-        for page, b in doc.blocks():
+        found = Counter()
+        for _, b in doc.blocks():
             for m in re.finditer(rf"\({s}\)", b.text):
                 words, want, k = re.findall(r"[^\W\d_][\w'\u2019-]*", b.text[:m.start()])[-2 * len(s):], s.lower(), 0
                 while words and want:
@@ -215,9 +216,9 @@ def long_names(doc: D.Document, text: str) -> list[str]:
                         break
                     want = want[:-1] if words[k][0].lower() == want[-1] else want
                 if not want:
-                    found.add(" ".join(words[k:]))
-        if len({f.lower() for f in found}) == 1:
-            out.append(f"{s} = {min(found)}")
+                    found[" ".join(words[k:])] += 1
+        if len({tuple(w for w in f.lower().split() if w not in ("and", "or")) for f in found}) == 1:
+            out.append(f"{s} = {min(found, key=lambda f: (-sum(n for x, n in found.items() if x.lower() == f.lower()), f))}")
     return out
 
 
@@ -793,7 +794,7 @@ def visual_chunks(ticket_id, part_id, part_sha, doc, page, on_page: list[Chunk])
             for meaning in dict.fromkeys(t for _, t in r["cells"]):
                 cols = [c for c, t in r["cells"] if t == meaning]
                 lines.append(f"{meaning}: first {cols[0]}, last {cols[-1]}; coloured columns: " + ", ".join(cols))
-            short = long_names(doc, "\n".join(lines))
+            short = long_names(doc, "\n".join(lines + [key]))
             add("colour_matrix", i, lines + [key] + ["Short names: " + "; ".join(short)] * bool(short), m["bbox"])
     if "colour_table" in v:
         m = v["colour_table"]
@@ -830,8 +831,13 @@ def visual_chunks(ticket_id, part_id, part_sha, doc, page, on_page: list[Chunk])
                  f"Words whose value is not certain, {where}: {t}" for t, where in (m["loose"] if "loose" in m else [])]
         if given and not m["items"] and all(x in given for x, _ in m["unsure"]):
             lines = []                   # every value has its name in the rows below: no word here waits for one
+        # "7.0 (3.5)" beside a total printed as "(2030 £30bn)": the bracket holds the value of that period
+        periods = {x[1]: t for t in m["says"] for x in [re.fullmatch(r"\(((?:19|20)\d\d(?:\s?[-/\u2013]\s?\d{2,4})?)\s[^()]*\d[^()]*\)", t.strip())] if x}
+        paired = any(re.fullmatch(r"[^()]*\d[^()]*\([^()]*\d[^()]*\)", x["value"].strip()) for x in m["items"])
+        note = [f'A value in brackets behind another one is that of {p}, not a minus: the figure prints its total as "{t}".'
+                for p, t in periods.items()] if len(periods) == 1 and paired else []
         for i, part in enumerate(_parts(lines) if lines else []):
-            add("values", i, [f"Values of a figure on {ref} ({VISUAL_NOTE})."] + part, m["bbox"])
+            add("values", i, [f"Values of a figure on {ref} ({VISUAL_NOTE})."] + note + part, m["bbox"])
     for i, r in enumerate(v["kpis"] if "kpis" in v else []):
         lines = [f"Values under their periods on {ref} ({G.KPI_NOTE}).",
                  f"{r['label']}: " + ", ".join(f"{p} = {x}" for p, x in r["values"])]
