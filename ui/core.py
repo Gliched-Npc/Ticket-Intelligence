@@ -968,8 +968,8 @@ def start_ask_job(ticket: str, question: str, provider: str, embedder: str, mode
         raise ValueError("bad ticket, provider or embedder")
     profile = _check_provider(provider, embedder, model)
     q = " ".join(str(question).split())
-    if not q or len(q) > 500:
-        raise ValueError("the question must be 1-500 characters")
+    if not q:
+        raise ValueError("the question is empty")
     cmd = [PIPELINE_PY, "-I", BACKEND_SCRIPT, "ask", "--ticket", ticket, "--question", q,
            "--provider", provider, "--embedder", embedder, "--user", ui_user(), "--vault", vault_root()]
     if profile is not None:

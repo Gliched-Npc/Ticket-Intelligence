@@ -322,3 +322,13 @@ def test_a_single_upload_is_named_by_its_file(roots):
     with open(os.path.join(jobs, jid + ".log"), "w", encoding="utf-8") as fh:
         fh.write(f"[10:00:00] pack: out/{TICKET}/20310101T000000Z-abcdef\n[10:00:00] gate: ticket {TICKET} GREEN\n")
     assert C.ticket_names()[TICKET] == "gizmo_2031"
+
+
+def test_a_long_question_is_passed_on_whole(roots, monkeypatch):
+    sent = []
+    monkeypatch.setattr(C, "_start", lambda kind, cmd, meta: sent.append(cmd))
+    q = "Q1. What is the total? " + "Please use the restated figures. " * 100
+    C.start_ask_job("3c18607a-df4b-40b9-89f5-c71be47c76ed", q, "fake", "hash")
+    assert sent[0][sent[0].index("--question") + 1] == q.strip()
+    with pytest.raises(ValueError, match="empty"):
+        C.start_ask_job("3c18607a-df4b-40b9-89f5-c71be47c76ed", "  ", "fake", "hash")

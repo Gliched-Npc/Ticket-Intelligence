@@ -701,7 +701,7 @@ def page_ask() -> None:
     ticket = _report_select("ask")
     if ticket is None:
         return
-    q = st.text_area("Question", max_chars=500, key="ask_q",
+    q = st.text_area("Question", key="ask_q",
                      help="Phrase your request as a question (ending with '?').")
     provider, model, embedder = _advanced("ask", "must match the ticket's build", with_charts=True)
     key_ok = _key_ok(provider)
@@ -712,7 +712,7 @@ def page_ask() -> None:
             st.session_state["ask_job"] = C.start_ask_job(ticket, q, provider, embedder, model=model,
                                                            read_charts=bool(st.session_state["ask_read_charts"]))
             st.session_state["ask_result"] = None
-        except ValueError as exc:
+        except (ValueError, OSError) as exc:     # OSError: longer than a Windows command line, about 32,000 characters
             st.error(C.scrub(str(exc)))
     if "ask_job" in st.session_state:
         job_panel("ask_job")
