@@ -1458,3 +1458,12 @@ Search by meaning only: "Which KPIs measure SO1 Growth, and their values?" finds
 Sixth fix, after reading every piece alone as for page 183: the explanation, name and source of a figure say which figure they belong to.
 The stored data is NOT rebuilt yet: the user decides. Open: page 21 has no explanation (its text is inside a picture region), page 23 has a
 section named only "KPI:" and two results without a source; page 20 icon section.
+
+### Page 76, stored with its meaning (31 December)
+Branch `page-76-meaning`, on top of `page-183-meaning` (which gives drawings their title and section). Four general fixes: the words of a diagram are
+read box by box when the usual order tears a box apart (`frozen-run/9`); boxes and titled areas are said in the order of the page; a figure without a
+caption beside it gives the title it prints itself, so a question naming "Figure 12" also gets its links; short names in a diagram are spelled out.
+Compared over all 254 pages: 21 entries changed, none dropped, no number lost. Full tests: 1,943 passed, 16 skipped.
+Search with reranker, in memory: "What does Figure 12 show?" and "levels of the hierarchy" now bring the links. Worse: "What does the Audit and Risk
+Committee connect to?" now brings page 65 and not page 76; with "in the risk management framework" added, page 76 is first.
+The stored data is NOT rebuilt.
