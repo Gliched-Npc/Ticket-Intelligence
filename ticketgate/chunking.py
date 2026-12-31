@@ -516,7 +516,33 @@ def chart_chunk(ticket_id, part_id, part_sha, doc, page, block, heading_chain=No
                      "heading_chain": hc})
 
 
-VISUAL_NOTE = "read from the colours, boxes and lines drawn on the page, no model; approximate"
+VISUAL_NOTE = ("the words and numbers are as printed; which of them belong together is read from the colours, boxes and lines "
+               "drawn on the page, no model")
+_PERIOD = r"(?:19|20)\d\d(?:\s?[-/\u2013]\s?\d{2,4})?"
+_AMOUNT = r"[£$€]?\s?\d[\d,]*(?:\.\d+)?(?:\s?(?:%|bn|m|k))?"
+_BRACKET_PERIOD = re.compile(rf"\(({_PERIOD})[\s:=]+({_AMOUNT})\)", re.I)
+
+
+def two_periods(m: dict) -> list[str] | None:
+    """The values of a figure that prints "7.0 (3.5)" everywhere and says once what stands in the brackets: "(2023-24 £30.2bn)".
+    Each value then gets its own period, so that no bracket is taken for a minus. None when the figure does not say it once,
+    or when a value has no bracket."""
+    said = [x for x in (_BRACKET_PERIOD.fullmatch(t.strip()) for t in m["says"]) if x]
+    if len(said) != 1 or m["unsure"] or len(m["items"]) < 4:
+        return None
+    before, whole = said[0].groups()
+    split = [re.fullmatch(rf"({_AMOUNT})(?:; also printed there:)?\s*\((?:{re.escape(before)}[\s:=]+)?({_AMOUNT})\)", i["value"], re.I)
+             for i in m["items"]]
+    if not all(split):
+        return None
+    total = [i["name"] for i, x in zip(m["items"], split) if x.group(2) == whole]
+    now = {p for p in re.findall(_PERIOD, total[0]) if p != before} if len(total) == 1 else set()
+    now = f"{now.pop()} = " if len(now) == 1 else ""
+    units = {u for t in m["says"] for u in re.findall(r"\((?:in\s)?([£$€]\s?(?:bn|m|k|'?000s?)|%)\)", t, re.I)}
+    unit = f" ({units.pop()})" if len(units) == 1 else ""
+    return [f"In this figure the number in brackets is the value of {before}, not a minus: it prints \"{said[0].group(0)}\"."] + [
+        f"{i['name']}{' (' + i['key'] + ', by the colour key)' if i['key'] else ''}: {now}{x.group(1)}, {before} = {x.group(2)}"
+        + unit * (not re.search(r"[£$€%]|bn$|m$", x.group(1))) for i, x in zip(m["items"], split)]
 
 
 def _shared(a, b) -> float:
@@ -734,6 +760,7 @@ def visual_chunks(ticket_id, part_id, part_sha, doc, page, on_page: list[Chunk])
         lines = [f"{i['name']}{' (' + i['key'] + ', by the colour key)' if i['key'] else ''}: {i['value']} ({i['how']}{says})"
                  for i in m["items"]] + [f"Value without a sure name, {where}: {x}{says}" for x, where in m["unsure"] if x not in given] + [
                  f"Words whose value is not certain, {where}: {t}" for t, where in (m["loose"] if "loose" in m else [])]
+        lines = two_periods(m) or lines
         if given and not m["items"] and all(x in given for x, _ in m["unsure"]):
             lines = []                   # every value has its name in the rows below: no word here waits for one
         for i, part in enumerate(_parts(lines) if lines else []):
