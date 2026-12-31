@@ -1425,6 +1425,26 @@ def _sentence_at(text: str, pos: int) -> str:
     return text[start:m.start() if m else len(text)]
 
 
+_PART_END = re.compile(r"[,;]\s|\b(?:and|but|while|whereas)\b", re.I)
+
+
+def _own_part(text: str, n: dict, amounts: list[dict]) -> str:
+    """The part of n's sentence that is about n: from where the part of the amount before it ends to the first comma or
+    "and" after n. The last amount's part runs to the end of the sentence, the first one's from its start."""
+    sentence = _sentence_at(text, n["start"])
+    at = text.rfind(sentence, 0, n["start"] + len(sentence))
+    inside = [m for m in amounts if at <= m["start"] < at + len(sentence)]
+    i = inside.index(n)
+
+    def end(j: int) -> int:
+        if j == len(inside) - 1:
+            return at + len(sentence)
+        m = _PART_END.search(text, inside[j]["end"], inside[j + 1]["start"])
+        return m.start() if m else inside[j + 1]["start"]
+
+    return text[end(i - 1) if i else at:end(i)]
+
+
 def _column_kind(column: str) -> str:
     """A column's name without its year or date: this year's and last year's column hold the same kind of amount."""
     return " ".join(w for w in re.findall(r"[^\W\d_]+", column.lower()) if w != "restated" and not re.fullmatch(_MONTH, w))
@@ -1440,8 +1460,9 @@ def lost_minus(answer: str, claims: list[dict], chunks: dict) -> list[tuple[str,
     Brackets are also how a report prints what it takes off (costs, debts, income in a table of costs), so a
     bracket counts only when the answer calls the amount something to have, when the name of the row or column says
     what brackets mean, or when the row has a plus amount for another year.
-    shortcut: English words only, and a word about another number in the same sentence counts; add words per language
-    when reports in other languages come in."""
+    An amount is judged by its own part of the sentence when that part names it, else by the whole sentence.
+    shortcut: English words only, and a part ends at the first "and" ("£7m of loans and debts and net assets of £5m" passes);
+    add words per language when reports in other languages come in."""
     cells = [(r["cell"], parse_operand(r["cell"]["stored"] or "")) for r in claims
              if "cell" in r and "stored" in r["cell"]]
     plus = {v.normalize() for _, v in cells if v is not None and v > 0}
@@ -1453,7 +1474,10 @@ def lost_minus(answer: str, claims: list[dict], chunks: dict) -> list[tuple[str,
         row = chunks[cell["chunk_id"]]
         unit = unit_scale(cell["unit"]) if "unit" in cell else None
         same = [n for n in said if n["value"] == abs(v) or unit and _is_cell_in_full(n, answer, [abs(v)], unit)]
-        around = [_sentence_at(answer, n["start"]) for n in same]
+        parts = [_own_part(answer, n, said) for n in same]
+        label = set(re.findall(r"[^\W\d_]{4,}", (cell["row_label"] or "").lower()))
+        named = [t for t in parts if _PLUS_SAID.search(t) or label and label <= set(re.findall(r"[^\W\d_]{4,}", t.lower()))]
+        around = parts if named else [_sentence_at(answer, n["start"]) for n in same]
         names = [x or y for name in (cell["row_label"] or "", cell["column"]) for x, y in _TWO_WAY.findall(name)]
         in_brackets = {w.lower() for name in names for w in re.findall(r"[^\W\d_]{4,}", name)}
         if not same or any(n["neg"] or _in_brackets(n, answer) for n in same) or any(

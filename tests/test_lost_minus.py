@@ -35,6 +35,10 @@ def _lost(a):
     ("Pitch repairs were £23m.", "Pitch repairs", "(23)"),
     ("Visitors changed by 56%.", "Visitors, change on last year", "-56%"),                      # a minus is never a layout
     ("Loans fell. Net assets were £5,310m.", "Assets less debts", "(5,310)"),                    # the word is about something else
+    ("Income was £48m, debts were £700m, and assets less debts were £5,310m.", "Assets less debts", "(5,310)"),
+    ("There were £700m of debts and net assets of £5,310m.", "Assets less debts", "(5,310)"),
+    ("Debts were £700m and pitch repairs were £23m.", "Pitch repairs", "(23)"),                  # named by its row
+    ("Assets less debts were £5,310m. Income (£48m) minus debts (£700m) gives £5,310m.", "Assets less debts", "(5,310)"),
 ])
 def test_a_minus_said_as_a_plus_is_flagged_and_sent_back(text, row, raw):
     a, r = _said(text, row, raw)
@@ -55,6 +59,12 @@ def test_a_minus_said_as_a_plus_is_flagged_and_sent_back(text, row, raw):
     ("Transfers to reserves were £69m.", "Transfers to reserves", "(69)"),
     ("Visitors fell by 56%.", "Visitors, change on last year", "-56%"),
     ("There were 900 members.", "Members", "900"),
+    # the word that says it stands in another part of the sentence, and the amount's own part has no name
+    ("The deficit was £390m in the year before, and rose to £410m.", "Surplus/(deficit) for the year", "(410)"),
+    ("The deficit was £390m, against £410m for the year.", "Surplus/(deficit) for the year", "(410)"),
+    ("Debts were £700m and assets less debts were £5,310m, a negative amount.", "Assets less debts", "(5,310)"),
+    ("Income was £48m and net assets were £5,310m (negative), with 900 members.", "Assets less debts", "(5,310)"),
+    ("Net assets of the league were £900m and bank loans were £700m.", "Bank loans", "(700)"),    # "net assets" is another amount
 ])
 def test_ordinary_wordings_of_a_minus_pass(text, row, raw):
     a, r = _said(text, row, raw)
