@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import pytest
 
+from test_answering import _ans, _asks, _chunk, _claim, _pack, _verify
 from ticketgate import chunking as C
 from ticketgate import docmodel as D
 from ticketgate.embedding import HashEmbedder
@@ -68,3 +69,18 @@ def test_a_chart_says_what_its_short_names_stand_for():
     ("A 'Senior Boat Officer' (SBO).", {"SBO": "Senior Boat Officer"})])
 def test_a_short_name_is_explained_only_where_the_document_does(text, got):
     assert C.short_names([text]) == got
+
+
+def test_a_printed_block_value_is_not_called_approximate():
+    c = _blocks(_report())
+    assert "approximate" not in c.text and "approximate" not in c.quality_flags
+
+
+@pytest.mark.parametrize("flags, warned", [([], False), (["geometry_grouped", "approximate"], True)])
+def test_an_answer_warns_only_about_figure_text_that_is_approximate(flags, warned):
+    ch = _chunk("c1", "Block chart on page 3.\nHO: £59m (red block)", kind="figure_text")
+    ch["quality_flags"], ch["meta"]["mode"] = flags, "blocks"
+    pack, prompt = _pack([ch])
+    cl = _claim("C1", "HO: £59m (red block)", text="HO got £59m.", value="£59m")
+    (a,) = _verify(pack, prompt, _ans(answer="HO got £59m.", citations=["C1"], asks=_asks(cl)))
+    assert any("approximate" in f for f in a["flags"]) == warned, a["flags"]

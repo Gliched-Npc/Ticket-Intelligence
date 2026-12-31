@@ -2759,7 +2759,8 @@ def verify_answers(obj: dict, pack: A.Pack, prompt: str, *, reduced: set, fallba
             if ch["kind"] == "chart" and ch["chunk_id"] not in read_chart_ids:
                 flags.append(f"{c} is a chart or image region that was not read; values come from OCR "
                              f"words in no guaranteed order")
-            if ch["kind"] == "figure_text":
+            # a drawing whose values are printed inside their own shapes is stored without the flag
+            if ch["kind"] == "figure_text" and not ("mode" in ch["meta"] and "quality_flags" in ch and "approximate" not in ch["quality_flags"]):
                 flags.append(f"{c} is figure text grouped by position (OCR lines paired by geometry; no model "
                              f"read the image): each value-label pairing is approximate")
         a["approximate_sources"] = [c for c, ch in cited_chunks.items() if ch["kind"] == KIND_CHART_READING]

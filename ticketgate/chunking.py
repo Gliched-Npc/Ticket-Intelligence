@@ -517,6 +517,9 @@ def chart_chunk(ticket_id, part_id, part_sha, doc, page, block, heading_chain=No
 
 
 VISUAL_NOTE = "read from the colours, boxes and lines drawn on the page, no model; approximate"
+# extraction/visual_read.blocks() keeps a block chart only when every block prints its own name and amount and the areas fit
+BLOCK_NOTE = ("each name and amount is printed inside its own block; the size of a block shows its amount, "
+              "its colour only tells it from the others")
 
 
 def _shared(a, b) -> float:
@@ -735,10 +738,12 @@ def visual_chunks(ticket_id, part_id, part_sha, doc, page, on_page: list[Chunk])
         odd = misread(lines, doc, page)
         if odd:
             lines = lines + ["Possibly misread: " + "; ".join(f"'{w}' (elsewhere in this document: '{o}')" for w, o in odd)]
+        if what == "blocks":
+            note = BLOCK_NOTE
         out.append(_mk(ticket_id, part_id, part_sha, f"p{page.physical:04d}:visual:{what}{n}", kind=K_FIGURE_TEXT,
                        text="\n".join(lead + lines), provenance=D.PROV_OCR, document_key=doc.document_key, page=page,
                        bbox=[float(x) for x in bbox], quality_class=None,
-                       flags=["geometry_grouped", "approximate"] + ["possibly_misread"] * bool(odd),
+                       flags=["geometry_grouped"] + ["approximate"] * (what != "blocks" or bool(odd)) + ["possibly_misread"] * bool(odd),
                        meta={"label": "visual reading", "note": note, "mode": what,
                              "heading_chain": hc, **more,
                              **({"source_chunk_id": src.chunk_id} if src is not None else {})}))
@@ -766,7 +771,7 @@ def visual_chunks(ticket_id, part_id, part_sha, doc, page, on_page: list[Chunk])
             f"{t['label']}: {e}" for t in m["labels"] for e in t["events"]] + [
             f'Unclear when "{e}" is, its line meets the time line {where}.' for e, where in (m["unclear"] if "unclear" in m else [])], m["bbox"])
     if "blocks" in v:
-        add("blocks", 0, [f"Block chart on {ref} ({VISUAL_NOTE})."] + [
+        add("blocks", 0, [f"Block chart on {ref} ({BLOCK_NOTE})."] + [
             f"{b['name']}: {b['value']} ({b['colour']} block)" for b in v["blocks"]["items"]], v["blocks"]["bbox"])
     for i, g in enumerate(v["label_areas"] if "label_areas" in v else []):
         add("label_areas", i, [f"Words of a picture on {ref}, by the coloured area they stand on ({VISUAL_NOTE})."] + [
