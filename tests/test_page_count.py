@@ -20,6 +20,21 @@ def test_the_page_count_is_in_the_evidence_only_when_stored():
     assert "pages_in_attachment" not in prompt.split("DATA (one JSON")[0]
 
 
+def test_a_guessed_page_number_is_not_given_as_printed():
+    _, prompt = _pack([dict(_paged(), page_number_guessed=True), dict(_paged("z"), page_number_guessed=False), _paged("y")])
+    assert [e["page_printed"] for e in A.parse_data_block(prompt)["evidence"]] == [None, "12", "12"]
+
+
+@pytest.mark.parametrize("value, guessed, ok", [
+    ("printed page 11", True, False), ("printed page 11", False, True), ("physical page 12", True, True)])
+def test_a_guessed_page_number_is_not_confirmed_as_printed(value, guessed, ok):
+    pack, prompt = _pack([dict(_paged(), page_printed="11", page_number_guessed=guessed)])
+    text = f"The address is on {value}."
+    (a,) = _verify(pack, prompt, _ans(answer=text, citations=["C1"], asks=_asks(
+        _claim("C1", "", text, value, value_type="page"))))
+    assert a["asks"][0]["claims"][0]["verified"] is ok, a["flags"]
+
+
 @pytest.mark.parametrize("value, text, ok", [
     ("page 12 of 12", "The address is on page 12 of 12.", True),
     ("physical 12 of 12", "The address is on the last page of the 12-page attachment.", True),

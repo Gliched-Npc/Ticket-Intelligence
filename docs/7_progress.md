@@ -1531,3 +1531,9 @@ Now "the first / last / final page", "page 183", "pages 4-6" and "printed page 2
 (`answering.named_pages`, recorded as `named_pages_added`). A page number is the physical one unless the question says "printed page". More than 10 pages
 named: none are added. A question that names no page is unchanged.
 Not done: the ticket's own emails still take places in the search result before they are dropped.
+
+### A page number nobody printed is no longer called printed (31 December)
+Q8 said "physical page 254, printed page 253", but the back page prints no number: extraction had worked 253 out from page 253 before it, and that was lost
+on the way to the answer. Such a number (no number found, numbered pages on one side only) is no longer given to the model, confirmed in a claim or listed in
+the sources. Finance: pages 2, 3 and 254. Pages 5, 8, 112 and 113 keep theirs: they do print it, white on red, where OCR missed it.
+A question can still ask for "printed page 253" and gets page 254. Nothing is reloaded: the source of the number was stored already.

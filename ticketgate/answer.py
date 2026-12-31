@@ -681,11 +681,16 @@ def page_count(c: dict) -> int | None:
     return c["document_pages"] if "document_pages" in c and c["page_physical"] is not None else None
 
 
+def page_printed(c: dict) -> str | None:
+    """The page number to state as printed; None when it was only worked out from the pages before or after."""
+    return None if "page_number_guessed" in c and c["page_number_guessed"] else c["page_printed"]
+
+
 def chunk_label_text(c: dict, *, has_chart_reading: bool = False) -> dict:
     """What the model sees for one evidence chunk."""
     m = c["meta"]
     total = {"pages_in_attachment": page_count(c)} if page_count(c) else {}
-    e = {"kind": c["kind"], "page_physical": c["page_physical"], **total, "page_printed": c["page_printed"],
+    e = {"kind": c["kind"], "page_physical": c["page_physical"], **total, "page_printed": page_printed(c),
          "quality_class": c["quality_class"], "text": c["text"]}
     if "table_key" in m:
         e["table"] = m["table_key"]

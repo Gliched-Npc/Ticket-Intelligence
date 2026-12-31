@@ -1124,7 +1124,8 @@ def _check_page(cl: dict, c: str, ctx: _Ctx, rec: dict) -> None:
     if "joined_from" in ch["meta"]:      # a table over several pages is on each of them
         ch = next((r for r in ctx.table_rows(ch) if num in (str(r["page_physical"]), norm_quote(r["page_printed"] or "").casefold())), ch)
     phys = str(ch["page_physical"]) if ch["page_physical"] is not None else None
-    prin = norm_quote(ch["page_printed"]).casefold() if ch["page_printed"] else None
+    printed = A.page_printed(ch)
+    prin = norm_quote(printed).casefold() if printed else None
     matched = None
     if which != "printed" and phys is not None and num.lstrip("0") == phys:
         matched = "physical"
@@ -1132,9 +1133,9 @@ def _check_page(cl: dict, c: str, ctx: _Ctx, rec: dict) -> None:
         matched = "printed"
     if matched is None:
         p.append(f"page {value!r} is not the cited chunk's page (physical {ch['page_physical']}, "
-                 f"printed {ch['page_printed'] or 'none'})")
+                 f"printed {printed or 'none'})")
         return
-    rec["page"] = {"page_physical": ch["page_physical"], "page_printed": ch["page_printed"], "matched": matched}
+    rec["page"] = {"page_physical": ch["page_physical"], "page_printed": printed, "matched": matched}
 
 
 _CURRENCIES = frozenset(name for name, _ in _CURRENCY_PATTERNS) | frozenset(D.CODES.split("|"))
@@ -3120,7 +3121,7 @@ def readback(conn, user_id: str, ticket_id: str, build_id: str, pack: A.Pack, an
                 "readback": "ok" if r is not None and cid not in report["hash_mismatch"] else "FAILED",
                 "kind": r["kind"] if r else None,
                 "page_physical": r["page_physical"] if r else None,
-                "page_printed": r["page_printed"] if r else None,
+                "page_printed": A.page_printed(r) if r else None,
                 "part_id": r["part_id"] if r else None, "message_ref": r["message_ref"] if r else None,
                 "table": r["meta"]["table_key"] if r and "table_key" in r["meta"] else None,
                 "row": r["meta"]["row_label"] if r and "row_label" in r["meta"] else None,
