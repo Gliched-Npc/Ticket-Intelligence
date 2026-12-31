@@ -822,6 +822,10 @@ def page_titles(doc: D.Document) -> set[str]:
     return {b.block_id for p, k, b in cand if not repeats(p, k) or large(p, b)}
 
 
+# Letters that reach above or below the line change the measured size of one print size by up to about 1.3
+LARGER_HEADING = 1.33
+
+
 def document_chunks(ticket_id: str, part_id: str, part_sha: str, doc: D.Document, embedder,
                     *, token_limit: int = DEFAULT_PROSE_TOKEN_LIMIT) -> tuple[list[Chunk], dict]:
     """Chunks for one document, plus a report of blocks not chunked and why."""
@@ -831,10 +835,12 @@ def document_chunks(ticket_id: str, part_id: str, part_sha: str, doc: D.Document
     section: str | None = None
     doc_height = 0.0                     # printed size of doc_heading
     section_height, last_title = 0.0, ""
+    part: tuple[str, float, int] | None = None      # the larger heading on the same page that section stands under: text, size, page
+    section_page = 0                     # 0 also for a heading over several lines: the space between them blurs its size
     pending_heading: tuple[D.Page, D.Block] | None = None
 
     def chain() -> list[str]:
-        return [h for h in (doc_heading, section) if h]
+        return [h for h in (doc_heading, part[0] if part and section else None, section) if h]
 
     def flush_heading():
         nonlocal pending_heading
@@ -891,18 +897,23 @@ def document_chunks(ticket_id: str, part_id: str, part_sha: str, doc: D.Document
                 if section and b.label == "table_title" and _names_a_part(one_line) and (
                         _line_height(b) >= 0.9 * section_height > 0 or last_title.endswith(" " + section) and not one_line.endswith(" " + section)):
                     flush_heading()
-                    section, section_height = one_line, _line_height(b)
+                    section, section_height, section_page, part = one_line, _line_height(b), page.physical, None
                 last_title = one_line if b.label == "table_title" else last_title
                 continue
             flush_heading()
             if b.label in DOC_HEADING_LABELS:
-                doc_heading, section, doc_height = one_line, None, _line_height(b)
+                doc_heading, section, doc_height, part = one_line, None, _line_height(b), None
             else:
                 # printed as large as the heading it would stand under: a part of its own, not a section of that one. The
                 # title at the top of a page may be a little smaller; a cover title is far larger and stays.
                 if _line_height(b) >= (0.8 if b.block_id in titles else 1.0) * doc_height > 0:
                     doc_heading = None
-                section, section_height = one_line, _line_height(b)
+                size = _line_height(b)
+                if section and size and section_page == page.physical and section_height >= LARGER_HEADING * size:
+                    part = (section, section_height, page.physical)
+                elif part and not (part[2] == page.physical and part[1] >= LARGER_HEADING * size > 0 and section_height <= 1.15 * size):
+                    part = None          # smaller than the heading before it: it may stand under that one, so no parent is named
+                section, section_height, section_page = one_line, size, 0 if "\n" in b.text.strip() else page.physical
             pending_heading = (page, b)
             continue
         if b.kind == D.KIND_PARAGRAPH:

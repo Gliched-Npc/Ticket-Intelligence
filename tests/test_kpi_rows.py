@@ -234,3 +234,30 @@ def test_blocks_of_only_periods_or_values_name_their_figure():
     assert got["2030-31\n2029-30"] == [about, "2030-31", "2029-30"]
     assert got["4.2%\n-1.5%"] == [about + ": 2030-31 = 4.2%, 2029-30 = -1.5%", "4.2%", "-1.5%"]
     assert all("Part of a figure" not in "\n".join(v) for k, v in got.items() if k not in ("2030-31\n2029-30", "4.2%\n-1.5%"))
+
+
+def _sections(*heads):
+    """The section of a paragraph under each heading: (text, printed height, page)."""
+    pages, y = {}, 0
+    for i, (text, h, p) in enumerate(heads):
+        y += 100
+        for kind, t, high in ((D.KIND_HEADING, text, h), (D.KIND_PARAGRAPH, f"Text number {i} stands here.", 20)):
+            pages.setdefault(p, []).append(D.Block(
+                block_id=f"p{p:04d}-b{len(pages.get(p, [])):03d}", kind=kind, label="paragraph_title" if kind == D.KIND_HEADING else "text",
+                bbox=[100, y, 600, y + high * (t.count("\n") + 1)], order=len(pages.get(p, [])), text=t, text_norm=D.clean_text(t), provenance=D.PROV_OCR, words=t.split()))
+            y += 80
+    doc = D.Document("k", "s", "a", "v", len(pages), [D.Page(physical=p, printed=None, printed_source=None, route="SCANNED", route_reason=None,
+                                                             coord_space="x", size=[1275, 1650], blocks=bs) for p, bs in pages.items()], {})
+    return [c.meta["heading_chain"] for c in C.document_chunks("t", "p", "s", doc, HashEmbedder())[0] if c.kind == C.K_PARAGRAPH]
+
+
+@pytest.mark.parametrize("heads,sections", [
+    ([("Our harbour", 40, 1), ("Ferries", 29, 1), ("Cranes", 28, 1)], [["Our harbour"], ["Our harbour", "Ferries"], ["Our harbour", "Cranes"]]),
+    ([("Our harbour", 40, 1), ("Ferries", 29, 1), ("Staff", 40, 1)], [["Our harbour"], ["Our harbour", "Ferries"], ["Staff"]]),
+    ([("Trips (all)", 29, 1), ("Cranes", 23, 1)], [["Trips (all)"], ["Cranes"]]),                     # brackets, not a larger print
+    ([("Our harbour", 40, 1), ("Ferries", 29, 1), ("Crew", 23, 1)], [["Our harbour"], ["Our harbour", "Ferries"], ["Crew"]]),
+    ([("Our harbour\nand docks", 40, 1), ("Ferries", 29, 1)], [["Our harbour and docks"], ["Ferries"]]),
+    ([("Our harbour", 40, 1), ("Ferries", 29, 2)], [["Our harbour"], ["Ferries"]]),
+])
+def test_a_clearly_larger_heading_on_the_page_is_kept_above(heads, sections):
+    assert _sections(*heads) == sections
