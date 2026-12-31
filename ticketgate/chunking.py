@@ -274,6 +274,8 @@ def table_chunks(ticket_id, part_id, part_sha, doc: D.Document, page: D.Page,
     name = name or t.title or "untitled"
     alt = t.readings[t.alternate] if t.alternate is not None else None
     match = align_rows(prim, alt) if alt is not None else []
+    same = alt is not None and len(prim.rows) == len(alt.rows) and None not in match \
+        and all(_row_values(alt, alt.rows[j]) == _row_values(prim, r) for r, j in zip(prim.rows, match))
     flags = list(t.flags) + list(prim.flags)
     if not prim.headers_complete:
         flags.append("headers_incomplete")
@@ -293,7 +295,8 @@ def table_chunks(ticket_id, part_id, part_sha, doc: D.Document, page: D.Page,
     cols = [_col_name(prim, i) for i in range(len(prim.columns))]
     sel_txt = (f"selected reading: {t.selected}" + (f"; {D.TOTAL_OFF}" if D.TOTAL_OFF in flags else "") if t.selected else
                ("read the same two ways, but a printed total is not the sum of its rows; "
-                if any(f.startswith("agrees with the colour reading") for f in flags) else "no reading selected (readings disagree or both fail); ") +
+                if any(f.startswith("agrees with the colour reading") for f in flags) else
+                "both readings hold the same values; " if t.quality_class == D.Q_AGREED and same else "no reading selected (readings disagree or both fail); ") +
                f"{t.primary} shown first" + (f", {t.alternate} kept" if t.alternate else ""))
     head = [f"Table: {name}",
             f"Location: {_page_ref(page)}, table {t.table_key}",

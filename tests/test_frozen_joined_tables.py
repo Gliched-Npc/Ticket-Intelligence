@@ -456,3 +456,14 @@ def test_an_untitled_table_right_under_another_says_so_and_no_more():
         'untitled, printed directly below the table "Gizmo risk" and with the same total (Total gizmos: 1,102)'
     assert names([("Widgets", "3", "4")]) == 'untitled, printed directly below the table "Gizmo risk"'
     assert names([("Widgets", "3", "4")], title=None) == "untitled"
+
+
+def test_two_readings_with_the_same_values_are_not_called_different():
+    def text(rows, quality=D.Q_AGREED):
+        d = _doc(_page(TOP, "Gizmo risk"))
+        (t,) = _tables(d)
+        t.readings["stage2"], t.selected, t.alternate, t.quality_class = _reading(rows, COLS, "stage2"), None, "stage2", quality
+        return next(c["text"] for c in _rows_and_tables(d) if c["kind"] == "table")
+    assert "both readings hold the same values" in text(TOP)
+    for t in (text([TOP[0], ("Gizmo bonds held", "469", "529")]), text(TOP[:1]), text(TOP, D.Q_UNRESOLVED)):
+        assert "readings disagree or both fail" in t
