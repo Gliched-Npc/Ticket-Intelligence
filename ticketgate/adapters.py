@@ -30,9 +30,9 @@ from ticketgate import side_names as SN
 
 NATIVE_VERSION = "native-text/10"   # 2: XY-cut reading order, embedded figures; 3: sideways pages read as displayed
 MANY_SEGMENTS = 40                  # a low-text page drawing more line segments than this gets a note
-FROZEN_VERSION = "frozen-run/6"   # 2: figure OCR lines kept with boxes (B1); no header promotion (B3); 3: visual.json;
+FROZEN_VERSION = "frozen-run/7"   # 2: figure OCR lines kept with boxes (B1); no header promotion (B3); 3: visual.json;
                                   # 4: tables split at a repeated heading and joined over a page break; 5: row names from the print
-                                  # 6: group headings by repeated names, column names carried to the next page
+                                  # 6: group headings by repeated names, column names carried to the next page; 7: icons take the heading beside them
 
 
 class AdapterError(Exception):
@@ -2405,7 +2405,8 @@ def _choose_part_reading(t: D.TableData, n: int, of: int) -> None:
 
 def _attach_captions(blocks: list[D.Block], size: list[float]) -> None:
     """Nearby caption text for chart blocks: the closest heading or paragraph
-    block just above or below, overlapping horizontally."""
+    block just above or below, overlapping horizontally. A picture without
+    words, such as an icon, belongs to a heading printed beside it, if any."""
     near = 0.08 * size[1]
     for b in blocks:
         if b.kind != D.KIND_CHART or not b.bbox:
@@ -2413,6 +2414,11 @@ def _attach_captions(blocks: list[D.Block], size: list[float]) -> None:
         best, best_d = None, None
         for o in blocks:
             if o is b or o.kind not in (D.KIND_HEADING, D.KIND_PARAGRAPH) or not o.bbox:
+                continue
+            gap = max(o.bbox[0] - b.bbox[2], b.bbox[0] - o.bbox[2])
+            if not b.text.strip() and o.kind == D.KIND_HEADING and b.bbox[1] <= (o.bbox[1] + o.bbox[3]) / 2 <= b.bbox[3] and 0 <= gap <= near:
+                if best_d is None or (-1, gap) < best_d:
+                    best, best_d = o, (-1, gap)
                 continue
             if min(o.bbox[2], b.bbox[2]) - max(o.bbox[0], b.bbox[0]) <= 0:
                 continue

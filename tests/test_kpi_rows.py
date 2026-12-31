@@ -261,3 +261,14 @@ def _sections(*heads):
 ])
 def test_a_clearly_larger_heading_on_the_page_is_kept_above(heads, sections):
     assert _sections(*heads) == sections
+
+
+def test_an_icon_belongs_to_the_heading_beside_it():
+    def b(n, kind, text, box):
+        return D.Block(block_id=f"b{n}", kind=kind, label="text", bbox=box, order=n, text=text, text_norm=text, provenance=D.PROV_OCR,
+                       words=text.split(), chart={"caption": None} if kind == D.KIND_CHART else None)
+    above, head = b(1, D.KIND_PARAGRAPH, "An introduction.", [150, 100, 900, 200]), b(2, D.KIND_HEADING, "Ferries", [380, 250, 560, 280])
+    icon, chart = b(3, D.KIND_CHART, "", [160, 220, 300, 350]), b(3, D.KIND_CHART, "4.2%", [160, 220, 300, 350])
+    for pic, caption in ((icon, "Ferries"), (chart, "An introduction.")):
+        A._attach_captions([above, head, pic], [1275, 1650])
+        assert pic.chart["caption"] == caption
