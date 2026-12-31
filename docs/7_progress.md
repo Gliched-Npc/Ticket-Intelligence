@@ -1457,3 +1457,12 @@ an icon takes the heading beside it (`frozen-run/7`). Compared over all 254 page
 Search by meaning only: "Which KPIs measure SO1 Growth, and their values?" finds the values at 26 and 18 (was 1,153 and 725).
 The stored data is NOT rebuilt yet: the user decides. Open: page 21 has no explanation (its text is inside a picture region), page 23 has a
 section named only "KPI:" and two results without a source; page 20 icon section.
+
+### Page 56, text printed on a picture (31 December, branch `page56-picture-text`)
+A page that is one picture with a large title opens a part of the report (pages 12, 46, 56, 142, 218, 238). The title is now a heading, text printed
+level under it is stored as paragraphs with their own sub-heading, and every later page carries the part's name until the next part opens (`frozen-run/8`).
+A picture that was checked no longer says "not yet read" in its details. Slanted lines (photographed page, 238) stay with the picture.
+Compared over all 254 pages: the content changed on those six pages only; 3,118 other entries gained the name of their part, none lost a section.
+Search trial without reranker, 42 expected items: in the top 10 38 (was 36), in the top 30 39 (was 40; the whole-table entry of page 144 for Q4).
+"Which report includes the auditor's opinion?" 3 (was 24). The stored data is NOT rebuilt yet: one rebuild after the other page branches are in.
+Not done: what a photo shows is not described; the entry says so.
