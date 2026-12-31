@@ -82,6 +82,21 @@ def test_what_is_no_key():
     assert key_page(("fish", "wheel"), ("Catch", "Catch")) == []
 
 
+def test_signs_in_a_table_are_found_on_cells_of_any_colour():
+    key, img = key_page(*KEY), np.full((900, 1200, 3), 255, np.uint8)
+    lines = [line(170, 100, "Storm"), line(170, 400, "Theft"), line(170, 650, "Rust")]
+    for y, ground in ((90, (225, 168, 150)), (390, (195, 195, 205)), (640, (255, 255, 255))):
+        cv2.rectangle(img, (160, y), (1100, y + 240), ground, -1)
+    for l in lines:
+        cv2.putText(img, l["text"], (170, l["box"][1] + 18), cv2.FONT_HERSHEY_SIMPLEX, 0.7, (0, 0, 0), 2)
+    draw(img, 175, 140, 84, "wheel")
+    draw(img, 178, 440, 62, "fish")
+    got = S.table_signs(img, [160, 90, 1100, 880], lines, key)
+    assert [s["meaning"] for s in got] == ["Fleet", "Catch"]
+    assert all(abs(a - b) <= 12 for s, box in zip(got, ([175, 140, 259, 224], [178, 440, 240, 502])) for a, b in zip(s["box"], box))
+    assert S.table_signs(img, [160, 640, 1100, 880], lines, key) == []
+
+
 if __name__ == "__main__":
     for n, f in list(globals().items()):
         if n.startswith("test_"):

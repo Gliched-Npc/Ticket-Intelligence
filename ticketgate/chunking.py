@@ -199,6 +199,12 @@ def _under(row: D.Row) -> str | None:
     return next((f[len(D.UNDER):] for f in row.flags if f.startswith(D.UNDER)), None)
 
 
+def _signs(row: D.Row) -> list[str]:
+    """What the signs printed in a row mean (adapters._signs_on_rows)."""
+    said = [f[len(D.SIGN):] for f in row.flags if f.startswith(D.SIGN)]
+    return ["The sign in this row means " + "; ".join(said)] if said else []
+
+
 def long_names(doc: D.Document, text: str) -> list[str]:
     """"HRB = Harbour Repair Board" for every short name in the text that the document spells out (short_names)."""
     names = short_names([b.text for _, b in doc.blocks() if b.text])
@@ -266,7 +272,7 @@ def table_chunks(ticket_id, part_id, part_sha, doc: D.Document, page: D.Page,
         if _under(r) != group:
             group = _under(r)
             lines.append(f"Under the heading {group}:" if group else "Under no heading:")
-        lines.append(f"{_named(r)}: " + " | ".join(_row_values(prim, r)))
+        lines.append(f"{_named(r)}: " + " | ".join(_row_values(prim, r) + _signs(r)))
         if alt is not None:
             j = match[i]
             if j is None:
@@ -310,7 +316,7 @@ def table_chunks(ticket_id, part_id, part_sha, doc: D.Document, page: D.Page,
             rl.insert(1, f"Under the heading: {_under(r)}")
         if section:
             rl.insert(2, section)
-        rl += about
+        rl += about + _signs(r)
         for c, cell in enumerate(r.cells):
             rl.append(f"{_col_name(prim, c)}: {_cell_text(cell)}")
         mr = _matrix_row(page, block, r, prim)
@@ -370,7 +376,7 @@ def joined_chunks(ticket_id, part_id, part_sha, doc: D.Document, chunks: list[Ch
         for p, b in run:
             r = b.table.readings[b.table.primary]
             lines.append(f"On {_page_ref(p)}:")
-            lines += [f"{_named(x)}: " + " | ".join(_row_values(r, x)) for x in r.rows]
+            lines += [f"{_named(x)}: " + " | ".join(_row_values(r, x) + _signs(x)) for x in r.rows]
         checked = end.joined.startswith("total checked")
         out.append(_mk(ticket_id, part_id, part_sha, f"{first.block_id}:joined", kind=K_TABLE, text="\n".join(lines),
                        provenance=first.provenance, document_key=doc.document_key, page=page, bbox=first.bbox,

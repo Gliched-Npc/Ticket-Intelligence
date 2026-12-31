@@ -1,7 +1,7 @@
-"""What the small signs (icons) on the events of a time line mean, by the key the document prints: two or more signs on one page,
+"""What the small signs (icons) on the events of a time line or in the rows of a table mean, by the key the document prints: two or more signs on one page,
 each with a heading beside it. The key may stand on another page, so this runs once all pages are read.
 Geometry and pixels only: no model, nothing sent anywhere. A sign that does not clearly look like one of the key has no meaning.
-  python signs.py RUN: adds "signs" to the time lines in visual.json, once per run."""
+  python signs.py RUN: adds "signs" to the time lines and "table_signs" to the pages with tables in visual.json, once per run."""
 import pathlib, sys
 import cv2
 import numpy as np
@@ -73,17 +73,43 @@ def event_signs(img, box, lines, key):
     return [meaning(look(img, b), key) for b in sorted(found)]
 
 
+def table_signs(img, box, lines, key):
+    """[{"box", "meaning"}] of the signs of the key drawn in a table, from top to bottom. The cells have grounds of their own, so the
+    signs of the key are looked for at every size between a line of text and the largest sign of a page."""
+    x0, y0, x1, y1 = (max(0, int(v)) for v in box)
+    part = img[y0:y1, x0:x1]
+    tall = [l["box"][3] - l["box"][1] for l in lines if x0 <= l["box"][0] <= x1 and y0 <= (l["box"][1] + l["box"][3]) / 2 <= y1]
+    side, found = 1.3 * (float(np.median(tall)) if tall else SIDE / 2), []
+    while side <= min(0.15 * img.shape[1], *part.shape[:2]):
+        f = SIDE / side
+        small = cv2.resize(part, None, fx=f, fy=f, interpolation=cv2.INTER_AREA) if min(part.shape[:2]) * f >= SIDE + 1 else None
+        for _, k in key if small is not None else []:
+            fit = cv2.matchTemplate(small, k.astype(np.uint8), cv2.TM_CCOEFF_NORMED)
+            for y, x in zip(*np.where((fit >= ALIKE) & (fit == cv2.dilate(fit, np.ones((SIDE // 2 + 1, SIDE // 2 + 1)))))):
+                b = [x0 + int(x / f), y0 + int(y / f), x0 + int((x + SIDE) / f), y0 + int((y + SIDE) / f)]
+                sign = look(img, b)
+                found.append((max(alike(sign, k2) for _, k2 in key), b, meaning(sign, key)))
+        side *= 1.1
+    out = []
+    for score, b, name in sorted(found, key=lambda t: -t[0]):       # of the sizes and places that overlap, the best one
+        if score >= ALIKE and all(min(b[2], o["box"][2]) <= max(b[0], o["box"][0]) or min(b[3], o["box"][3]) <= max(b[1], o["box"][1]) for o in out):
+            out.append({"box": b, "meaning": name})
+    return sorted((o for o in out if o["meaning"]), key=lambda o: o["box"][1])
+
+
 def main():
     import common as C
     from PIL import Image
     run = pathlib.Path(sys.argv[1])
     pages = {p: d for p in range(1, C.n_pages(run) + 1) if (d := C.read_json(C.page_dir(run, p) / "visual.json"))}
     todo = [p for p, d in pages.items() if d["found"] and "timeline" in d["found"]]
+    tables = {p: t for p in pages if (s := C.read_json(C.page_dir(run, p) / "stage1.json"))
+              and (t := [r["coordinate"] for r in s["layout_regions"] if r["label"] == "table"])}
     keys = {}
 
     def image(p):
         return np.asarray(Image.open(C.page_dir(run, p) / "page150_upright.png").convert("RGB"))
-    for p in pages if todo else []:
+    for p in pages if todo or tables else []:
         s1 = C.read_json(C.page_dir(run, p) / "stage1.json")
         if sum(r["label"] in ("image", "chart") for r in s1["layout_regions"]) >= 2:
             k = page_key(image(p), s1["layout_regions"], C.read_json(C.page_dir(run, p) / "words.json")["lines"])
@@ -102,8 +128,19 @@ def main():
             for t, s in zip(tl["labels"], best[2]):
                 t["signs"] = s
             C.atomic_write(C.page_dir(run, p) / "visual.json", pages[p])
-    C.atomic_write(run / "signs.json", {"stage1_hash": C.stage1_hash(), "keys": {str(q): [n for n, _ in k] for q, k in keys.items()}, "time_lines": todo})
-    C.log_event(run, f"signs: keys on pages {sorted(keys)}, time lines on pages {todo}")
+    signed = []
+    for p, boxes in tables.items() if keys else []:
+        img, lines, best = image(p), C.read_json(C.page_dir(run, p) / "words.json")["lines"], None
+        for q, key in keys.items():
+            got = [s for b in boxes for s in table_signs(img, b, lines, key)]
+            if got and (best is None or (len(got), -abs(p - q)) > best[0]):
+                best = ((len(got), -abs(p - q)), q, got)
+        if best:
+            pages[p]["found"] = {**(pages[p]["found"] or {}), "table_signs": {"key": best[1], "signs": best[2]}}
+            C.atomic_write(C.page_dir(run, p) / "visual.json", pages[p])
+            signed.append(p)
+    C.atomic_write(run / "signs.json", {"stage1_hash": C.stage1_hash(), "keys": {str(q): [n for n, _ in k] for q, k in keys.items()}, "time_lines": todo, "tables": signed})
+    C.log_event(run, f"signs: keys on pages {sorted(keys)}, time lines on pages {todo}, tables on pages {signed}")
 
 
 if __name__ == "__main__":

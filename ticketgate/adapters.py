@@ -1774,6 +1774,7 @@ class FrozenRunAdapter:
                 table = self._table(phys, pt, pmeta, sel_by[key] if len(parts) == 1 or len(blank) > 1 else
                                     {"class": "unresolved: both fail", "selected": None},
                                     sum_by[key] if key in sum_by else None, sel, plines, _matrix_in(page.visual, pbox))
+                _signs_on_rows(table, plines, pbox, page.visual)
                 if len(blank) > 1:
                     table.table_key += f"-{n}" if n > 1 else ""
                     table.flags.append(f"split: this region holds {len(blank)} tables with headings of their own; table {n}")
@@ -2421,6 +2422,29 @@ def _choose_part_reading(t: D.TableData, n: int, of: int) -> None:
             t.flags.append(f"{less.name} left out columns; every value it read is in {full.name}, whose totals add up")
             return
     t.flags.append("the columns of this table could not be told with certainty: values may be missing or under the wrong heading")
+
+
+def _signs_on_rows(t: D.TableData, lines: list[dict], box: list[float], visual: dict | None) -> None:
+    """Each sign the page draws in a table (extraction/signs.py) goes to the row whose printed name stands above or beside it. When
+    a row's name is not found on the page, or a sign stands above the first one, it is not known whose sign it is: none is given."""
+    found = visual["table_signs"] if visual and "table_signs" in visual else {"signs": []}
+    signs = [(s, (s["box"][1] + s["box"][3]) / 2) for s in found["signs"] if _inside(((s["box"][0] + s["box"][2]) / 2, (s["box"][1] + s["box"][3]) / 2), box)]
+    rows = t.readings[t.primary].rows
+    if not signs or not rows:
+        return
+    flat = lambda x: " ".join(D.clean_text(x or "").lower().split())
+    printed, tops = sorted(((l["box"][1], flat(l["text"])) for l in lines if len(flat(l["text"])) > 2), key=lambda x: x[0]), []
+    for r in rows:
+        name = flat(r.label)
+        top = next((y for y, x in printed if name and (not tops or y > tops[-1]) and (name + " ").startswith(x + " ")), None)
+        if top is None:
+            break
+        tops.append(top)
+    if len(tops) < len(rows) or min(y for _, y in signs) < tops[0]:
+        t.flags.append(f"signs in the table not given to a row: {'; '.join(dict.fromkeys(s['meaning'] for s, _ in signs))}")
+        return
+    for s, y in signs:
+        rows[max(i for i, top in enumerate(tops) if top <= y)].flags.append(f"{D.SIGN}{s['meaning']} (key on page {found['key']})")
 
 
 ICON_HEIGHT = 5     # an icon is at most this many times as high as the heading beside it; a photo beside another column is far higher

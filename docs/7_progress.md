@@ -1470,5 +1470,7 @@ section named only "KPI:" and two results without a source; page 20 icon section
 Branch `page-22-meaning`, on top of `page-183-meaning`. Two general fixes: a sentence cut by a column break before a name or a number is joined again
 (an open bracket, a comma, or a last word such as "the" or "of" says it goes on); an icon is stored in the section of the heading beside it, and a photo
 beside another column no longer counts as an icon. Compared over five reports: 104 pieces joined into the one before, no word lost, no table text changed.
-The titles of continued tables come from `page-200-meaning`. Open: the icons in the rows of pages 21 and 22 (SO2: Public Finances) are not stored.
+The titles of continued tables come from `page-200-meaning`. The icons in table rows (19, 21, 22, 24, 25; ten rows) are read by `extraction/signs.py` from the key on page 16 and stand in the row and the whole table;
+a table whose row names are not all found gets none, with a flag. Tables write out their short names (FRS on 21 and 22; 491 finance pieces changed, only added to).
+The icons show only after `signs.py` has run on the reading (about 1.5 minutes for tables). Open: the icons beside paragraphs on page 36.
 The stored data is NOT rebuilt.
