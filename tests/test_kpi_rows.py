@@ -228,12 +228,15 @@ def test_words_wait_for_a_value_only_while_one_is_left():
     assert "9.9%" in left and "dry summer" in left and "4.2%" not in left
 
 
-def test_blocks_of_only_periods_or_values_name_their_figure():
+def test_each_piece_around_a_figure_says_which_one_it_belongs_to():
     got = {c.meta["raw_text"]: c.text.split("\n")[1:] for c in _page() if c.kind == C.K_PARAGRAPH}
-    about = f"Part of a figure ({G.KPI_NOTE}): Ferry trips per resident (%)"
-    assert got["2030-31\n2029-30"] == [about, "2030-31", "2029-30"]
-    assert got["4.2%\n-1.5%"] == [about + ": 2030-31 = 4.2%, 2029-30 = -1.5%", "4.2%", "-1.5%"]
-    assert all("Part of a figure" not in "\n".join(v) for k, v in got.items() if k not in ("2030-31\n2029-30", "4.2%\n-1.5%"))
+    first = {k.split("\n")[0]: v[0] for k, v in got.items()}
+    about, pairs = f"Part of a figure ({G.KPI_NOTE}): Ferry trips per resident (%)", ": 2030-31 = 4.2%, 2029-30 = -1.5%"
+    assert first["2030-31"] == about and got["2030-31\n2029-30"][1:] == ["2030-31", "2029-30"]
+    assert first["4.2%"] == first["Ferry trips per"] == about + pairs
+    assert first["This counts how often each person takes the ferry"] == "Explains the measure: Ferry trips per resident (%)"
+    assert first["Source: Harbour Office"] == "Printed below the figures: Ferry trips per resident (%)"
+    assert first["Ferry trips rose by 4.2%, helped"] == "Ferry trips rose by 4.2%, helped" and first["Measure:"] == "Measure:"
 
 
 def _sections(*heads):
@@ -242,9 +245,10 @@ def _sections(*heads):
     for i, (text, h, p) in enumerate(heads):
         y += 100
         for kind, t, high in ((D.KIND_HEADING, text, h), (D.KIND_PARAGRAPH, f"Text number {i} stands here.", 20)):
-            pages.setdefault(p, []).append(D.Block(
-                block_id=f"p{p:04d}-b{len(pages.get(p, [])):03d}", kind=kind, label="paragraph_title" if kind == D.KIND_HEADING else "text",
-                bbox=[100, y, 600, y + high * (t.count("\n") + 1)], order=len(pages.get(p, [])), text=t, text_norm=D.clean_text(t), provenance=D.PROV_OCR, words=t.split()))
+            here = pages.setdefault(p, [])
+            here.append(D.Block(
+                block_id=f"p{p:04d}-b{len(here):03d}", kind=kind, label="paragraph_title" if kind == D.KIND_HEADING else "text",
+                bbox=[100, y, 600, y + high * (t.count("\n") + 1)], order=len(here), text=t, text_norm=D.clean_text(t), provenance=D.PROV_OCR, words=t.split()))
             y += 80
     doc = D.Document("k", "s", "a", "v", len(pages), [D.Page(physical=p, printed=None, printed_source=None, route="SCANNED", route_reason=None,
                                                              coord_space="x", size=[1275, 1650], blocks=bs) for p, bs in pages.items()], {})
