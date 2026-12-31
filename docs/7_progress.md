@@ -1458,3 +1458,10 @@ Search by meaning only: "Which KPIs measure SO1 Growth, and their values?" finds
 Sixth fix, after reading every piece alone as for page 183: the explanation, name and source of a figure say which figure they belong to.
 The stored data is NOT rebuilt yet: the user decides. Open: page 21 has no explanation (its text is inside a picture region), page 23 has a
 section named only "KPI:" and two results without a source; page 20 icon section.
+
+### Page 22, sentences and icons (31 December)
+Branch `page-22-meaning`, on top of `page-183-meaning`. Two general fixes: a sentence cut by a column break before a name or a number is joined again
+(an open bracket, a comma, or a last word such as "the" or "of" says it goes on); an icon is stored in the section of the heading beside it, and a photo
+beside another column no longer counts as an icon. Compared over five reports: 104 pieces joined into the one before, no word lost, no table text changed.
+The titles of continued tables come from `page-200-meaning`. Open: the icons in the rows of pages 21 and 22 (SO2: Public Finances) are not stored.
+The stored data is NOT rebuilt.
