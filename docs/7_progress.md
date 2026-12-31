@@ -1449,3 +1449,11 @@ rejections moves. Full tests: 1,310 passed, 1 skipped, 0 failed. Details: end of
 ### Inside the PDF page (31 December)
 View-only app page for any stored report (dropdown as on Ask): PDF page with the chunk boxes, what was extracted, the chunks, and the embedding of the picked chunk with its
 5 closest chunks. Reads only what is stored (`backend.py page` and `vector`). A table row has no box of its own: its whole table is boxed.
+
+### Page 49, stored with its meaning (31 December)
+Six commits on `page-49-meaning` (from `a1b1d01`), general rules only. A number in brackets in a figure gets the period the figure gives it (pages 49, 50);
+printed figures are no longer called approximate; rows with the same words cut into other columns are no difference between readings; the picture copy
+of a figure read elsewhere keeps only the words that reading lacks; a table or figure carries the sentence that says what it is for; exact lookup ignores the
+note column, and the second column names a row where the first repeats. Compared over all 254 pages: 182 chunks changed, no cell, row label or quality mark
+changed. 909 exact questions: 139 answered (was 131), none changed. Not done on purpose: exact cells for the figure's rounded amounts, because page 144 has the
+same amounts in £m and the two would look like a conflict. The stored data is NOT rebuilt yet: the user decides.
