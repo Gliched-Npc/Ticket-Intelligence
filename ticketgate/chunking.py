@@ -200,26 +200,9 @@ def _under(row: D.Row) -> str | None:
 
 
 def long_names(doc: D.Document, text: str) -> list[str]:
-    """"HRB = Harbour Repair Board" for every short name in the text that the document spells out in one way:
-    "Harbour Repair Board (HRB)"; "and" for "or" is the same way, the more frequent one is given. Small words between the names
-    count only when the short name has a letter for them."""
-    short = [w for w in dict.fromkeys(re.findall(r"\b[A-Z][A-Za-z]{1,7}\b", text)) if sum(ch.isupper() for ch in w) > 1]
-    out = []
-    for s in short:
-        found = Counter()
-        for _, b in doc.blocks():
-            for m in re.finditer(rf"\({s}\)", b.text):
-                words, want, k = re.findall(r"[^\W\d_][\w'\u2019-]*", b.text[:m.start()])[-2 * len(s):], s.lower(), 0
-                while words and want:
-                    k -= 1
-                    if -k > len(words) or words[k][0].lower() != want[-1] and words[k][0].isupper():
-                        break
-                    want = want[:-1] if words[k][0].lower() == want[-1] else want
-                if not want:
-                    found[" ".join(words[k:])] += 1
-        if len({tuple(w for w in f.lower().split() if w not in ("and", "or")) for f in found}) == 1:
-            out.append(f"{s} = {min(found, key=lambda f: (-sum(n for x, n in found.items() if x.lower() == f.lower()), f))}")
-    return out
+    """"HRB = Harbour Repair Board" for every short name in the text that the document spells out (short_names)."""
+    names = short_names([b.text for _, b in doc.blocks() if b.text])
+    return [f"{s} = {names[s]}" for s in dict.fromkeys(re.findall(r"\b[A-Z][A-Za-z]{1,7}\b", text)) if s in names]
 
 
 def _row_values(reading: D.Reading, row: D.Row) -> list[str]:
@@ -609,6 +592,9 @@ def _labelled(header: str | None, label: str) -> str:
 
 
 VISUAL_NOTE = "read from the colours, boxes and lines drawn on the page, no model; approximate"
+# extraction/visual_read.blocks() keeps a block chart only when every block prints its own name and amount and the areas fit
+BLOCK_NOTE = ("each name and amount is printed inside its own block; the size of a block shows its amount, "
+              "its colour only tells it from the others")
 
 
 def _shared(a, b) -> float:
@@ -706,6 +692,56 @@ def misread(lines: list[str], doc: D.Document, page: D.Page) -> list[tuple[str, 
             if len(full) == 1:
                 out[w] = full[0]
     return list(out.items())
+
+
+_SHORT = re.compile(r"([^.;:()]{3,120})\(([A-Z][A-Za-z&]{0,7}[A-Z])s?\)")
+_JOINING = {"of", "for", "and", "or", "the", "in", "on", "to", "&"}
+
+
+def short_names(texts: list[str]) -> dict[str, str]:
+    """Short name -> full name, where the document itself writes "Full Name (FN)" and the first letters fit. A short name
+    given two different full names is left out: which one a figure means is not known."""
+    quotes = ",'\"\u2018\u2019\u201c\u201d"
+    found: dict[str, Counter] = {}
+    for t in texts:
+        for before, short in _SHORT.findall(" ".join(t.split())):
+            words, letters, every, n = before.split(), "", "", 0        # every: the joining words counted too (SoFP)
+            want = short.upper().replace("&", "")
+            for i in range(len(words) - 1, -1, -1):
+                w = words[i].strip(quotes)
+                first = (w if len(w) > 1 and w.isupper() else "".join(x[0] for x in w.split("-") if x)).upper()
+                every = first.replace("&", "") + every
+                if w.lower() in _JOINING:
+                    continue
+                letters, n = first + letters, n + 1
+                if n > 1 and want in (letters, every):
+                    full = " ".join(words[i:]).strip(quotes)
+                    found.setdefault(short, Counter())[re.sub(r"['\u2019]s$", "", full)] += 1
+                    break
+                if len(letters) >= len(want):
+                    break
+
+    def same(a: str, b: str) -> bool:
+        """Two spellings of one name: "Department Limit", "Departmental Limits", "Office of" and "Office for"."""
+        x, y = ([w for w in t.lower().split() if w not in _JOINING] for t in (a, b))
+        return len(x) == len(y) and all(p.startswith(q) or q.startswith(p) for p, q in zip(x, y))
+    out = {}
+    for short, fulls in found.items():
+        full = fulls.most_common(1)[0][0]
+        if all(same(full, f) for f in fulls):
+            out[short] = full
+    return out
+
+
+def _explain_short_names(chunks: list[Chunk], names: dict[str, str]) -> None:
+    """Figures print short names only; each entry of a figure says what they stand for."""
+    for c in chunks:
+        if c.kind not in (K_CHART, K_FIGURE_TEXT):
+            continue
+        used = [k for k in names if re.search(rf"(?<![\w-]){re.escape(k)}(?![\w-])", c.text) and names[k].lower() not in c.text.lower()]
+        if used:
+            c.text += "\nShort names, written out elsewhere in this document: " + "; ".join(f"{k} = {names[k]}" for k in used)
+            c.text_norm, c.text_sha256, c.text_search = D.clean_text(c.text), D.sha256_text(c.text), D.search_norm(c.text)
 
 
 def _figure_part(page: D.Page, block: D.Block, raw: str, bbox) -> str:
@@ -824,10 +860,12 @@ def visual_chunks(ticket_id, part_id, part_sha, doc, page, on_page: list[Chunk])
         odd = misread(lines, doc, page)
         if odd:
             lines = lines + ["Possibly misread: " + "; ".join(f"'{w}' (elsewhere in this document: '{o}')" for w, o in odd)]
+        if what == "blocks":
+            note = BLOCK_NOTE
         out.append(_mk(ticket_id, part_id, part_sha, f"p{page.physical:04d}:visual:{what}{n}", kind=K_FIGURE_TEXT,
                        text="\n".join(lead + lines), provenance=D.PROV_OCR, document_key=doc.document_key, page=page,
                        bbox=[float(x) for x in bbox], quality_class=None,
-                       flags=["geometry_grouped", "approximate"] + ["possibly_misread"] * bool(odd),
+                       flags=["geometry_grouped"] + ["approximate"] * (what != "blocks" or bool(odd)) + ["possibly_misread"] * bool(odd),
                        meta={"label": "visual reading", "note": note, "mode": what,
                              "heading_chain": hc, **more,
                              **({"source_chunk_id": src.chunk_id} if src is not None else {})}))
@@ -875,7 +913,7 @@ def visual_chunks(ticket_id, part_id, part_sha, doc, page, on_page: list[Chunk])
         if "unclear" in m and m["unclear"]:
             add("timeline", len(parts), [head] + [f'Unclear when "{e}" is, its line meets the time line {where}.' for e, where in m["unclear"]], m["bbox"])
     if "blocks" in v:
-        add("blocks", 0, [f"Block chart on {ref} ({VISUAL_NOTE})."] + [
+        add("blocks", 0, [f"Block chart on {ref} ({BLOCK_NOTE})."] + [
             f"{b['name']}: {b['value']} ({b['colour']} block)" for b in v["blocks"]["items"]], v["blocks"]["bbox"])
     for i, g in enumerate(v["label_areas"] if "label_areas" in v else []):
         add("label_areas", i, [f"Words of a picture on {ref}, by the coloured area they stand on ({VISUAL_NOTE})."] + [
@@ -1125,7 +1163,8 @@ def document_chunks(ticket_id: str, part_id: str, part_sha: str, doc: D.Document
 
     def list_tail(i: int, page: D.Page, b: D.Block) -> int:
         """B3: a paragraph that introduces a list (ends with ':') or is itself
-        a list item keeps the list items that follow it on the same page."""
+        a list item keeps the list items that follow it on the same page. Bullets are often drawings that no reader
+        gives as text: after a ':' the paragraphs below that all start at the same place, a little further right, count too."""
         last = b.text.strip().splitlines()[-1] if b.text.strip() else ""
         if not (last.rstrip().endswith(":") or _LIST_MARK.match(last)):
             return i
@@ -1133,6 +1172,13 @@ def document_chunks(ticket_id: str, part_id: str, part_sha: str, doc: D.Document
         while j < len(items) and items[j][0].physical == page.physical \
                 and items[j][1].kind == D.KIND_PARAGRAPH and _LIST_MARK.match(items[j][1].text):
             j += 1
+        if j == i + 1 and last.rstrip().endswith(":") and b.bbox and page.size:
+            def indented(o: D.Block) -> bool:
+                return bool(o.bbox) and 0.015 * page.size[0] <= o.bbox[0] - b.bbox[0] <= 0.08 * page.size[0] and o.bbox[1] >= b.bbox[3] - 5
+            while j < len(items) and items[j][0].physical == page.physical and items[j][1].kind == D.KIND_PARAGRAPH \
+                    and indented(items[j][1]) and (j == i + 1 or abs(items[j][1].bbox[0] - items[i + 1][1].bbox[0]) <= 0.005 * page.size[0]
+                                                   and items[j][1].bbox[1] >= items[j - 1][1].bbox[3] - 5):
+                j += 1
         return j - 1
 
     i = 0
@@ -1244,6 +1290,7 @@ def document_chunks(ticket_id: str, part_id: str, part_sha: str, doc: D.Document
     for page in doc.pages:
         chunks.extend(visual_chunks(ticket_id, part_id, part_sha, doc, page, [
             c for c in chunks if c.page_physical == page.physical]))
+    _explain_short_names(chunks, short_names([b.text for _, b in doc.blocks() if b.text]))
     for c in chunks:
         if c.page_physical in furniture:
             c.meta["page_furniture"] = furniture[c.page_physical]

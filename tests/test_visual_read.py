@@ -63,7 +63,7 @@ def test_visual_reading_is_stored_as_text(tmp_path):
     assert "yellow = Asset; teal = Debt" in text and "May: Boat sold" in text and "AB: £59m (red block)" in text
     tl = next(c for c in got if c.meta["mode"] == "timeline")
     assert tl.meta["source_chunk_id"] == chart.chunk_id          # one figure, not two sources that disagree
-    assert all("approximate" in c.quality_flags and c.page_physical == 1 for c in got)
+    assert all(("approximate" in c.quality_flags) == (c.meta["mode"] != "blocks") and c.page_physical == 1 for c in got)
 
 
 def test_an_event_between_two_labels_of_a_strip_is_stored_as_unclear(tmp_path):
