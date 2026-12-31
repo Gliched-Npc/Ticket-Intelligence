@@ -203,8 +203,16 @@ def long_names(doc: D.Document, text: str) -> list[str]:
     """"HRB = Harbour Repair Board" for every short name in the text that the document spells out in one way:
     "Harbour Repair Board (HRB)"; "and" for "or" is the same way, the more frequent one is given. Small words between the names
     count only when the short name has a letter for them."""
+    nested = list(dict.fromkeys(re.findall(r"\b[A-Z]{1,6}\([A-Z]{1,6}\)", text)))        # "HB(RC)" is one name, not HB and RC
+    for s in nested:
+        text = text.replace(s, " ")
     short = [w for w in dict.fromkeys(re.findall(r"\b[A-Z][A-Za-z]{1,7}\b", text)) if sum(ch.isupper() for ch in w) > 1]
     out = []
+    for s in nested:
+        first = r"[\s-]+".join(rf"{ch}[^\W\d_]*" for ch in re.sub(r"\W", "", s))
+        names = {" ".join(m[1].split()) for _, b in doc.blocks() for m in re.finditer(rf"\b({first})\s*\({re.escape(s)}\)", b.text)}
+        if len(names) == 1:
+            out.append(f"{s} = {names.pop()}")
     for s in short:
         found = Counter()
         for _, b in doc.blocks():
@@ -214,7 +222,8 @@ def long_names(doc: D.Document, text: str) -> list[str]:
                     k -= 1
                     if -k > len(words) or words[k][0].lower() != want[-1] and words[k][0].isupper():
                         break
-                    want = want[:-1] if words[k][0].lower() == want[-1] else want
+                    joins = len(want) == 1 and words[k] in ("and", "or", "of", "the", "for", "in", "on", "to", "at", "by")      # no name starts so
+                    want = want[:-1] if words[k][0].lower() == want[-1] and not joins else want
                 if not want:
                     found[" ".join(words[k:])] += 1
         if len({tuple(w for w in f.lower().split() if w not in ("and", "or")) for f in found}) == 1:
@@ -851,7 +860,9 @@ def visual_chunks(ticket_id, part_id, part_sha, doc, page, on_page: list[Chunk])
             f"On the {a['colour']} area stand {len(a['labels'])}: " + "; ".join(f'"{t}"' for t in a["labels"]) + "." for a in g["areas"]], g["bbox"])
     if "diagram" in v:
         for i, part in enumerate(_parts(diagram_lines(_as_printed(v["diagram"], page), ref))):
-            add("diagram", i, [f"Boxes and lines on {ref} ({VISUAL_NOTE}).", DIAGRAM_NOTE] + part, v["diagram"]["bbox"])
+            short = long_names(doc, "\n".join(part))
+            add("diagram", i, [f"Boxes and lines on {ref} ({VISUAL_NOTE}).", DIAGRAM_NOTE] + part
+                + ["Short names: " + "; ".join(short)] * bool(short), v["diagram"]["bbox"])
     for i, g in enumerate(v["named"] if "named" in v else []):
         add("named", i, [f"Values of a figure on {ref} ({VISUAL_NOTE}; {g['how']})."] + [
             f"{n['name']}: {n['value']}" + f" (printed above it: {n['above']})" * bool(n["above"]) for n in g["items"]], g["bbox"])

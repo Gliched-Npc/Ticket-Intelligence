@@ -141,6 +141,27 @@ def test_a_box_that_has_the_name_of_a_box_in_another_area_keeps_its_own_place():
     assert f'Under the title "Work" stand: "Dock"; "{lower}"; "Quay".' in text and f'stand: "Board"; "{upper}".' in text
 
 
+def test_the_short_names_in_a_diagram_are_spelled_out():
+    from ticketgate import docmodel as D
+    board = "Note to HRB and HB(RC)"
+    page, _ = _figure_page([PORT[0], ("Leaders", 200, 100), (board, 200, 200), *PORT[3:]], {"diagram": {
+        **PORT_FOUND["diagram"], "links": [[board, "Dock", "above", []]], "areas": {"Work": ["Dock"], "Leaders": [board]}}})
+    says = "The Harbour Repair Board (HRB) reports to the Harbour Board Repair-Committee (HB(RC)). The Rowing Club is open."
+    other = D.Page(physical=2, printed=None, printed_source=None, route="SCANNED", route_reason=None, coord_space="x", size=None, blocks=[
+        D.Block(block_id="o", kind=D.KIND_PARAGRAPH, label="text", bbox=None, order=0, text=says, text_norm=says, provenance=D.PROV_OCR)])
+    text = C.visual_chunks("t", "p", "s", D.Document("k", "s", "a", "v", 2, [page, other], {}), page, [])[0].text
+    assert text.split("\n")[-1] == "Short names: HB(RC) = Harbour Board Repair-Committee; HRB = Harbour Repair Board"
+
+
+def test_a_small_word_is_not_the_first_letter_of_a_short_name():
+    from ticketgate import docmodel as D
+    says = "The Anchor and Rope Club (ARC) and the Office of Ferry Safety Inspection (OFSI) meet; a harbour repair board (HRB) does not."
+    page = D.Page(physical=1, printed=None, printed_source=None, route="SCANNED", route_reason=None, coord_space="x", size=None, blocks=[
+        D.Block(block_id="o", kind=D.KIND_PARAGRAPH, label="text", bbox=None, order=0, text=says, text_norm=says, provenance=D.PROV_OCR)])
+    assert C.long_names(D.Document("k", "s", "a", "v", 1, [page], {}), "ARC, OFSI, HRB") == [
+        "ARC = Anchor and Rope Club", "OFSI = Office of Ferry Safety Inspection", "HRB = harbour repair board"]
+
+
 def test_the_order_of_areas_side_by_side_is_not_said():
     from ticketgate import docmodel as D
     page, _ = _figure_page([(t, x, 100 if t == "Work" else y) for t, x, y in PORT], PORT_FOUND)
