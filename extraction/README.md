@@ -48,7 +48,7 @@ the router), `visual_read.py` (colour matrices, timelines and block charts,
 diagrams and, with `figure_values.py` and `shape_text.py`, the named values of infographics,
 with `colour_table.py` tables whose cells hold a text and a colour from the key,
 `line_trace.py` follows
-dashed lines and arrowheads, `read_again.py` reads every line a second time from a sharper image, `letter_shapes.py` spells the lines of a printed-to-PDF file (no text, but every letter drawn) from the outlines of their letters, `missed_tables.py` finds tables the layout model took for loose text (rows of numbers in the same columns), `strips.py` reads time lines whose labels stand on one strip,
+dashed lines and arrowheads, `read_again.py` reads every line a second time from a sharper image, `letter_shapes.py` spells the lines of a printed-to-PDF file (no text, but every letter drawn) from the outlines of their letters, `missed_tables.py` finds tables the layout model took for loose text (rows of numbers in the same columns), `strips.py` reads time lines whose labels stand on one strip, `signs.py` gives the small signs on the events of a time line the meaning they have in the key the document prints (it runs once all pages are read),
 written to `visual.json` per page by stage 1; checked by `test_visual_read.py`), `vram.py` (GPU memory checks), `test_router.py` and
 `test_report.py` (stand-alone checks of the router and report; not part of
 the repository test suite, which runs `tests/` only).

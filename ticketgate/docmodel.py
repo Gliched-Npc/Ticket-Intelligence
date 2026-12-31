@@ -483,6 +483,9 @@ def group_subtotal_rows(rows: list) -> set[int]:
 _RATE_LABEL = re.compile(r"%|\bper\s*cent\b|\bpercentage\b", re.I)
 
 
+SIGN = "sign in the row: "       # row flag, followed by what the sign means and the page of its key
+UNDER = "under the heading: "    # row flag, followed by the heading printed once above or beside a run of rows
+IN_FAILED_SUM = "part of a printed total that is not the sum of its rows"      # row flag: which of these numbers is off is open
 GROUP_NAME = "group_name"      # row flag: the name printed once beside several rows, no row of values
 
 

@@ -1450,6 +1450,13 @@ rejections moves. Full tests: 1,310 passed, 1 skipped, 0 failed. Details: end of
 View-only app page for any stored report (dropdown as on Ask): PDF page with the chunk boxes, what was extracted, the chunks, and the embedding of the picked chunk with its
 5 closest chunks. Reads only what is stored (`backend.py page` and `vector`). A table row has no box of its own: its whole table is boxed.
 
+### Page 17, a time line stored with its meaning (31 December)
+Three general fixes, one commit each, on `page-17-meaning` (on top of `a1b1d01` of `page-183-meaning`): a month without an event stays in the time line;
+the signs (icons) beside the events take their meaning from the key the document prints, on whatever page (`extraction/signs.py`, runs once all pages are read);
+each month is one chunk with its year, its events and what their signs mean, plus one chunk per sign with all its events.
+Finance: 34 of 34 signs right by eye. Over all 254 pages only page 17 changed (12 chunks more).
+The extraction code changed, so finance shows this only after a new reading. The stored data is NOT rebuilt yet: the user decides.
+Open: the same signs on pages 22, 36 and 48 are not linked; the reader looks for signs only on time lines.
 ### Page 18, stored with its meaning (31 December)
 Five general fixes, one commit each: a row of big values is stored with its section, explanation, text beside it and source; loose words of a figure
 are dropped when every value has its name; blocks of only periods or values name their figure; a clearly larger heading on the same page is kept above;
@@ -1458,3 +1465,12 @@ Search by meaning only: "Which KPIs measure SO1 Growth, and their values?" finds
 Sixth fix, after reading every piece alone as for page 183: the explanation, name and source of a figure say which figure they belong to.
 The stored data is NOT rebuilt yet: the user decides. Open: page 21 has no explanation (its text is inside a picture region), page 23 has a
 section named only "KPI:" and two results without a source; page 20 icon section.
+
+### Page 22, sentences and icons (31 December)
+Branch `page-22-meaning`, on top of `page-183-meaning`. Two general fixes: a sentence cut by a column break before a name or a number is joined again
+(an open bracket, a comma, or a last word such as "the" or "of" says it goes on); an icon is stored in the section of the heading beside it, and a photo
+beside another column no longer counts as an icon. Compared over five reports: 104 pieces joined into the one before, no word lost, no table text changed.
+The titles of continued tables come from `page-200-meaning`. The icons in table rows (19, 21, 22, 24, 25; ten rows) are read by `extraction/signs.py` from the key on page 16 and stand in the row and the whole table;
+a table whose row names are not all found gets none, with a flag. Tables write out their short names (FRS on 21 and 22; 491 finance pieces changed, only added to).
+The icons show only after `signs.py` has run on the reading (about 1.5 minutes for tables). Open: the icons beside paragraphs on page 36.
+The stored data is NOT rebuilt.

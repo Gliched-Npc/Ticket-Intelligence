@@ -113,6 +113,18 @@ def test_event_belongs_to_the_label_above_not_the_nearest():
         ("May", ["late May"]), ("June", ["in June"]), ("July", ["in July"])]
 
 
+def test_a_label_without_events_stays_in_the_timeline():
+    p = Page()
+    p.line(600, 60, 600, 900)
+    for y, m in ((60, "May"), (200, "June"), (340, "July"), (480, "August"), (620, "September"), (760, "October")):
+        p.box(540, y, 120, 40, m, RED)
+    for y, e in ((110, "in May"), (390, "in July"), (670, "in September")):
+        p.line(400, y + 25, 600, y + 25)
+        p.box(100, y, 300, 50, e)
+    assert [(t["label"], t["events"]) for t in p.read()["timeline"]["labels"]] == [
+        ("May", ["in May"]), ("June", []), ("July", ["in July"]), ("August", []), ("September", ["in September"]), ("October", [])]
+
+
 def test_organisation_chart_is_not_a_timeline():
     p = Page()
     p.line(600, 100, 600, 500)

@@ -267,6 +267,11 @@ def _main(a, run):
     if starts or not done or done["stage1_hash"] != C.stage1_hash():
         if run_worker(run, PY_PADDLE, "letter_shapes.py", [], "letters", {}):
             C.log_event(run, "WARNING letter shapes: not used, the pages stay as the page reader read them")
+    # 2a2. the signs on the events of a time line, by a key that may stand on another page (CPU, needs all pages)
+    done = C.read_json(run / "signs.json")
+    if starts or not done or done["stage1_hash"] != C.stage1_hash():
+        if run_worker(run, PY_PADDLE, "signs.py", [], "signs", {}):
+            C.log_event(run, "WARNING signs: not used, the events of time lines are stored without them")
     # 2b. table analysis (CPU, recomputed only when the rules change) + printed labels
     for p in subset:
         if C.stage1_valid(run, p) and not C.analysis_valid(run, p):

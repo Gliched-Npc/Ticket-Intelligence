@@ -25,7 +25,7 @@ FOUND = {
 
 
 @pytest.mark.skipif(not os.path.isfile(PADDLE), reason="OCR venv not installed")
-@pytest.mark.parametrize("script", ["test_visual_read.py", "test_shape_values.py"])
+@pytest.mark.parametrize("script", ["test_visual_read.py", "test_shape_values.py", "test_signs.py"])
 def test_reader_on_drawn_pages(script):
     r = subprocess.run([PADDLE, "-I", os.path.join(ROOT, "extraction", script)],
                        capture_output=True, text=True, timeout=300)
@@ -63,14 +63,49 @@ def test_visual_reading_is_stored_as_text(tmp_path):
     assert "yellow = Asset; teal = Debt" in text and "May: Boat sold" in text and "AB: £59m (red block)" in text
     tl = next(c for c in got if c.meta["mode"] == "timeline")
     assert tl.meta["source_chunk_id"] == chart.chunk_id          # one figure, not two sources that disagree
-    assert all("approximate" in c.quality_flags and c.page_physical == 1 for c in got)
+    assert all(("approximate" in c.quality_flags) == (c.meta["mode"] != "blocks") and c.page_physical == 1 for c in got)
 
 
 def test_an_event_between_two_labels_of_a_strip_is_stored_as_unclear(tmp_path):
     got, _ = _build(tmp_path, {"timeline": {"labels": [{"label": "May", "events": ["Boat sold"]}],
                                             "unclear": [["Nets mended", "between June and July"]], "bbox": [100, 400, 600, 900]}})
-    text = next(c.text for c in got if c.meta["mode"] == "timeline").split("\n")
-    assert text[1:] == ["May: Boat sold", 'Unclear when "Nets mended" is, its line meets the time line between June and July.']
+    assert [c.text.split("\n")[1:] for c in got if c.meta["mode"] == "timeline"] == [
+        ["May: Boat sold"], ['Unclear when "Nets mended" is, its line meets the time line between June and July.']]
+
+
+def test_every_part_of_a_timeline_says_when_what_and_what_its_signs_mean(tmp_path):
+    got, _ = _build(tmp_path, {"timeline": {"sign_key": 4, "bbox": [100, 400, 600, 900], "labels": [
+        {"label": "May", "events": ["Boat sold", "Nets: mended"], "signs": [["G1: Fleet", "G2: Crew"], []]},
+        {"label": "June", "events": [], "signs": []},
+        {"label": "July", "events": ["Crew hired"], "signs": [["G2: Crew", None]]}]}})
+    assert [c.text.split("\n")[1:] for c in got if c.meta["mode"] == "timeline"] == [
+        ["May: Boat sold", "The signs beside this event mean G1 - Fleet; G2 - Crew (key on page 4).", "May: Nets: mended", "No sign stands beside this event."],
+        ["No event is shown for June."],
+        ["July: Crew hired", "The signs beside this event mean G2 - Crew (key on page 4).", "A sign beside this event is not in the key."]]
+    assert [c.text.split("\n")[1:] for c in got if c.meta["mode"] == "timeline_signs"] == [
+        ["Events with the sign G1 - Fleet (key on page 4), 1 of the 3 events.", "May - Boat sold"],
+        ["Events with the sign G2 - Crew (key on page 4), 2 of the 3 events.", "May - Boat sold", "July - Crew hired"]]
+
+
+def test_the_lines_of_a_timeline_name_the_year_of_their_month():
+    m = {"sign_key": 4, "labels": [{"label": "June", "events": ["Boat sold"], "signs": [["G1: Fleet"]]}, {"label": "October", "events": [], "signs": []},
+                                   {"label": "February", "events": ["Crew hired"], "signs": [["G1: Fleet"]]}]}
+    parts, by_sign = C.timeline_parts(m, "The season 2031-32")
+    assert [p[0] for p in parts] == [f"{m} is {m} {y}, by the heading and the order of the months." for m, y in (("June", 2031), ("October", 2031), ("February", 2032))]
+    assert parts[1][1] == "No event is shown for October 2031." and by_sign[0][1:] == ["June 2031 - Boat sold", "February 2032 - Crew hired"]
+
+
+@pytest.mark.parametrize("labels,title,years", [
+    (["Oct", "December", "February"], "The season 2031-32", ["2031", "2031", "2032"]),
+    (["October", "December", "February"], "Our plan 2031\u20132032", ["2031", "2031", "2032"]),
+    (["October", "December"], "The season 2031-32", []),                 # no new year between them: which year is not known
+    (["October", "February"], "The season 2031", []),
+    (["October", "February"], "Seasons 2031-32 and 2032-33", []),
+    (["October", "February", "November"], "The season 2031-32", []),     # more than twelve months
+    (["Week 1", "Week 2"], "The season 2031-32", []),
+    (["October", "February"], "Phone 2031-45", [])])
+def test_the_year_of_a_month_comes_from_the_title_only_when_it_is_certain(labels, title, years):
+    assert C.month_years(labels, title) == years
 
 
 def test_labels_by_coloured_area_are_stored_with_their_picture(tmp_path):

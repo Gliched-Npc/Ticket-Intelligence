@@ -276,3 +276,26 @@ def test_an_icon_belongs_to_the_heading_beside_it():
     for pic, caption in ((icon, "Ferries"), (chart, "An introduction.")):
         A._attach_captions([above, head, pic], [1275, 1650])
         assert pic.chart["caption"] == caption
+
+
+def _icon_page(icon_box):
+    """An icon beside its heading, under another section; the picture is read before the heading."""
+    def b(n, kind, text, box):
+        return D.Block(block_id=f"b{n}", kind=kind, label="paragraph_title" if kind == D.KIND_HEADING else "text", bbox=[float(x) for x in box], order=n,
+                       text=text, text_norm=text, provenance=D.PROV_OCR, words=text.split(), chart={"caption": None} if kind == D.KIND_CHART else None)
+    blocks = [b(1, D.KIND_HEADING, "Known risks", [160, 60, 420, 90]), b(2, D.KIND_PARAGRAPH, "The quay wall is old.", [160, 100, 900, 130]),
+              b(3, D.KIND_CHART, "", icon_box), b(4, D.KIND_HEADING, "Ferries", [380, 250, 560, 280]),
+              b(5, D.KIND_PARAGRAPH, "Ferries sail each day.", [380, 285, 900, 310])]
+    A._attach_captions(blocks, [1275, 1650])
+    page = D.Page(physical=1, printed=None, printed_source=None, route="SCANNED", route_reason=None, coord_space="x", size=[1275, 1650], blocks=blocks)
+    return C.document_chunks("t", "p", "s", D.Document("k", "s", "a", "v", 1, [page], {}), HashEmbedder())[0]
+
+
+@pytest.mark.parametrize("box,section", [
+    ([160, 220, 300, 350], "Ferries"),           # an icon
+    ([160, 220, 300, 700], "Known risks"),       # a photo in the column beside the heading
+])
+def test_an_icon_is_stored_in_the_section_of_the_heading_beside_it(box, section):
+    chunks = _icon_page(box)
+    assert next(c.meta["heading_chain"] for c in chunks if c.kind == C.K_CHART)[-1] == section
+    assert [c.meta["heading_chain"][-1] for c in chunks if c.kind == C.K_PARAGRAPH] == ["Known risks", "Ferries"]

@@ -28,11 +28,13 @@ from ticketgate import docmodel as D
 from ticketgate import figure_geometry as G
 from ticketgate import side_names as SN
 
-NATIVE_VERSION = "native-text/10"   # 2: XY-cut reading order, embedded figures; 3: sideways pages read as displayed
+NATIVE_VERSION = "native-text/11"   # 2: XY-cut reading order, embedded figures; 3: sideways pages read as displayed
 MANY_SEGMENTS = 40                  # a low-text page drawing more line segments than this gets a note
-FROZEN_VERSION = "frozen-run/7"   # 2: figure OCR lines kept with boxes (B1); no header promotion (B3); 3: visual.json;
+FROZEN_VERSION = "frozen-run/9"   # 2: figure OCR lines kept with boxes (B1); no header promotion (B3); 3: visual.json;
                                   # 4: tables split at a repeated heading and joined over a page break; 5: row names from the print
                                   # 6: group headings by repeated names, column names carried to the next page; 7: icons take the heading beside them
+                                  # 8: a heading names the figure below it, not the one above; all columns of a colour reading
+                                  # 9: a photo is no icon of the heading beside it
 
 
 class AdapterError(Exception):
@@ -1679,6 +1681,11 @@ class FrozenRunAdapter:
         # one region around several charts of the page is none of its own
         chart_boxes = [(c, cb) for c, cb in chart_boxes if "local_read" in c and c["local_read"] and "checked" in c["local_read"] and c["local_read"]["checked"]
                        or sum(o is not c and _box_overlap(ob, cb) >= 0.9 * _area(ob) and _area(ob) < 0.7 * _area(cb) for o, ob in chart_boxes) < 2]
+        if page.visual and "colour_matrix" in page.visual:
+            from ticketgate import row_names as N
+            whole = N.matrix_columns(page.visual["colour_matrix"], all_lines)
+            if whole:
+                page.visual = dict(page.visual, colour_matrix={**page.visual["colour_matrix"], **whole})
         kpis = G.kpi_rows(all_lines, [tb for _, tb in table_boxes])
         if kpis:
             page.visual = dict(page.visual or {}, kpis=kpis)
@@ -1767,6 +1774,7 @@ class FrozenRunAdapter:
                 table = self._table(phys, pt, pmeta, sel_by[key] if len(parts) == 1 or len(blank) > 1 else
                                     {"class": "unresolved: both fail", "selected": None},
                                     sum_by[key] if key in sum_by else None, sel, plines, _matrix_in(page.visual, pbox))
+                _signs_on_rows(table, plines, pbox, page.visual)
                 if len(blank) > 1:
                     table.table_key += f"-{n}" if n > 1 else ""
                     table.flags.append(f"split: this region holds {len(blank)} tables with headings of their own; table {n}")
@@ -1879,6 +1887,9 @@ class FrozenRunAdapter:
         if s1["rows"] is None:
             r1.flags.append("stage1_no_rows: structure not read")
         if named:
+            for row, r in zip(r1.rows, s1_rows):
+                if "under" in r:
+                    row.flags.append(D.UNDER + r["under"])
             r1.flags.append("stage1: row names taken from the words printed on the same line")
             if named["loose"]:
                 r1.flags.append("printed beside no single row, not placed: " + "; ".join(named["loose"]))
@@ -2005,9 +2016,19 @@ class FrozenRunAdapter:
                 q, selected, r1.passes = D.Q_STAGE1_SELECTED, "stage1", True
                 rule = "the colour reading has the same rows with the same values, every row is named, no total fails"
             else:
-                flags += [f"total row {r1.rows[x['row']].label!r} does not add up under {r1.columns[x['column']]!r}"
-                          for x in D.total_row_checks(r1) if not x["ok"] and not D.subtotals_explain(r1, x)]
-                q = D.Q_UNRESOLVED       # read the same two ways: what is open is the printed sum, not the reading
+                # read the same two ways: what is open is the printed sum, not the reading. Only its rows that were read
+                # once stay open, the total among them.
+                q, selected, r1.passes = D.Q_STAGE1_SELECTED, "stage1", True
+                rule = "the colour reading has the same rows with the same values; a printed total does not add up, its rows read once stay open"
+                flags.append(D.TOTAL_OFF)
+                totals = [-1, *sorted({x["row"] for x in D.total_row_checks(r1)})]
+                for x in D.total_row_checks(r1):
+                    if x["ok"] or D.subtotals_explain(r1, x):
+                        continue
+                    flags.append(f"total row {r1.rows[x['row']].label!r} does not add up under {r1.columns[x['column']]!r}")
+                    for i in range(max(t for t in totals if t < x["row"]) + 1, x["row"] + 1):
+                        if i not in named["confirmed"] and D.IN_FAILED_SUM not in r1.rows[i].flags:
+                            r1.rows[i].flags.append(D.IN_FAILED_SUM)
         if q == D.Q_UNRESOLVED and len(readings) == 2 and all(r.passes for r in readings.values()):
             said = [[(sorted(_tokens(r.label)), *_values(r)) for r in x.rows if any(c.raw for c in r.cells)] for x in readings.values()]
             if said[0] and said[0] == said[1]:
@@ -2057,7 +2078,7 @@ class FrozenRunAdapter:
                 u, raw = D.title_unit(t["title"])
                 if u is not None:
                     unit = {"unit": u, "raw": raw, "source": "title (derived)"}
-        return D.TableData(table_key=f"p{phys:04d}-t{t['table_id']}", title=t["title"],
+        return D.TableData(table_key=f"p{phys:04d}-t{t['table_id']}", title=t["title"] or (named["title"] if named else None),
                            unit=unit["unit"], unit_raw=unit["raw"], unit_source=unit["source"],
                            readings=readings, selected=selected, primary=primary,
                            alternate=others[0] if others else None, quality_class=q,
@@ -2403,11 +2424,54 @@ def _choose_part_reading(t: D.TableData, n: int, of: int) -> None:
     t.flags.append("the columns of this table could not be told with certainty: values may be missing or under the wrong heading")
 
 
+def _signs_on_rows(t: D.TableData, lines: list[dict], box: list[float], visual: dict | None) -> None:
+    """Each sign the page draws in a table (extraction/signs.py) goes to the row whose printed name stands above or beside it. When
+    a row's name is not found on the page, or a sign stands above the first one, it is not known whose sign it is: none is given."""
+    found = visual["table_signs"] if visual and "table_signs" in visual else {"signs": []}
+    signs = [(s, (s["box"][1] + s["box"][3]) / 2) for s in found["signs"] if _inside(((s["box"][0] + s["box"][2]) / 2, (s["box"][1] + s["box"][3]) / 2), box)]
+    rows = t.readings[t.primary].rows
+    if not signs or not rows:
+        return
+    flat = lambda x: " ".join(D.clean_text(x or "").lower().split())
+    printed, tops = sorted(((l["box"][1], flat(l["text"])) for l in lines if len(flat(l["text"])) > 2), key=lambda x: x[0]), []
+    for r in rows:
+        name = flat(r.label)
+        top = next((y for y, x in printed if name and (not tops or y > tops[-1]) and (name + " ").startswith(x + " ")), None)
+        if top is None:
+            break
+        tops.append(top)
+    if len(tops) < len(rows) or min(y for _, y in signs) < tops[0]:
+        t.flags.append(f"signs in the table not given to a row: {'; '.join(dict.fromkeys(s['meaning'] for s, _ in signs))}")
+        return
+    for s, y in signs:
+        rows[max(i for i, top in enumerate(tops) if top <= y)].flags.append(f"{D.SIGN}{s['meaning']} (key on page {found['key']})")
+
+
+ICON_HEIGHT = 5     # an icon is at most this many times as high as the heading beside it; a photo beside another column is far higher
+
+
 def _attach_captions(blocks: list[D.Block], size: list[float]) -> None:
     """Nearby caption text for chart blocks: the closest heading or paragraph
     block just above or below, overlapping horizontally. A picture without
-    words, such as an icon, belongs to a heading printed beside it, if any."""
+    words, such as an icon, belongs to a heading printed beside it, if any.
+    A section heading names what follows, never the chart above it (a picture with hardly a word, such as a portrait, may have
+    its name below); so does a chart title that stands
+    between two charts, unless the lower one has a title of its own below."""
     near = 0.08 * size[1]
+    titled = ("chart_title", "figure_title", "table_title")
+    figures = [b for b in blocks if b.kind == D.KIND_CHART and b.bbox]
+
+    def across(a, b) -> bool:
+        return min(a.bbox[2], b.bbox[2]) > max(a.bbox[0], b.bbox[0])
+
+    def names_the_next(o) -> bool:
+        if o.kind != D.KIND_HEADING or o.label == "doc_title":
+            return False
+        if o.label not in titled:
+            return True
+        after = min((f for f in figures if across(f, o) and 0 <= f.bbox[1] - o.bbox[3] <= near), key=lambda f: f.bbox[1], default=None)
+        return after is not None and not any(
+            t.label in titled and t.bbox and across(t, after) and 0 <= t.bbox[1] - after.bbox[3] <= near for t in blocks)
     for b in blocks:
         if b.kind != D.KIND_CHART or not b.bbox:
             continue
@@ -2416,7 +2480,8 @@ def _attach_captions(blocks: list[D.Block], size: list[float]) -> None:
             if o is b or o.kind not in (D.KIND_HEADING, D.KIND_PARAGRAPH) or not o.bbox:
                 continue
             gap = max(o.bbox[0] - b.bbox[2], b.bbox[0] - o.bbox[2])
-            if not b.text.strip() and o.kind == D.KIND_HEADING and b.bbox[1] <= (o.bbox[1] + o.bbox[3]) / 2 <= b.bbox[3] and 0 <= gap <= near:
+            if not b.text.strip() and o.kind == D.KIND_HEADING and b.bbox[1] <= (o.bbox[1] + o.bbox[3]) / 2 <= b.bbox[3] and 0 <= gap <= near \
+                    and b.bbox[3] - b.bbox[1] <= ICON_HEIGHT * (o.bbox[3] - o.bbox[1]):
                 if best_d is None or (-1, gap) < best_d:
                     best, best_d = o, (-1, gap)
                 continue
@@ -2424,7 +2489,7 @@ def _attach_captions(blocks: list[D.Block], size: list[float]) -> None:
                 continue
             if o.bbox[3] <= b.bbox[1]:
                 d = b.bbox[1] - o.bbox[3]
-            elif o.bbox[1] >= b.bbox[3]:
+            elif o.bbox[1] >= b.bbox[3] and not (len(re.findall(r"[^\W_]{2,}", b.text)) > 2 and names_the_next(o)):
                 d = o.bbox[1] - b.bbox[3]
             else:
                 continue
