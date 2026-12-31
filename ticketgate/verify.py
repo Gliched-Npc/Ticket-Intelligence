@@ -2587,7 +2587,8 @@ def verify_answers(obj: dict, pack: A.Pack, prompt: str, *, reduced: set, fallba
                                           [f for f in flags if "(sign differs)" in f], calcs=calcs)
         flags += ask_flags
         # 3d. a list whose members are all real may still hold a wrong one or miss one
-        for aid, wrong in CP.list_problems(a["asks"], a["answer"], q["quote"], ctx) if a["status"] != "abstain" else []:
+        sums = [{abs(float(o["parsed"])) for o in c["operands"] if o["parsed"] is not None} for c in calcs if c["operation"] == "sum"]
+        for aid, wrong in CP.list_problems(a["asks"], a["answer"], q["quote"], ctx, sums) if a["status"] != "abstain" else []:
             flags.append(f"{FLAG_LIST}: {aid}: {wrong}")
             k = next(k for k in a["asks"] if k["ask_id"] == aid)
             if k["status"] == "supported":

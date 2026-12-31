@@ -35,7 +35,7 @@ def _claim(citation="C1", text="", quote="", value="", row="", col=""):
             "row_label": row, "column_header": col, "period": "", "sender": "", "date_as_written": ""}
 
 
-def _verify(chunks, question, answer, claims):
+def _verify(chunks, question, answer, claims, calcs=()):
     thread = [{"id": "M1", "chunk_id": "m1", "message_ref": "r1", "from": "a@example.test", "date_as_written": "Mon, 1 Jan 2031",
                "position": 1, "source": "top", "message_id_header": "<a@example.test>", "text": question, "text_sha256": "xm1"}]
     q = {"qid": "Q1", "message": "M1", "position": 1, "quote": question}
@@ -45,7 +45,7 @@ def _verify(chunks, question, answer, claims):
     label = {cid: k for k, cid in pack.labels.items()}
     claims = [dict(c, citation=label[c["citation"]] if c["citation"] in label else c["citation"]) for c in claims]
     a = {"qid": "Q1", "status": "answered", "answer": answer, "citations": sorted({c["citation"] for c in claims}),
-         "calculations": [], "instructions_applied": [], "quality_notes": [], "missing_evidence": [], "conflicts": [],
+         "calculations": list(calcs), "instructions_applied": [], "quality_notes": [], "missing_evidence": [], "conflicts": [],
          "asks": [{"ask_id": "A1", "status": "supported", "claims": claims}]}
     (out,) = V.verify_answers({"answers": [a]}, pack, prompt, reduced=set(), fallback=False)
     assert all(r["verified"] for r in out["asks"][0]["claims"]), out["flags"]
@@ -156,6 +156,52 @@ def test_the_total_may_stand_above_its_parts():
     question = "What is the total staff number, and which groups make it up?"
     assert not _parts(t, question, "Total staff", ["Nurses", "Doctors", "Porters"])[1]
     assert "'Porters'" in _parts(t, question, "Total staff", ["Nurses", "Doctors"])[1][0]
+
+
+# --- rows of one kind, scattered over the table ----------------------------------------------------------------------------
+
+PORT = _table(["2031", "2030"], [
+    ("7 / Tug hire / Owing", "60", "50"), ("7 / Tug hire / Reserve", "(200)", "(300)"), ("8 / Crane works / Owing", "20", "25"),
+    ("8 / Crane works / Reserve", "(700)", "(600)"), ("9 / Court cases / Owing", "–", "–"), ("9 / Court cases / Reserve", "(80)", "(90)"),
+    ("Reserves (Note 4)", "(985)", "(990)")])
+Q_KIND = "Do the reserves for 2031 add up to the printed total?"
+
+
+def _kind(question, rows, answer, calc=False):
+    cells = {c["meta"]["row_label"]: c["meta"]["cells"][0]["raw"] for c in PORT[1:]}
+    claims = [_claim("t1", f"{r} is {cells[r]}", next(ln for ln in PORT[0]["text"].splitlines() if ln.startswith(r + ":")), cells[r], r, "2031")
+              for r in rows]
+    calcs = [{"description": "Sum", "operation": "sum", "operands": [{"role": "item", "value": cells[r], "chunk": "C1", "unit": ""} for r in rows],
+              "result": "", "unit": ""}] if calc else []
+    return _verify(PORT, question, answer, claims, calcs)
+
+
+TUG, CRANE, COURT = "7 / Tug hire / Reserve", "8 / Crane works / Reserve", "9 / Court cases / Reserve"
+
+
+@pytest.mark.parametrize("question,calc", [(Q_KIND, False), ("What is the sum of the reserves for 2031?", True)])
+def test_a_row_of_the_same_kind_left_out_of_a_sum_is_said(question, calc):
+    out, hits = _kind(question, [TUG, CRANE], "Tug hire (200) and Crane works (700) come to (900).", calc)
+    assert len(hits) == 1 and f"'{COURT}' ((80))" in hits[0] and "Owing" not in hits[0], out["flags"]
+    assert out["status"] == "partly" and any(rc["category"] == "incomplete_list" for rc in out["repair_candidates"])
+
+
+@pytest.mark.parametrize("question,rows,answer", [
+    (Q_KIND, [TUG, CRANE, COURT], "Tug hire (200), Crane works (700) and Court cases (80) come to (980)."),
+    (Q_KIND, [TUG, CRANE], "Tug hire (200), Crane works (700) and Court cases come to (980)."),                 # named without a claim
+    (Q_KIND, [TUG, CRANE], "The three reserves of (200), (700) and (80) come to (980)."),                       # its amount is given
+    ("What do the reserves for tug hire and crane works add up to?", [TUG, CRANE], "(200) and (700) come to (900)."),
+    ("What do the two largest reserves add up to?", [TUG, CRANE], "(200) and (700) come to (900)."),
+    ("What do these amounts add up to?", [TUG, CRANE], "(200) and (700) come to (900)."),                       # no kind is asked for
+])
+def test_a_sum_of_all_or_of_chosen_rows_is_not_flagged(question, rows, answer):
+    out, hits = _kind(question, rows, answer, calc=True)
+    assert not hits, out["flags"]
+
+
+def test_an_empty_row_of_the_same_kind_is_not_missed():
+    rows = ["7 / Tug hire / Owing", "8 / Crane works / Owing"]
+    assert not _kind("What is the sum of all amounts owing for 2031?", rows, "60 and 20 come to 80.", calc=True)[1]
 
 
 # --- stored lists -----------------------------------------------------------------------------------------------------------

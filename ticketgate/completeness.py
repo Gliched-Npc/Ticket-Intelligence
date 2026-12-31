@@ -3,6 +3,7 @@
 verify.check_claim checks every claim alone, so a list whose members are all real can still hold a member of another
 group or miss one. This module compares the set an answer gives with the set the stored evidence holds:
   - what a total is made of: the rows of the table that add up to it;
+  - rows of one kind ("7 / Tug hire / Reserve", "8 / Crane works / Reserve"): the other rows whose name has that part;
   - a stored list: the boxes linked to a box, the events of a period, the coloured columns of a row, the blocks of a chart.
 It adds nothing to the answer: it returns what is wrong in plain words. Only a question for a set is checked for missing
 items; a question for one item, or for some of them ("the largest", "above 100"), is not."""
@@ -326,6 +327,55 @@ def _total_problems(asks: list[dict], answer: str, question: str, ctx) -> list[t
     return out
 
 
+# --- rows of one kind ---------------------------------------------------------------------------
+
+def _kind_problems(asks: list[dict], answer: str, question: str, ctx, sums: list[set[float]]) -> list[tuple[str, str]]:
+    """Rows of one kind may stand anywhere in a table: their names share a part. An answer that adds up or lists those the
+    question asks for has to have them all. sums: the amounts of each sum the answer calculates, without their signs.
+    shortcut: only names of several parts ("a / b / kind") say the kind; use the group headings when a table needs it."""
+    out = []
+    for k in asks:
+        text = f"{k['quote']} ; {k['ask']} ; {question}"
+        listed = _PARTS.search(text) or _ALL.search(text)
+        by_column: dict[tuple, dict[str, dict]] = {}
+        for r in k["claims"]:
+            if r["verified"] and "cell" in r and "column" in r["cell"]:
+                row = ctx.pack.chunks[r["cell"]["chunk_id"]]
+                by_column.setdefault((D.table_id(row), r["cell"]["column"]), {})[row["chunk_id"]] = row
+        for (tid, column), given in by_column.items():
+            if tid not in ctx.rows_by_table:
+                continue
+
+            def amount(row: dict) -> tuple[str | None, float | None]:
+                return next(((c["raw"], V.parse_operand(c["raw"] or "")) for c in row["meta"]["cells"] if c["column"] == column), (None, None))
+
+            def parts(row: dict) -> list[str]:
+                return [p for p in (row["meta"]["row_label"] or "").split(" / ") if p.strip()]
+            given = [r for r in given.values() if len(parts(r)) > 1]
+            if not listed:
+                given = [r for r in given if (v := amount(r)[1]) is not None and any(float(abs(v)) in s for s in sums)]
+            kind = set.intersection(*(set(parts(r)) for r in given)) if len(given) > 1 else set()
+            asked = _words(text)
+            if not any(_words(p) and _words(p) <= asked for p in kind) or _SOME.search(text) or _HEDGE.search(answer):
+                continue
+            title = given[0]["meta"]["title"] if "title" in given[0]["meta"] else ""
+            if (set().union(*(_words(p) for r in given for p in parts(r) if p not in kind)) - _words(title or "")) & asked:
+                continue                              # the question names the rows it wants
+            numbers = {n["value"] for n in V.numbers_in(V.mask_non_quantities(answer)[0])}
+            missing = []
+            for row in ctx.rows_by_table[tid]:
+                raw, v = amount(row)
+                own = [p for p in parts(row) if p not in kind and re.search(r"[^\W\d_]", p)]
+                if row not in given and kind <= set(parts(row)) and v and abs(v).normalize() not in numbers \
+                        and not names_in(answer, own) and not _TOTAL.search(row["meta"]["row_label"]):
+                    missing.append(f"'{row['meta']['row_label']}' ({raw})")
+            if missing:
+                more = f" and {len(missing) - 5} more" if len(missing) > 5 else ""
+                out.append((k["ask_id"], f"the list of the rows for '{' / '.join(p for p in parts(given[0]) if p in kind)}' is not complete: "
+                                         f"the table also has {'; '.join(missing[:5])}{more}"))
+    return out
+
+
 # --- stored lists ---------------------------------------------------------------------------------
 
 _QUOTED = r'"[^"]+"'
@@ -424,11 +474,11 @@ def _blank(text: str, sets: list) -> str:
     return t
 
 
-def list_problems(asks: list[dict], answer: str, question: str, ctx) -> list[tuple[str, str]]:
+def list_problems(asks: list[dict], answer: str, question: str, ctx, sums: list[set[float]] = ()) -> list[tuple[str, str]]:
     """(ask_id, what is wrong) for every list in the answer that is not the list the evidence holds.
-    asks: the checked asks (verify.check_asks)."""
+    asks: the checked asks (verify.check_asks); sums: see _kind_problems."""
     asks = [k for k in asks if k["kind"] != "constraint"]
-    out = _total_problems(asks, answer, question, ctx)
+    out = _total_problems(asks, answer, question, ctx) or _kind_problems(asks, answer, question, ctx, sums)
     for k in asks:
         out += _list_problems(k, answer, question, ctx)
     return list(dict.fromkeys(out))
