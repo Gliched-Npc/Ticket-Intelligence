@@ -680,6 +680,17 @@ def document_issues(run_dir: str) -> None:
                 table(i["readings"])
 
 
+def _report_select(prefix: str) -> str | None:
+    """The stored reports by email name (Ask and Inside pages); None when nothing is stored."""
+    tickets = C.ask_tickets()
+    if not tickets:
+        st.text("No stored ticket yet: upload an email, or store emails with batch intake.")
+        return None
+    names = C.ticket_names()
+    return _pref_select("Report", tickets, prefix, "ticket", None,
+                        format_func=lambda t: f"{names[t]}  ({t[:8]})" if t in names else t)
+
+
 def page_ask() -> None:
     st.header(":material/forum: Ask a question")
     if st.session_state["demo"]:
@@ -687,13 +698,9 @@ def page_ask() -> None:
         return
     st.caption("The question goes through the same answer path as the email's questions: retrieval, "
                "the answering call, Python verification, the leak guard and read-back.")
-    tickets = C.ask_tickets()
-    if not tickets:
-        st.text("No stored ticket yet: upload an email, or store emails with batch intake.")
+    ticket = _report_select("ask")
+    if ticket is None:
         return
-    names = C.ticket_names()
-    ticket = _pref_select("Report", tickets, "ask", "ticket", None,
-                          format_func=lambda t: f"{names[t]}  ({t[:8]})" if t in names else t)
     q = st.text_area("Question", max_chars=500, key="ask_q",
                      help="Phrase your request as a question (ending with '?').")
     provider, model, embedder = _advanced("ask", "must match the ticket's build", with_charts=True)
@@ -760,14 +767,22 @@ def _strip(vec: list) -> np.ndarray:
 
 def page_inside() -> None:
     st.header(":material/view_column: Inside the PDF")
-    st.caption("finance.eml only, view only: one page as it is, as it was read, as it was cut, and as numbers.")
-    n = st.number_input("PDF page (0 shows the email itself)", min_value=0, value=18, key="inside_page")
+    st.caption("View only: one page as it is, as it was read, as it was cut, and as numbers.")
+    ticket = _report_select("inside")
+    if ticket is None:
+        return
+    n = st.number_input("PDF page (0 shows the email itself)", min_value=0, value=1, key=f"inside_page_{ticket}")
+    pdf_key = f"inside_pdf_{ticket}"
+    pdf_no = st.session_state[pdf_key] if pdf_key in st.session_state else 0
     with st.spinner("Loading the page"):
-        d = fetch_inside(("page", "--ticket", C.INSIDE_TICKET, "--page", str(n)), C.ui_user(), C.ui_database() or "")
+        d = fetch_inside(("page", "--ticket", ticket, "--page", str(n), "--pdf", str(pdf_no)), C.ui_user(),
+                         C.ui_database() or "")
     if "error" in d:
         st.error("This page is not available.")
         st.text(C.scrub(d["error"]))
         return
+    if d["n_pdfs"] > 1:
+        st.selectbox("PDF", range(d["n_pdfs"]), key=pdf_key, format_func=lambda i: f"PDF {i + 1} of {d['n_pdfs']}")
     st.text(f"{d['n_pages']} pages, {d['n_chunks']} chunks, one embedding each: "
             + ", ".join(f"{v} {k}" for k, v in sorted(d["kinds"].items(), key=lambda x: -x[1])))
     pdf, read, cut, emb = st.columns([3, 3, 3, 2])
@@ -778,7 +793,7 @@ def page_inside() -> None:
         if chunks:
             ev = st.dataframe([{"#": i + 1, "kind": c["kind"], "tokens": c["tokens"], "text": c["text"]}
                                for i, c in enumerate(chunks)], hide_index=True, width="stretch", height=380,
-                              on_select="rerun", selection_mode="single-row", key=f"inside_chunks_{n}")
+                              on_select="rerun", selection_mode="single-row", key=f"inside_chunks_{ticket}_{pdf_no}_{n}")
             picked = ev.selection.rows[0] if ev.selection.rows else 0
             st.caption(f"Chunk {picked + 1}, full text (tick another row to change it)")
             with st.container(height=400):
@@ -812,7 +827,7 @@ def page_inside() -> None:
         st.subheader("4. Embedding")
         if picked is None:
             return
-        e = fetch_inside(("vector", "--ticket", C.INSIDE_TICKET, "--build", d["build"], "--ids", chunks[picked]["id"]),
+        e = fetch_inside(("vector", "--ticket", ticket, "--build", d["build"], "--ids", chunks[picked]["id"]),
                          C.ui_user(), C.ui_database() or "")
         if "error" in e:
             st.error("The embedding is not available.")

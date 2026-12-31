@@ -5,7 +5,7 @@ with the pipeline's own interpreter (it imports ticketgate); prints one line
 
     python -I ui/backend.py texts  --ticket T --build B --ids a,b,c --user U
     python -I ui/backend.py board  --user U
-    python -I ui/backend.py page   --ticket T --page N --user U      (0: the email's own chunks)
+    python -I ui/backend.py page   --ticket T --page N --pdf I --user U      (0: the email's own chunks)
     python -I ui/backend.py vector --ticket T --build B --ids a --user U
     python -I ui/backend.py ask    --ticket T --question Q --provider fake --embedder hash --user U --vault V
 
@@ -96,16 +96,17 @@ def cmd_page(args) -> dict:
         kinds: dict[str, int] = {}
         for r in rows:
             kinds[r["kind"]] = kinds[r["kind"]] + 1 if r["kind"] in kinds else 1
-        docs = [r for r in rows if r["document_id"]]
-        # shortcut: shows the first PDF only, add a picker when a ticket with several PDFs needs this page
-        doc = min(docs, key=lambda r: r["document_id"]) if docs else None
+        docs = {r["document_id"]: r for r in rows if r["document_id"]}
+        if args.pdf < 0 or args.pdf >= max(1, len(docs)):
+            return {"error": "no such PDF"}
+        doc = docs[sorted(docs)[args.pdf]] if docs else None
         on_page = [r for r in rows if r["page_physical"] == (args.page or None)
                    and r["document_id"] == (doc["document_id"] if args.page and doc else None)]
         # down the page, then across; the rows of a table share its box, so they go by row number
         on_page.sort(key=lambda r: (*((r["bbox"][1], r["bbox"][0]) if r["bbox"] else (0, 0)),
                                     r["meta"]["row_index"] if r["kind"] == "table_row" else -1))
         out = {"build": rows[0]["build_id"] if rows else "", "n_chunks": len(rows), "kinds": kinds,
-               "n_pages": doc["document_pages"] if doc else 0, "page": None, "image": None,
+               "n_pdfs": len(docs), "n_pages": doc["document_pages"] if doc else 0, "page": None, "image": None,
                "chunks": [{"id": r["chunk_id"], "kind": r["kind"], "tokens": r["token_count"], "bbox": r["bbox"],
                            "text": r["text_norm"][:MAX_TEXT]} for r in on_page]}
         if not args.page or doc is None:
@@ -400,6 +401,7 @@ def main() -> int:
     ap.add_argument("--sha", default="")
     ap.add_argument("--message-id", default="")
     ap.add_argument("--page", type=int, default=0)
+    ap.add_argument("--pdf", type=int, default=0)
     args = ap.parse_args()
     fn = {"texts": cmd_texts, "board": cmd_board, "ask": cmd_ask, "stop": cmd_stop,
           "uploads": cmd_uploads, "page": cmd_page, "vector": cmd_vector}[args.command]

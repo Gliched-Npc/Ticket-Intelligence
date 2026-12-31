@@ -35,6 +35,7 @@ from streamlit.testing.v1 import AppTest  # noqa: E402
 
 APP = os.path.join(UI, "app.py")
 TICKET = "11111111-2222-4333-8444-555555555555"
+OTHER = "22222222-2222-4333-8444-555555555555"
 RUN = "20261212T120000Z-abc123"
 CHUNK = "aaaaaaaa-2222-4333-8444-555555555555"
 MSG_CHUNK = "bbbbbbbb-2222-4333-8444-555555555555"
@@ -201,7 +202,7 @@ def test_inside_page_shows_page_extraction_chunks_and_embedding_inert(env, monke
     chunks = [{"id": CHUNK, "kind": "table_row", "tokens": 7, "bbox": [0, 0, 2, 2], "text": "chunk " + PAYLOAD},
               {"id": MSG_CHUNK, "kind": "paragraph", "tokens": 5, "bbox": None, "text": "second"}]
     tbl = {"title": "Title " + PAYLOAD, "unit": None, "columns": [None, "2024", "2024"], "rows": [["Total", "1", None]]}
-    page = {"build": RUN, "n_chunks": 2, "kinds": {"table_row": 1, "paragraph": 1}, "n_pages": 1, "chunks": chunks,
+    page = {"build": RUN, "n_pdfs": 2, "n_chunks": 2, "kinds": {"table_row": 1, "paragraph": 1}, "n_pages": 1, "chunks": chunks,
             "image": base64.b64encode(png_bytes()).decode(),
             "page": {"size": [8, 8], "route": "SCANNED", "printed": None,
                      "blocks": [{"kind": "paragraph", "text": "block " + PAYLOAD, "table": None},
@@ -215,6 +216,7 @@ def test_inside_page_shows_page_extraction_chunks_and_embedding_inert(env, monke
                     "near": [{"similarity": 0.9, "page": None, "kind": "paragraph", "text": "near " + PAYLOAD}]}
         return page if args[args.index("--page") + 1] != "9" else {"error": "no such page"}
     monkeypatch.setattr(C, "backend", fake_backend)
+    monkeypatch.setattr(C, "ask_tickets", lambda: [TICKET, OTHER])
     at = login(AppTest.from_file(APP, default_timeout=60))
     at.sidebar.radio[0].set_value("Inside").run()
     assert not at.exception
@@ -224,8 +226,15 @@ def test_inside_page_shows_page_extraction_chunks_and_embedding_inert(env, monke
     assert "html" not in r and not any("<script" in v for k, vals in r.items() if k not in ("text", "dataframe") for v in vals)
     assert sum("image" in t.lower() for t in element_types(at)) >= 2          # the page and the embedding
     assert asked[-1][asked[-1].index("--ids") + 1] == CHUNK                   # nothing ticked: the first chunk
-    at.number_input(key="inside_page").set_value(9).run()
+    at.selectbox(key=f"inside_pdf_{TICKET}").set_value(1).run()
+    page_call = [a for a in asked if a[0] == "page"][-1]
+    assert page_call[page_call.index("--pdf") + 1] == "1"
+    at.number_input(key=f"inside_page_{TICKET}").set_value(9).run()
     assert not at.exception and "This page is not available." in rendered(at)["error"]
+    at.selectbox(key="w_inside_ticket").set_value(OTHER).run()                # another report, back at its page 1
+    page_call = [a for a in asked if a[0] == "page"][-1]
+    assert not at.exception and page_call[page_call.index("--ticket") + 1] == OTHER
+    assert page_call[page_call.index("--page") + 1] == "1" and page_call[page_call.index("--pdf") + 1] == "0"
 
 
 def test_document_issues_tab_is_inert_and_shows_crops(env, monkeypatch):

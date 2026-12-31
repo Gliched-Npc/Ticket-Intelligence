@@ -1447,5 +1447,5 @@ report (63 pages, not opened before): 12 of 12 main numbers right, one of them l
 rejections moves. Full tests: 1,310 passed, 1 skipped, 0 failed. Details: end of `docs/12_unseen_test.md`.
 
 ### Inside the PDF page (31 December)
-View-only app page for finance.eml: PDF page with the chunk boxes, what was extracted, the chunks, and the embedding of the picked chunk with its
+View-only app page for any stored report (dropdown as on Ask): PDF page with the chunk boxes, what was extracted, the chunks, and the embedding of the picked chunk with its
 5 closest chunks. Reads only what is stored (`backend.py page` and `vector`). A table row has no box of its own: its whole table is boxed.
