@@ -1474,3 +1474,11 @@ The titles of continued tables come from `page-200-meaning`. The icons in table 
 a table whose row names are not all found gets none, with a flag. Tables write out their short names (FRS on 21 and 22; 491 finance pieces changed, only added to).
 The icons show only after `signs.py` has run on the reading (about 1.5 minutes for tables). Open: the icons beside paragraphs on page 36.
 The stored data is NOT rebuilt.
+
+### Page 49, stored with its meaning (31 December)
+Commits on `page-49-meaning` (from `a1b1d01`), general rules only. A number in brackets in a figure gets the period the figure gives it (pages 49, 50);
+printed figure values with a sure name (pages 7, 49, 50, 99-102) carry no "approximate" flag or warning; rows with the same words cut into other columns are no difference between readings; the picture copy
+of a figure read elsewhere keeps only the words that reading lacks; a table or figure carries the sentence that says what it is for; exact lookup ignores the
+note column, and the second column names a row where the first repeats. Compared over all 254 pages: 182 chunks changed, no cell, row label or quality mark
+changed. 909 exact questions: 139 answered (was 131), none changed. Not done on purpose: exact cells for the figure's rounded amounts, because page 144 has the
+same amounts in £m and the two would look like a conflict. The stored data is NOT rebuilt yet: the user decides.

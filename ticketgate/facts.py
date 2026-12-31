@@ -56,9 +56,15 @@ def _stems(text: str) -> set:
     return {w[:-1] if w.endswith("s") else w for w in A._content_words(text)} - _ASKING
 
 
+def _names(row: dict) -> list[str]:
+    """The name of a row: its first column, and the next ones where that column does not tell the rows apart."""
+    m = row["meta"]
+    return [x for x in [m["row_label"], *(m["also_named"] if "also_named" in m else [])] if x]
+
+
 def _context(row: dict, cell: dict) -> str:
     m = row["meta"]
-    return " ".join([m["row_label"] or "", cell["column"], m["title"] if "title" in m and m["title"] else "",
+    return " ".join([*_names(row), cell["column"], m["title"] if "title" in m and m["title"] else "",
                      " ".join(m["heading_chain"]) if "heading_chain" in m else ""])
 
 
@@ -106,12 +112,14 @@ def lookup(question: dict, chunks: dict) -> dict | None:
     for cid, row in chunks.items():
         if row["kind"] != "table_row" or row["quality_class"] not in _CLEAN_QUALITY:
             continue
-        label = V._strip_footnote_label(row["meta"]["row_label"] or "")
-        if len(label) < 3 or f" {label} " not in qn or len(label) < best_len:
+        label = max((x for x in map(V._strip_footnote_label, _names(row)) if f" {x} " in qn), key=len, default="")
+        if len(label) < 3 or len(label) < best_len:
             continue
         cells = [c for c in (row["meta"]["cells"] if "cells" in row["meta"] else [])
                  if c["raw"] and V.parse_operand(c["raw"]) is not None
                  and not c["column"].endswith("header unknown")]
+        if " note " not in qn and " notes " not in qn:           # the number of a note is no amount
+            cells = [c for c in cells if not D.NOTE_COLUMN.fullmatch(c["column"])]
         if qperiods:
             cells = [c for c in cells if all(f" {p} " in f" {V.norm_period(c['column'])} " for p in qperiods)]
         if cells and not qwords <= _stems(_context(row, cells[0])):
@@ -151,7 +159,7 @@ def _name_words(text: str) -> set:
 
 def row_names(chunks: dict) -> list[tuple[dict, set]]:
     """(row chunk, words of its name) for every table row that holds a value."""
-    out = [(c, _name_words(c["meta"]["row_label"] or "")) for c in chunks.values()
+    out = [(c, _name_words(" ".join(_names(c)))) for c in chunks.values()
            if c["kind"] == "table_row" and "cells" in c["meta"] and any(x["raw"] for x in c["meta"]["cells"])]
     return [(c, w) for c, w in out if w]
 
@@ -395,7 +403,7 @@ def clear_sentence(question: str, hit: dict) -> str | None:
 
 
 def _plain_sentence(row: dict, cell: dict, sign: str) -> str:
-    return f'The report gives {shown_value(row, cell, sign)} for "{A.clean(row["meta"]["row_label"])}" ({A.clean(cell["column"])}).'
+    return f'The report gives {shown_value(row, cell, sign)} for "{A.clean(", ".join(_names(row)))}" ({A.clean(cell["column"])}).'
 
 
 def answer_obj(question: dict, hit: dict, label: str) -> dict:

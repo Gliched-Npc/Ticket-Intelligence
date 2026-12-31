@@ -171,16 +171,41 @@ def _values(items, unsure=()):
                        "bbox": [100, 400, 600, 900]}}
 
 
+def _bubbles(*more, says=("Ferry assets (£m)", "(2030-31 £9.0m)")):
+    v = _values([{"name": n, "value": x, "how": "printed together", "key": k} for n, x, k in (
+        ("Boats", "4.0 (5.5)", "Fixed"), ("Piers", "3.0 (0.0)", "Fixed"), ("Cash", "1.0 (3.5)", "Current"),
+        ("Ferry assets in 2031-32", "£8.0m; also printed there: (2030-31 £9.0m)", None), *more)])
+    v["values"]["says"] = list(says)
+    return v["values"]
+
+
+def test_a_number_in_brackets_gets_the_period_the_figure_gives_it():
+    assert C.two_periods(_bubbles()) == [
+        "Boats (Fixed): 2031-32 = 4.0, 2030-31 = 5.5 (£m)", "Piers (Fixed): 2031-32 = 3.0, 2030-31 = 0.0 (£m)",
+        "Cash (Current): 2031-32 = 1.0, 2030-31 = 3.5 (£m)", "Ferry assets in 2031-32: 2031-32 = £8.0m, 2030-31 = £9.0m",
+        "By the colour key of the figure: Fixed, Current.",
+        'In this figure the number in brackets is the value of 2030-31, not a minus: it prints "(2030-31 £9.0m)".']
+
+
+def test_a_bracket_without_a_sure_period_is_left_as_printed():
+    assert C.two_periods(_bubbles(says=["Ferry assets (£m)"])) is None                                   # the figure does not say it
+    assert C.two_periods(_bubbles(says=["(2030-31 £9.0m)", "(2029-30 £7.0m)"])) is None                  # it says two things
+    assert C.two_periods(_bubbles(("Loans", "(2.0)", "Fixed"))) is None                                   # here the bracket is a minus
+    assert C.two_periods(dict(_bubbles(), unsure=[["2.0 (1.0)", "upper left of the page"]])) is None
+
+
 def test_named_values_are_stored_with_what_the_figure_says(tmp_path):
     got, _ = _build(tmp_path, _values([{"name": "Eye clinic", "value": "12 (15)", "how": "printed together", "key": "Overnight"},
                                        {"name": "Births", "value": "44 (40)", "how": "in one shape", "key": None}]))
     says = 'the figure says: "Patients (thousands), last year in brackets"'
+    assert "approximate" not in got[0].quality_flags                  # printed, with a sure name
     assert len(got) == 1 and got[0].text.split("\n")[1:] == [        # and no nearest-text pairing beside it
         f"Eye clinic (Overnight, by the colour key): 12 (15) (printed together; {says})", f"Births: 44 (40) (in one shape; {says})"]
 
 
 def test_values_without_a_sure_name_are_said_with_their_place(tmp_path):
     got, _ = _build(tmp_path, _values([], [["44", "upper left of the page"]]))
+    assert "approximate" in got[0].quality_flags
     text = "\n".join(c.text for c in got)
     assert "Value without a sure name, upper left of the page: 44; the figure says:" in text
 

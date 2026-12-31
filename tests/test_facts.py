@@ -270,6 +270,29 @@ def test_a_row_is_found_by_its_name_not_by_words_in_column_names():
     assert F.named_rows(["What was the net tax due in 2031?"], names, limit=1) == [got_id(chunks, "Net tax due")]
 
 
+RISKS = _tb([("Price risk", ["Ferry shares", "1.3", "11"]), ("Price risk", ["Harbour loan", "(0.2)", "16"]), ("Tide risk", ["Pier", "2.5", "7"])],
+            ["Relates to", "Carrying amount", "Note to the Accounts"], key="r1", title="Risks")
+
+
+def _named(chunks):
+    return {c: {**r, "meta": {**r["meta"], "also_named": [r["meta"]["cells"][0]["raw"]]}} for c, r in chunks.items() if r["kind"] == "table_row"}
+
+
+def test_the_number_of_a_note_is_no_second_amount():
+    risks = _named(RISKS)
+    assert F.lookup(_q("What is the carrying amount of the tide risk?"), risks)["cell"]["raw"] == "2.5"
+    assert F.lookup(_q("Which note is the tide risk in?"), risks) is None           # the note itself is asked: not an amount
+
+
+def test_a_row_is_found_by_the_second_column_where_the_first_repeats():
+    risks = _named(RISKS)
+    h = F.lookup(_q("What is the carrying amount of the ferry shares?"), risks)
+    assert h["cell"]["raw"] == "1.3" and 'for "Price risk, Ferry shares"' in F.answer_obj(_q("x"), h, "C1")["answer"]
+    assert F.lookup(_q("What is the carrying amount of the harbour loan price risk?"), risks)["cell"]["raw"] == "(0.2)"
+    assert F.lookup(_q("What is the carrying amount of the price risk?"), risks) is None                        # two rows, two amounts
+    assert [risks[c]["meta"]["also_named"] for c in F.named_rows(["the ferry shares"], F.row_names(risks), limit=1)] == [["Ferry shares"]]
+
+
 def got_id(chunks, label):
     return next(c for c, r in chunks.items() if r["kind"] == "table_row" and r["meta"]["row_label"] == label)
 

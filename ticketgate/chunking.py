@@ -182,6 +182,40 @@ def align_rows(primary: D.Reading, alt: D.Reading) -> list[int | None]:
     return out
 
 
+def _words_of_row(row: D.Row) -> Counter:
+    """Every word and number of a row, without its columns. A lone sign ("&") is left out: one reader keeps it, one does not."""
+    return Counter(w for t in (row.label, *(c.raw or "" for c in row.cells)) for w in D.clean_text(t).split() if re.search(r"\w", w))
+
+
+def cut_differently(primary: D.Reading, alt: D.Reading, match: list[int | None]) -> dict[int, int]:
+    """primary row -> alternate row for the rows align_rows left alone that hold the same words and numbers, only cut into
+    other columns: the readings agree on what is printed there."""
+    free = [j for j in range(len(alt.rows)) if j not in match]
+    out = {}
+    for i, j in enumerate(match):
+        mine = _words_of_row(primary.rows[i])
+        same = [k for k in free if _words_of_row(alt.rows[k]) == mine] if j is None and any(re.search(r"\d", w) for w in mine) else []
+        if len(same) == 1 and same[0] not in out.values():
+            out[i] = same[0]
+    return out
+
+
+def also_named(reading: D.Reading) -> list[list[str]]:
+    """Per row, the words in the columns before its first number that belong to its name. Only in a table whose first column
+    does not tell the rows apart ("Price risk" twice, or nothing at all): there the next column does."""
+    def lead(r: D.Row) -> list[str]:
+        out = []
+        for i, c in enumerate(r.cells):
+            if not c.raw or not c.kinds or set(c.kinds) != {"text"} or D.NOTE_COLUMN.fullmatch(_col_name(reading, i)) or len(c.raw.split()) > 12:
+                break
+            out.append(c.raw)
+        return out
+    names = [" ".join(D.clean_text(r.label).lower().split()) for r in reading.rows if any(c.value is not None for c in r.cells)]
+    if len(set(names)) == len(names) and all(names):
+        return [[] for _ in reading.rows]
+    return [lead(r) for r in reading.rows]
+
+
 def _numbers(row: D.Row) -> tuple:
     """The row's values in order (None for an empty cell); () when no cell
     holds a number, so rows of text or dashes never match on values."""
@@ -304,6 +338,7 @@ def table_chunks(ticket_id, part_id, part_sha, doc: D.Document, page: D.Page,
     match = align_rows(prim, alt) if alt is not None else []
     same = alt is not None and len(prim.rows) == len(alt.rows) and None not in match \
         and all(_row_values(alt, alt.rows[j]) == _row_values(prim, r) for r, j in zip(prim.rows, match))
+    recut = cut_differently(prim, alt, match) if alt is not None else {}
     flags = list(t.flags) + list(prim.flags)
     if not prim.headers_complete:
         flags.append("headers_incomplete")
@@ -353,6 +388,8 @@ def table_chunks(ticket_id, part_id, part_sha, doc: D.Document, page: D.Page,
         lines.append(f"{_named(r)}: " + " | ".join(_row_values(prim, r) + _signs(r)))
         if alt is not None:
             j = match[i]
+            if i in recut:
+                continue
             if j is None:
                 diffs.append(f"{_named(r)}: no matching row in {t.alternate}")
             else:
@@ -360,18 +397,18 @@ def table_chunks(ticket_id, part_id, part_sha, doc: D.Document, page: D.Page,
                 if av != _row_values(prim, r):
                     diffs.append(f"{_named(alt.rows[j])}: " + " | ".join(av))
     if alt is not None:
-        acols = [_col_name(alt, i) for i in range(len(alt.columns))]
-        lines.append(f"Alternate reading ({t.alternate}), columns: "
-                     f"{alt.label_header or 'row label'} | " + " | ".join(acols))
-        unmatched = set(range(len(alt.rows))) - {j for j in match if j is not None}
+        unmatched = set(range(len(alt.rows))) - {j for j in match if j is not None} - set(recut.values())
         for j in sorted(unmatched):
             diffs.append(f"{_named(alt.rows[j])}: "
                          + " | ".join(_row_values(alt, alt.rows[j])) + " (no matching row)")
         if diffs:
+            lines.append(f"Alternate reading ({t.alternate}), columns: {alt.label_header or 'row label'} | "
+                         + " | ".join(_col_name(alt, i) for i in range(len(alt.columns))))
             lines.append(f"Alternate reading rows that differ ({len(diffs)}):")
             lines.extend(diffs)
         else:
-            lines.append("Alternate reading: same values in every matched row")
+            lines.append("Alternate reading: same values in every matched row"
+                         + f"; {len(recut)} rows with the same words cut into other columns" * bool(recut))
     # OCR / text-layer words of the region that the rows above do not contain
     present = "\n".join(lines).lower()
     numbers = set(re.findall(r"\d+", present))              # "7" is not in the rows because "147" is
@@ -384,8 +421,9 @@ def table_chunks(ticket_id, part_id, part_sha, doc: D.Document, page: D.Page,
                page=page, bbox=block.bbox, quality_class=t.quality_class, flags=flags,
                meta=dict(base_meta, n_rows=len(prim.rows), alternate_differs=len(diffs)))]
     whole_id = out[0].chunk_id
+    more = also_named(prim)
     for i, r in enumerate(prim.rows):
-        rl = [f"Table row: {r.label or '[no label]'}",
+        rl = [f"Table row: {', '.join([*([r.label] if r.label else []), *more[i]]) or '[no label]'}",
               f"Table: {name} ({t.table_key}), {_page_ref(page)}",
               f"Quality: {D.Q_UNRESOLVED if D.IN_FAILED_SUM in r.flags else t.quality_class}; reading {t.primary}"
               + f"; {D.IN_FAILED_SUM}" * (D.IN_FAILED_SUM in r.flags),
@@ -408,7 +446,9 @@ def table_chunks(ticket_id, part_id, part_sha, doc: D.Document, page: D.Page,
         alt_vals = None
         if alt is not None:
             j = match[i]
-            if j is None:
+            if i in recut:
+                rl.append(f"Alternate reading ({t.alternate}): the same words and numbers, cut into other columns")
+            elif j is None:
                 rl.append(f"Alternate reading ({t.alternate}): no matching row")
             else:
                 ar = alt.rows[j]
@@ -423,7 +463,7 @@ def table_chunks(ticket_id, part_id, part_sha, doc: D.Document, page: D.Page,
                        text="\n".join(rl), provenance=block.provenance,
                        document_key=doc.document_key, page=page, bbox=block.bbox,
                        quality_class=D.Q_UNRESOLVED if D.IN_FAILED_SUM in r.flags else t.quality_class, flags=rflags,
-                       meta=dict(base_meta, row_index=i, row_label=r.label,
+                       meta=dict(base_meta, row_index=i, row_label=r.label, **({"also_named": more[i]} if more[i] else {}),
                                  table_chunk_id=whole_id, alternate_row=alt_vals,
                                  cells=[{"column": _col_name(prim, c), "raw": cell.raw,
                                          "value": cell.value, "kinds": cell.kinds}
@@ -625,8 +665,7 @@ def chart_chunk(ticket_id, part_id, part_sha, doc, page, block, heading_chain=No
     if len(read) == 1 and block.label == "image" and read[0]["score"] < 0.7:       # windows of a house read as "64300"
         lines.append(f"Read in the picture with low certainty, probably no text at all: {' '.join(block.text.split())}")
     elif block.text.strip():
-        lines.append("OCR text found inside the region (not interpreted, layout order not "
-                     "guaranteed): " + " ".join(block.text.split()))
+        lines.append(_OCR_LINE + " ".join(block.text.split()))
     return _mk(ticket_id, part_id, part_sha, f"{block.block_id}:chart", kind=K_CHART,
                text="\n".join(lines), provenance=block.provenance, document_key=doc.document_key,
                page=page, bbox=block.bbox, quality_class=None, flags=[] if "checked" in ch or _stored_apart(page, block) else ["no_data"] if nothing else ["chart_not_read"],
@@ -678,10 +717,37 @@ def _labelled(header: str | None, label: str) -> str:
     return "; ".join(f"{n}: {p}" for n, p in zip(names, parts)) if len(names) == len(parts) > 1 else label
 
 
-VISUAL_NOTE = "read from the colours, boxes and lines drawn on the page, no model; approximate"
 # extraction/visual_read.blocks() keeps a block chart only when every block prints its own name and amount and the areas fit
 BLOCK_NOTE = ("each name and amount is printed inside its own block; the size of a block shows its amount, "
               "its colour only tells it from the others")
+VISUAL_NOTE = "as printed; what belongs together is read from the colours, boxes and lines drawn on the page, no model"
+_PERIOD = r"(?:19|20)\d\d(?:\s?[-/\u2013]\s?\d{2,4})?"
+_AMOUNT = r"[£$€]?\s?\d[\d,]*(?:\.\d+)?(?:\s?(?:%|bn|m|k))?"
+_BRACKET_PERIOD = re.compile(rf"\(({_PERIOD})[\s:=]+({_AMOUNT})\)", re.I)
+
+
+def two_periods(m: dict) -> list[str] | None:
+    """The values of a figure that prints "7.0 (3.5)" everywhere and says once what stands in the brackets: "(2023-24 £30.2bn)".
+    Each value then gets its own period, so that no bracket is taken for a minus. None when the figure does not say it once,
+    or when a value has no bracket."""
+    said = [x for x in (_BRACKET_PERIOD.fullmatch(t.strip()) for t in m["says"]) if x]
+    if len(said) != 1 or m["unsure"] or len(m["items"]) < 4:
+        return None
+    before, whole = said[0].groups()
+    split = [re.fullmatch(rf"({_AMOUNT})(?:; also printed there:)?\s*\((?:{re.escape(before)}[\s:=]+)?({_AMOUNT})\)", i["value"], re.I)
+             for i in m["items"]]
+    if not all(split):
+        return None
+    total = [i["name"] for i, x in zip(m["items"], split) if x.group(2) == whole]
+    now = {p for p in re.findall(_PERIOD, total[0]) if p != before} if len(total) == 1 else set()
+    now = f"{now.pop()} = " if len(now) == 1 else ""
+    units = {u for t in m["says"] for u in re.findall(r"\((?:in\s)?([£$€]\s?(?:bn|m|k|'?000s?)|%)\)", t, re.I)}
+    unit = f" ({units.pop()})" if len(units) == 1 else ""
+    keys = list(dict.fromkeys(i["key"] for i in m["items"] if i["key"]))
+    return [f"{i['name']}{' (' + i['key'] + ')' if i['key'] else ''}: {now}{x.group(1)}, {before} = {x.group(2)}"
+            + unit * (not re.search(r"[£$€%]|bn$|m$", x.group(1))) for i, x in zip(m["items"], split)] + [
+        f"By the colour key of the figure: {', '.join(keys)}."] * bool(keys) + [
+        f"In this figure the number in brackets is the value of {before}, not a minus: it prints \"{said[0].group(0)}\"."]
 
 
 def _shared(a, b) -> float:
@@ -960,10 +1026,13 @@ def visual_chunks(ticket_id, part_id, part_sha, doc, page, on_page: list[Chunk])
             lines = lines + ["Possibly misread: " + "; ".join(f"'{w}' (elsewhere in this document: '{o}')" for w, o in odd)]
         if what == "blocks":
             note = BLOCK_NOTE
+        # printed values with a sure name are no estimates
+        sure = not odd and (what == "blocks" or what in ("values", "named")
+                            and not any(x.startswith("Value without a sure name") for x in lines))
         out.append(_mk(ticket_id, part_id, part_sha, f"p{page.physical:04d}:visual:{what}{n}", kind=K_FIGURE_TEXT,
                        text="\n".join(lead + lines), provenance=D.PROV_OCR, document_key=doc.document_key, page=page,
                        bbox=[float(x) for x in bbox], quality_class=None,
-                       flags=["geometry_grouped"] + ["approximate"] * (what != "blocks" or bool(odd)) + ["possibly_misread"] * bool(odd),
+                       flags=["geometry_grouped"] + ["approximate"] * (not sure) + ["possibly_misread"] * bool(odd),
                        meta={"label": "visual reading", "note": note, "mode": what,
                              "heading_chain": hc, **more,
                              **({"source_chunk_id": src.chunk_id} if src is not None else {})}))
@@ -1029,6 +1098,8 @@ def visual_chunks(ticket_id, part_id, part_sha, doc, page, on_page: list[Chunk])
         lines = [f"{i['name']}{' (' + i['key'] + ', by the colour key)' if i['key'] else ''}: {i['value']} ({i['how']}{says})"
                  for i in m["items"]] + [f"Value without a sure name, {where}: {x}{says}" for x, where in m["unsure"] if x not in given] + [
                  f"Words whose value is not certain, {where}: {t}" for t, where in (m["loose"] if "loose" in m else [])]
+        dated = two_periods(m)
+        lines = dated or lines
         if given and not m["items"] and all(x in given for x, _ in m["unsure"]):
             lines = []                   # every value has its name in the rows below: no word here waits for one
         # "7.0 (3.5)" beside a total printed as "(2030 £30bn)": the bracket holds the value of that period
@@ -1037,7 +1108,8 @@ def visual_chunks(ticket_id, part_id, part_sha, doc, page, on_page: list[Chunk])
         note = [f'A value in brackets behind another one is that of {p}, not a minus: the figure prints its total as "{t}".'
                 for p, t in periods.items()] if len(periods) == 1 and paired else []
         for i, part in enumerate(_parts(lines) if lines else []):
-            add("values", i, [f"Values of a figure on {ref} ({VISUAL_NOTE})."] + note + part, m["bbox"])
+            about = [f"Values of a figure on {ref} ({VISUAL_NOTE})."]
+            add("values", i, part + about if dated else about + note + part, m["bbox"])        # values first: search finds them better
     for i, r in enumerate(v["kpis"] if "kpis" in v else []):
         lines = [f"Values under their periods on {ref} ({G.KPI_NOTE}).",
                  f"{r['label']}: " + ", ".join(f"{p} = {x}" for p, x in r["values"])]
@@ -1205,6 +1277,67 @@ def page_titles(doc: D.Document) -> set[str]:
 
 # Letters that reach above or below the line change the measured size of one print size by up to about 1.3
 LARGER_HEADING = 1.33
+
+
+_OCR_LINE = "OCR text found inside the region (not interpreted, layout order not guaranteed): "
+
+
+def _reword(c: Chunk, text: str) -> None:
+    """Another text for a chunk that is not stored yet, with all that is made from it."""
+    c.text, c.text_norm, c.text_sha256, c.text_search = text, D.clean_text(text), D.sha256_text(text), D.search_norm(text)
+
+
+def shorten_read_figures(chunks: list[Chunk]) -> None:
+    """The picture copy of a figure whose values are stored in an entry of their own keeps only the words that entry does not
+    have. The same words in no order pushed the readable entry out of the search results."""
+    entries: dict[str, str] = {}
+    for c in chunks:
+        if c.kind == K_FIGURE_TEXT and "source_chunk_id" in c.meta:
+            k = c.meta["source_chunk_id"]
+            entries[k] = (entries[k] if k in entries else "") + "\n" + c.text
+    words = lambda t: [w for w in (x.strip("()[]{}\"'.,:;*|") for x in t.split()) if re.search(r"\w", w)]
+    for c in chunks:
+        if c.kind != K_CHART or c.quality_flags or c.chunk_id not in entries or _OCR_LINE not in c.text:
+            continue
+        head, read = c.text.split(_OCR_LINE, 1)
+        have = {w.lower() for w in words(entries[c.chunk_id] + "\n" + head)}
+        left = [w for w in words(read) if w.lower() not in have]
+        _reword(c, head + ("Other words in the picture, in no order: " + " ".join(left) if left else "That entry has all its words."))
+
+
+_NEXT_PAGE = re.compile(r"\b(tables?|figures?|charts?|graphs?)\b[^.]*\b(?:on the (?:following|next) pages?|overleaf)\b", re.I)
+_BY_NUMBER = re.compile(r"(figures?|tables?|charts?)\s+(\d+(?:\s*(?:,|&|and)\s*\d+)*)\s+(?:below\s+|overleaf\s+)?"
+                        r"(?:shows?|sets?\sout|gives?|presents?|illustrates?|summarises?|provides?)\b", re.I)
+_TITLE_LINE = re.compile(r"^(?:Figure|Chart|Table): (.+)$", re.M)
+
+
+def say_what_it_is_for(doc: D.Document, chunks: list[Chunk]) -> None:
+    """The sentence that tells what a table or figure is for, when it is printed apart from it: "The table on the following page
+    gives ..." goes to the first table (or figure) of the next page, "Figures 2 & 3 show ..." to the figures of that number
+    on the same page or the ones beside it."""
+    whole = [c for c in chunks if c.kind == K_TABLE or c.kind == K_FIGURE_TEXT and c.meta["mode"] in ("values", "named", "chart")]
+    by_page: dict[int, list[Chunk]] = {}
+    for c in whole:
+        by_page.setdefault(c.page_physical, []).append(c)
+    for page, b in doc.blocks():
+        if b.kind != D.KIND_PARAGRAPH or D.FLAG_RUNNING in b.flags:
+            continue
+        for said in split_sentences(" ".join(b.text.split())):
+            targets = []
+            if m := _BY_NUMBER.match(said):
+                name, numbers = m.group(1).lower().rstrip("s"), set(re.findall(r"\d+", m.group(2)))
+                for c in (c for p in (page.physical - 1, page.physical, page.physical + 1) if p in by_page for c in by_page[p]):
+                    title = _TITLE_LINE.search(c.text)
+                    n = re.match(rf"{name}\s*(\d+)\b", title.group(1), re.I) if title else None
+                    if n and n.group(1) in numbers:
+                        targets.append(c)
+            elif (m := _NEXT_PAGE.search(said)) and page.physical + 1 in by_page:
+                kind = K_TABLE if m.group(1).lower().startswith("table") else K_FIGURE_TEXT
+                targets = [c for c in by_page[page.physical + 1] if c.kind == kind][:1]
+            for c in targets:
+                if said in " ".join(c.text.split()):
+                    continue             # the name of the table is that sentence already
+                _reword(c, c.text + f"\nWhat the text on {_page_ref(page)} says about it: \"{said}\"")
 
 
 def document_chunks(ticket_id: str, part_id: str, part_sha: str, doc: D.Document, embedder,
@@ -1390,6 +1523,9 @@ def document_chunks(ticket_id: str, part_id: str, part_sha: str, doc: D.Document
     for page in doc.pages:
         chunks.extend(visual_chunks(ticket_id, part_id, part_sha, doc, page, [
             c for c in chunks if c.page_physical == page.physical]))
+    shorten_read_figures(chunks)
+    say_what_it_is_for(doc, chunks)
+    # last, so that a sentence added above has its short names spelled out as well
     _explain_short_names(chunks, short_names([b.text for _, b in doc.blocks() if b.text]))
     for c in chunks:
         if c.page_physical in furniture:
