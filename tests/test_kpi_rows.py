@@ -228,12 +228,15 @@ def test_words_wait_for_a_value_only_while_one_is_left():
     assert "9.9%" in left and "dry summer" in left and "4.2%" not in left
 
 
-def test_blocks_of_only_periods_or_values_name_their_figure():
+def test_each_piece_around_a_figure_says_which_one_it_belongs_to():
     got = {c.meta["raw_text"]: c.text.split("\n")[1:] for c in _page() if c.kind == C.K_PARAGRAPH}
-    about = f"Part of a figure ({G.KPI_NOTE}): Ferry trips per resident (%)"
-    assert got["2030-31\n2029-30"] == [about, "2030-31", "2029-30"]
-    assert got["4.2%\n-1.5%"] == [about + ": 2030-31 = 4.2%, 2029-30 = -1.5%", "4.2%", "-1.5%"]
-    assert all("Part of a figure" not in "\n".join(v) for k, v in got.items() if k not in ("2030-31\n2029-30", "4.2%\n-1.5%"))
+    first = {k.split("\n")[0]: v[0] for k, v in got.items()}
+    about, pairs = f"Part of a figure ({G.KPI_NOTE}): Ferry trips per resident (%)", ": 2030-31 = 4.2%, 2029-30 = -1.5%"
+    assert first["2030-31"] == about and got["2030-31\n2029-30"][1:] == ["2030-31", "2029-30"]
+    assert first["4.2%"] == first["Ferry trips per"] == about + pairs
+    assert first["This counts how often each person takes the ferry"] == "Explains the measure: Ferry trips per resident (%)"
+    assert first["Source: Harbour Office"] == "Printed below the figures: Ferry trips per resident (%)"
+    assert first["Ferry trips rose by 4.2%, helped"] == "Ferry trips rose by 4.2%, helped" and first["Measure:"] == "Measure:"
 
 
 def _sections(*heads):

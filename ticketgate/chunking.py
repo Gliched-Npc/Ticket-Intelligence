@@ -552,42 +552,48 @@ def misread(lines: list[str], doc: D.Document, page: D.Page) -> list[tuple[str, 
     return list(out.items())
 
 
-def _figure_part(page: D.Page, raw: str, bbox) -> str:
-    """The line that names the row of big values (G.kpi_rows) a block of only its periods or values was read from; "" for any other."""
-    words = raw.split()
+def _figure_part(page: D.Page, block: D.Block, raw: str, bbox) -> str:
+    """The line that says which row of big values (G.kpi_rows) a piece of text belongs to, so that it can be read alone: its
+    name, periods and values, the text that explains it and its source; "" for any other text."""
+    words, sources = set(raw.split()), []
     for r in page.visual["kpis"] if page.visual and "kpis" in page.visual and bbox else []:
+        explains, _, source = _around_figure(page, r)
+        if block is explains:
+            return f"Explains the measure: {r['label']}\n"
+        if block is source:
+            sources.append(r["label"])
         periods, values = ({w for pair in r["values"] for w in pair[k].split()} for k in (0, 1))
-        if _shared(bbox, r["bbox"]) < 0.9 * (bbox[2] - bbox[0]) * (bbox[3] - bbox[1]) or not set(words) & (periods | values) \
-                or not set(words) <= periods | values | set(r["label"].split()):
-            continue
-        return f"Part of a figure ({G.KPI_NOTE}): {r['label']}" + (
-            ": " + ", ".join(f"{p} = {x}" for p, x in r["values"]) if set(words) & values else "") + "\n"
-    return ""
+        if _shared(bbox, r["bbox"]) >= 0.9 * (bbox[2] - bbox[0]) * (bbox[3] - bbox[1]) and words <= periods | values | set(r["label"].split()):
+            return f"Part of a figure ({G.KPI_NOTE}): {r['label']}" + (
+                "" if words <= periods else ": " + ", ".join(f"{p} = {x}" for p, x in r["values"])) + "\n"
+    return f"Printed below the figures: {'; '.join(sources)}\n" if sources else ""
+
+
+def _around_figure(page: D.Page, row: dict) -> tuple[D.Block | None, list[D.Block], D.Block | None]:
+    """What the page prints around a row of big values (G.kpi_rows), by position: the text that explains the measure, beside a
+    title above the row that has its name; the texts at the right of the row that repeat one of its values; the source below."""
+    x0, y0, x1, y1 = row["bbox"]
+    texts = [b for b in page.blocks if b.bbox and b.kind in (D.KIND_HEADING, D.KIND_PARAGRAPH) and D.FLAG_RUNNING not in b.flags]
+    level = lambda a, b: min(a[3], b[3]) - max(a[1], b[1]) >= 0.5 * min(a[3] - a[1], b[3] - b[1])
+    name = _label_tokens(row["label"])
+    title = max((b for b in texts if b.bbox[3] <= y0 and b.bbox[0] < x1 and b.bbox[2] > x0 and len(b.text.split()) <= 15
+                 and len(name & _label_tokens(b.text)) >= 0.6 * len(name)), key=lambda b: b.bbox[3], default=None)
+    says = [b for b in texts if b.bbox[0] >= title.bbox[2] and b.bbox[3] <= y0 and level(b.bbox, title.bbox) and len(b.text.split()) >= 8] if title else []
+    if len(says) != 1 or y0 - max(title.bbox[3], says[0].bbox[3]) > 2 * _line_height(title):
+        says = [None]
+    values = [re.sub(r"^\W+", "", v) for _, v in row["values"]]
+    beside = [b for b in texts if b.bbox[0] >= x1 and level(b.bbox, row["bbox"])
+              and any(re.search(rf"(?<![\d.,]){re.escape(v)}", b.text) for v in values)]
+    below = min((b for b in texts if b.bbox[1] >= y1 and (b.kind == D.KIND_HEADING or re.match(r"\s*sources?\s*:", b.text, re.I))),
+                key=lambda b: b.bbox[1], default=None)
+    return says[0], beside, below if below is not None and below.kind == D.KIND_PARAGRAPH else None
 
 
 def _about_figure(page: D.Page, row: dict) -> list[str]:
-    """What the page prints around a row of big values (G.kpi_rows), by position: the text that explains the measure, beside a
-    title above the row that has its name; the text at the right of the row that repeats one of its values; the source below."""
-    x0, y0, x1, y1 = row["bbox"]
-    texts = [b for b in page.blocks if b.bbox and b.kind in (D.KIND_HEADING, D.KIND_PARAGRAPH) and D.FLAG_RUNNING not in b.flags]
+    explains, beside, source = _around_figure(page, row)
     flat = lambda b: " ".join(b.text.split())
-    level = lambda a, b: min(a[3], b[3]) - max(a[1], b[1]) >= 0.5 * min(a[3] - a[1], b[3] - b[1])
-    name = _label_tokens(row["label"])
-    out = []
-    title = max((b for b in texts if b.bbox[3] <= y0 and b.bbox[0] < x1 and b.bbox[2] > x0 and len(flat(b).split()) <= 15
-                 and len(name & _label_tokens(b.text)) >= 0.6 * len(name)), key=lambda b: b.bbox[3], default=None)
-    if title is not None:
-        says = [b for b in texts if b.bbox[0] >= title.bbox[2] and b.bbox[3] <= y0 and level(b.bbox, title.bbox) and len(flat(b).split()) >= 8]
-        if len(says) == 1 and y0 - max(title.bbox[3], says[0].bbox[3]) <= 2 * _line_height(title):
-            out.append(f"What it measures: {flat(says[0])}")
-    values = [re.sub(r"^\W+", "", v) for _, v in row["values"]]
-    out += [f"Printed beside it: {flat(b)}" for b in texts if b.bbox[0] >= x1 and level(b.bbox, row["bbox"])
-            and any(re.search(rf"(?<![\d.,]){re.escape(v)}", b.text) for v in values)]
-    below = min((b for b in texts if b.bbox[1] >= y1 and (b.kind == D.KIND_HEADING or re.match(r"\s*sources?\s*:", b.text, re.I))),
-                key=lambda b: b.bbox[1], default=None)
-    if below is not None and below.kind == D.KIND_PARAGRAPH:
-        out.append(flat(below))
-    return out
+    return ([f"What it measures: {flat(explains)}"] if explains is not None else []) + [f"Printed beside it: {flat(b)}" for b in beside] + \
+        ([flat(source)] if source is not None else [])
 
 
 def visual_chunks(ticket_id, part_id, part_sha, doc, page, on_page: list[Chunk]) -> list[Chunk]:
@@ -950,7 +956,7 @@ def document_chunks(ticket_id: str, part_id: str, part_sha: str, doc: D.Document
                         max(x[2] for x in boxes), max(x[3] for x in boxes)] if boxes else None
             chunks.append(_mk(ticket_id, part_id, part_sha,
                               f"{b.block_id}:" + ("list" if n_list > 1 else "para"), kind=K_PARAGRAPH,
-                              text=prefix + _figure_part(page, raw, bbox) + raw, provenance=b.provenance, document_key=doc.document_key,
+                              text=prefix + _figure_part(page, b, raw, bbox) + raw, provenance=b.provenance, document_key=doc.document_key,
                               page=page, bbox=bbox, flags=flags, meta=meta))
             continue
         if b.kind == D.KIND_TABLE:
