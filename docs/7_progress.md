@@ -1503,3 +1503,13 @@ Not done: what a photo shows is not described; the entry says so.
 Page 55 (coloured shapes, no words): such a page (also 11, 217, 253) now names its colours, says no key gives them a meaning, and no longer takes the
 section printed before it; it keeps the name of its part. A photo gets no colours: its large even areas cover less than 90% of the page.
 Prakash's "56: only colours" fits PDF page 55, not 56; to be confirmed.
+
+### All page fixes merged (31 December)
+`docling-tables` now holds the branches of pages 17, 22, 49, 51, 56, 76, 183 and 200-201 (page 18 was there already); `frozen-run/10`. Settled by hand: one function
+for short names (page 51's, plus names like HB(RC) from page 76); a bracket in a figure is dated (page 49), page 183's general note stays only where no date is found;
+"approximate" goes only when value and name are sure; an introducing sentence is stored once.
+Compared over all 254 pages with the version before: 3,247 -> 3,145 chunks (paragraphs joined), no table cell or row name changed, no number lost.
+Search, 38 questions, approximation with reranker: entry first 24 -> 26; top 8 33 -> 32. Worse: the Outturn total of page 109, 2 -> 5. Weak before and after: energy use (33 -> 32).
+"Which key events related to stability?" has no entry until the signs of page 17 are read.
+Tests: 2,023 passed in the copy; the files that need the main folder's tools run again there: 144 + 291 + 34 (UI) passed.
+NOT done: the new reading of finance.eml (page 17 signs and August, signs in table rows), the reload, Q1-Q9 on the new text.
