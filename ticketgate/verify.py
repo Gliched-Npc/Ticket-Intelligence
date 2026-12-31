@@ -69,6 +69,7 @@ PROBLEM_FACTS_NO_CLAIM = ("the answer states facts but gives no claim for them: 
 FLAG_WRONG_SIZE = "the answer gives a table's number in another unit: status downgraded from answered to partly"
 WRONG_CURRENCY = "wrong currency"
 WRONG_SIGN = "lost minus sign"
+ADDED_MINUS = "minus sign not in the source"
 FLAG_NO_CLAIM = "no claim could be verified against its quote: downgraded to abstain"
 FLAG_DASH = "a cell printed as a dash or left empty is stated as a number or zero"
 FLAG_CONFLICT = "source conflict reported"
@@ -1429,6 +1430,11 @@ def _column_kind(column: str) -> str:
     return " ".join(w for w in re.findall(r"[^\W\d_]+", column.lower()) if w != "restated" and not re.fullmatch(_MONTH, w))
 
 
+def _in_brackets(n: dict, text: str) -> bool:
+    """"(772)", "(£772)m" and "(£772m)", where the size stands inside the brackets."""
+    return "(" in n["raw"] and (")" in n["raw"] or text[n["end"]:n["end"] + 1] == ")")
+
+
 def lost_minus(answer: str, claims: list[dict], chunks: dict) -> list[tuple[str, str, str]]:
     """(number as said, as printed, row) for each cell found for a claim that holds a minus amount the text states as a plus.
     Brackets are also how a report prints what it takes off (costs, debts, income in a table of costs), so a
@@ -1450,7 +1456,7 @@ def lost_minus(answer: str, claims: list[dict], chunks: dict) -> list[tuple[str,
         around = [_sentence_at(answer, n["start"]) for n in same]
         names = [x or y for name in (cell["row_label"] or "", cell["column"]) for x, y in _TWO_WAY.findall(name)]
         in_brackets = {w.lower() for name in names for w in re.findall(r"[^\W\d_]{4,}", name)}
-        if not same or any(n["neg"] for n in same) or any(
+        if not same or any(n["neg"] or _in_brackets(n, answer) for n in same) or any(
                 _MINUS_SAID.search(t := _NET_OF_DEBTS.sub(" ", s)) or any(w in t.lower() for w in in_brackets) for s in around):
             continue
         other_years = [parse_operand(x["raw"] or "") for x in _cells(row) if _column_kind(x["column"]) == _column_kind(cell["column"])]
@@ -1460,6 +1466,34 @@ def lost_minus(answer: str, claims: list[dict], chunks: dict) -> list[tuple[str,
             if found not in out:
                 out.append(found)
     return out
+
+
+def added_minus(answer: str, question: str, chunks: list[dict]) -> list[str]:
+    """Each amount the answer writes as a minus while the cited sources print it, and only as a plus.
+    "(£772m)" can be an aside, so brackets count only when the answer also writes a printed minus amount in brackets
+    and nowhere gives this amount without them.
+    shortcut: an amount said in another size than printed ("(£0.77bn)" for 772) is not found; compare units when that comes up."""
+    def key(n: dict) -> tuple:
+        return n["value"], n["suffix"] == "%"
+
+    plus, minus, in_words = set(), set(), {key(n) for n in numbers_in(question) if n["neg"] or n["value"] is not None and _in_brackets(n, question)}
+    for ch in chunks:
+        label = (ch["meta"]["row_label"] or "") if "row_label" in ch["meta"] else ""
+        for n in numbers_in(ch["text"]):
+            if n["value"] is not None:
+                (minus if n["neg"] or _in_brackets(n, ch["text"]) else
+                 in_words if _MINUS_SAID.search(f"{label} {_sentence_at(ch['text'], n['start'])}") else plus).add(key(n))
+    said = [n for n in numbers_in(mask_non_quantities(answer)[0]) if n["value"] is not None]
+    # a bare "(2)" is a list or note number
+    bracketed = [n for n in said if _in_brackets(n, answer) and not re.fullmatch(r"\(\d{1,2}\)", n["raw"])]
+    plain = {key(n) for n in said if not n["neg"] and not _in_brackets(n, answer)}
+    # "((2))" and "(-2)": there the outer brackets are punctuation, and so are the others in this answer
+    as_minus = any(key(n) in minus and not re.search(r"[-−–]", n["raw"]) and not (")" in n["raw"] and answer[n["end"]:n["end"] + 1] == ")")
+                   for n in bracketed)
+    bracketed = [n for n in bracketed if key(n) not in plain] if as_minus else []
+    signed = [n for n in said if re.match(r"[-−–](?=\S)|[£$€¥₹]\s?[-−]", n["raw"])]
+    return _dedup_strs([_with_unit(answer, n) + ")" * (n in bracketed and ")" not in n["raw"])
+                        for n in bracketed + signed if key(n) in plus - minus - in_words])
 
 
 def _is_page_count(n: dict, text: str, chunks: list[dict]) -> bool:
@@ -2716,6 +2750,12 @@ def verify_answers(obj: dict, pack: A.Pack, prompt: str, *, reduced: set, fallba
         if no_minus and a["status"] == "answered":
             flags.append(f"{WRONG_SIGN}: status downgraded from answered to partly")
             a["status"] = "partly"
+        too_many = [x for x in added_minus(wrote, q["quote"], list(cited_chunks.values()))
+                    if not number_keys(x) & computed_keys]
+        flags += [f"{ADDED_MINUS}: the answer states {x} but the source prints it without a minus" for x in too_many]
+        if too_many and a["status"] == "answered":
+            flags.append(f"{ADDED_MINUS}: status downgraded from answered to partly")
+            a["status"] = "partly"
         a["numbers_unsupported"] = unsupported
         a["numbers_rounded"] = rounded
         a["numbers_not_checked"] = ignored
@@ -2794,9 +2834,10 @@ def verify_answers(obj: dict, pack: A.Pack, prompt: str, *, reduced: set, fallba
             a["answer"] += "\n\nUnit in the table: " + "; ".join(f"{x} is in {u}" for x, u in no_unit.items()) + "."
         if a["answer"] and no_currency and a["status"] != "abstain":
             a["answer"] += "\n\nCurrency in the source: " + "; ".join(f"{x} is in {u}" for x, u in no_currency.items()) + "."
-        if a["answer"] and no_minus:                 # first, so that nobody reads a wrong "yes" without it
+        if a["answer"] and (no_minus or too_many):   # first, so that nobody reads a wrong "yes" without it
             a["answer"] = "Careful about plus and minus: " + "; ".join(_dedup_strs(
-                [f'"{row}" is printed as {raw}, which is a minus amount' for _, raw, row in no_minus])) + ".\n\n" + a["answer"]
+                [f'"{row}" is printed as {raw}, which is a minus amount' for _, raw, row in no_minus]
+                + [f"{x} is written as a minus below, but the source prints it without one" for x in too_many])) + ".\n\n" + a["answer"]
         if a["answer"] and a["unsupported_asks"] and a["status"] != "abstain":
             a["answer"] += "\n\nNot supported by the cited evidence: " + "; ".join(
                 f"{k['ask_id']} {k['ask']}" + (" (only partly)" if k["status"] == "partly" else "")
@@ -2912,6 +2953,9 @@ def _build_repair_candidates(a: dict, calcs: list[dict], dv: list[str], flags: l
             cands.append({"category": "wrong_sign", "ask_id": None, "citation": None, "detail": f,
                           "hint": "write the minus, or say what it is (a net liability, a deficit, a loss, a fall); "
                                   "when the question gives it as a plus amount, begin with No and say what is printed"})
+        if f.startswith(f"{ADDED_MINUS}: the answer "):
+            cands.append({"category": "wrong_sign", "ask_id": None, "citation": None, "detail": f,
+                          "hint": "write the amount as the source prints it, without a minus and without brackets"})
         if f in (FLAG_UNCITED, FLAG_NO_CLAIM):
             cands.append({"category": "status_downgrade", "ask_id": None, "citation": None, "detail": f, "hint": None})
     return cands
