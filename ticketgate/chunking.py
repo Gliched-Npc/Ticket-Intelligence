@@ -530,8 +530,7 @@ def chart_chunk(ticket_id, part_id, part_sha, doc, page, block, heading_chain=No
     if len(read) == 1 and block.label == "image" and read[0]["score"] < 0.7:       # windows of a house read as "64300"
         lines.append(f"Read in the picture with low certainty, probably no text at all: {' '.join(block.text.split())}")
     elif block.text.strip():
-        lines.append("OCR text found inside the region (not interpreted, layout order not "
-                     "guaranteed): " + " ".join(block.text.split()))
+        lines.append(_OCR_LINE + " ".join(block.text.split()))
     return _mk(ticket_id, part_id, part_sha, f"{block.block_id}:chart", kind=K_CHART,
                text="\n".join(lines), provenance=block.provenance, document_key=doc.document_key,
                page=page, bbox=block.bbox, quality_class=None, flags=[] if "checked" in ch or _stored_apart(page, block) else ["no_data"] if nothing else ["chart_not_read"],
@@ -945,6 +944,32 @@ def page_titles(doc: D.Document) -> set[str]:
 LARGER_HEADING = 1.33
 
 
+_OCR_LINE = "OCR text found inside the region (not interpreted, layout order not guaranteed): "
+
+
+def _reword(c: Chunk, text: str) -> None:
+    """Another text for a chunk that is not stored yet, with all that is made from it."""
+    c.text, c.text_norm, c.text_sha256, c.text_search = text, D.clean_text(text), D.sha256_text(text), D.search_norm(text)
+
+
+def shorten_read_figures(chunks: list[Chunk]) -> None:
+    """The picture copy of a figure whose values are stored in an entry of their own keeps only the words that entry does not
+    have. The same words in no order pushed the readable entry out of the search results."""
+    entries: dict[str, str] = {}
+    for c in chunks:
+        if c.kind == K_FIGURE_TEXT and "source_chunk_id" in c.meta:
+            k = c.meta["source_chunk_id"]
+            entries[k] = (entries[k] if k in entries else "") + "\n" + c.text
+    words = lambda t: [w for w in (x.strip("()[]{}\"'.,:;*|") for x in t.split()) if re.search(r"\w", w)]
+    for c in chunks:
+        if c.kind != K_CHART or c.quality_flags or c.chunk_id not in entries or _OCR_LINE not in c.text:
+            continue
+        head, read = c.text.split(_OCR_LINE, 1)
+        have = {w.lower() for w in words(entries[c.chunk_id] + "\n" + head)}
+        left = [w for w in words(read) if w.lower() not in have]
+        _reword(c, head + ("Other words in the picture, in no order: " + " ".join(left) if left else "That entry has all its words."))
+
+
 def document_chunks(ticket_id: str, part_id: str, part_sha: str, doc: D.Document, embedder,
                     *, token_limit: int = DEFAULT_PROSE_TOKEN_LIMIT) -> tuple[list[Chunk], dict]:
     """Chunks for one document, plus a report of blocks not chunked and why."""
@@ -1110,6 +1135,7 @@ def document_chunks(ticket_id: str, part_id: str, part_sha: str, doc: D.Document
     for page in doc.pages:
         chunks.extend(visual_chunks(ticket_id, part_id, part_sha, doc, page, [
             c for c in chunks if c.page_physical == page.physical]))
+    shorten_read_figures(chunks)
     for c in chunks:
         if c.page_physical in furniture:
             c.meta["page_furniture"] = furniture[c.page_physical]
