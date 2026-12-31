@@ -458,6 +458,11 @@ def test_an_untitled_table_right_under_another_says_so_and_no_more():
     assert names([("Widgets", "3", "4")], title=None) == "untitled"
 
 
+def test_a_row_says_which_columns_are_printed_as_a_dash():
+    (_, row, other) = _rows_and_tables(_doc(_page([("Gizmo cash", "31", "–"), ("Gizmo rent", "3", "4")], "Gizmo risk")))
+    assert row["text"].endswith("Printed as a dash, no amount: At 31 May 2030") and "dash" not in other["text"]
+
+
 def test_two_readings_with_the_same_values_are_not_called_different():
     def text(rows, quality=D.Q_AGREED):
         d = _doc(_page(TOP, "Gizmo risk"))

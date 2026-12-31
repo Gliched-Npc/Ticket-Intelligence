@@ -360,6 +360,9 @@ def table_chunks(ticket_id, part_id, part_sha, doc: D.Document, page: D.Page,
         rl += about
         for c, cell in enumerate(r.cells):
             rl.append(f"{_col_name(prim, c)}: {_cell_text(cell)}")
+        dashes = [_col_name(prim, c) for c, cell in enumerate(r.cells) if cell.raw and "dash_empty" in cell.kinds]
+        if dashes:
+            rl.append("Printed as a dash, no amount: " + ", ".join(dashes))
         alt_vals = None
         if alt is not None:
             j = match[i]
