@@ -1491,3 +1491,15 @@ Compared over all 254 pages: 21 entries changed, none dropped, no number lost. F
 Search with reranker, in memory: "What does Figure 12 show?" and "levels of the hierarchy" now bring the links. Worse: "What does the Audit and Risk
 Committee connect to?" now brings page 65 and not page 76; with "in the risk management framework" added, page 76 is first.
 The stored data is NOT rebuilt.
+
+### Page 56, text printed on a picture (31 December, branch `page56-picture-text`)
+A page that is one picture with a large title opens a part of the report (pages 12, 46, 56, 142, 218, 238). The title is now a heading, text printed
+level under it is stored as paragraphs with their own sub-heading, and every later page carries the part's name until the next part opens (`frozen-run/8`).
+A picture that was checked no longer says "not yet read" in its details. Slanted lines (photographed page, 238) stay with the picture.
+Compared over all 254 pages: the content changed on those six pages only; 3,118 other entries gained the name of their part, none lost a section.
+Search trial without reranker, 42 expected items: in the top 10 38 (was 36), in the top 30 39 (was 40; the whole-table entry of page 144 for Q4).
+"Which report includes the auditor's opinion?" 3 (was 24). The stored data is NOT rebuilt yet: one rebuild after the other page branches are in.
+Not done: what a photo shows is not described; the entry says so.
+Page 55 (coloured shapes, no words): such a page (also 11, 217, 253) now names its colours, says no key gives them a meaning, and no longer takes the
+section printed before it; it keeps the name of its part. A photo gets no colours: its large even areas cover less than 90% of the page.
+Prakash's "56: only colours" fits PDF page 55, not 56; to be confirmed.

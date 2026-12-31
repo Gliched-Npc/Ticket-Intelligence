@@ -51,7 +51,7 @@ def test_a_chart_says_what_its_short_names_stand_for():
     chunks = _report()
     say = "Short names, written out elsewhere in this document: HO = Harbour Office; UKBR = UK Boat Repairs"
     assert say in _blocks(chunks).text.split("\n")
-    assert say in next(c for c in chunks if c.kind == C.K_CHART).text.split("\n")
+    assert "HO" not in next(c for c in chunks if c.kind == C.K_CHART).text       # its words stand in that entry, short names with them
     assert "Short names" not in "".join(c.text for c in chunks if c.kind == C.K_PARAGRAPH)
 
 

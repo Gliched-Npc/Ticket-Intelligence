@@ -56,6 +56,7 @@ FLAG_RUNNING = "running_header_footer"
 FURNITURE_LABELS = ("header", "footer", "number")
 CHART_NOT_READ = "not read"
 NOTE_COLUMN = re.compile(r"\W*notes?(?:\s+to\s+the\s+accounts|\s+no\.?)?\W*", re.I)      # its numbers point to a note, they are no amounts
+PART_TITLE = "part_title"            # block label: the title of a picture page that opens a part of the report
 
 # Dash-like glyphs that cleaning maps to "-" (in text_norm only).
 _DASHES = "‐‑‒–—―−﹘﹣－"
@@ -219,6 +220,14 @@ class Document:
         for p in self.pages:
             for b in p.blocks:
                 yield p, b
+
+
+def only_a_picture(page: Page) -> Block | None:
+    """The picture of a page that holds nothing else: no word on it but the page number."""
+    own = [b for b in page.blocks if b.label not in FURNITURE_LABELS and FLAG_RUNNING not in b.flags]
+    if len(own) != 1 or own[0].kind != KIND_CHART or page.visual or "checked" in (own[0].chart or {}):
+        return None
+    return own[0] if own[0].text.strip() in ("", str(page.printed)) else None
 
 
 # what PDF readers give for the hyphen a word is broken with at the end of a line: U+FFFE, U+0002 or the soft hyphen
