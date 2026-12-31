@@ -138,6 +138,21 @@ def test_the_order_of_areas_side_by_side_is_not_said():
     assert "from the top down" not in C.visual_chunks("t", "p", "s", D.Document("k", "s", "a", "v", 1, [page], {}), page, [])[0].text
 
 
+def test_a_figure_without_a_caption_beside_it_gives_the_title_it_prints_itself():
+    from ticketgate import docmodel as D
+    from ticketgate.retrieve import named_figures
+
+    def chart(texts, caption=None):
+        page, b = _figure_page(texts, caption=caption)
+        return C.chart_chunk("t", "p", "s", D.Document("k", "s", "a", "v", 1, [page], {}), page, b)
+    c = chart(PORT)
+    assert "\nNearby caption: Figure 3: Port (printed in the figure)\n" in c.text
+    as_dict = {"kind": "chart", "text": c.text, "meta": c.meta, "page_physical": 1, "part_id": "p"}
+    assert named_figures("What does Figure 3 show?", {c.chunk_id: as_dict}, []) == [c.chunk_id]
+    assert "Nearby caption: Port map\n" in chart(PORT, "Port map").text
+    assert "Nearby caption: none found\n" in chart([("44", 0, 10), *PORT[1:]]).text
+
+
 def test_the_meaning_of_box_colours_is_stored_and_older_runs_without_it_still_load():
     d = {"links": [["Ward", "Theatre", "above", []]], "unclear": [], "no_link": [], "areas": {}}
     old = C.diagram_lines(d, "page 1")

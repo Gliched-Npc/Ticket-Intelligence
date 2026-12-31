@@ -541,6 +541,8 @@ def chart_chunk(ticket_id, part_id, part_sha, doc, page, block, heading_chain=No
              f"Layout class: {block.label}."]
     if "caption" in ch and ch["caption"]:
         lines.append(f"Nearby caption: {ch['caption']}")
+    elif _own_title(block):              # a question that names the figure is matched by this line (retrieve.named_figures)
+        lines.append(f"Nearby caption: {_own_title(block)} (printed in the figure)")
     else:
         lines.append("Nearby caption: none found")
     read = [l for l in ch["ocr_lines"] if re.search(r"[^\W_]", l["text"])] if "ocr_lines" in ch else []
