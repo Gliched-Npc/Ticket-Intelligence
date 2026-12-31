@@ -1482,3 +1482,12 @@ of a figure read elsewhere keeps only the words that reading lacks; a table or f
 note column, and the second column names a row where the first repeats. Compared over all 254 pages: 182 chunks changed, no cell, row label or quality mark
 changed. 909 exact questions: 139 answered (was 131), none changed. Not done on purpose: exact cells for the figure's rounded amounts, because page 144 has the
 same amounts in £m and the two would look like a conflict. The stored data is NOT rebuilt yet: the user decides.
+
+### Page 76, stored with its meaning (31 December)
+Branch `page-76-meaning`, on top of `page-183-meaning` (which gives drawings their title and section). Four general fixes: the words of a diagram are
+read box by box when the usual order tears a box apart (`frozen-run/9`); boxes and titled areas are said in the order of the page; a figure without a
+caption beside it gives the title it prints itself, so a question naming "Figure 12" also gets its links; short names in a diagram are spelled out.
+Compared over all 254 pages: 21 entries changed, none dropped, no number lost. Full tests: 1,943 passed, 16 skipped.
+Search with reranker, in memory: "What does Figure 12 show?" and "levels of the hierarchy" now bring the links. Worse: "What does the Audit and Risk
+Committee connect to?" now brings page 65 and not page 76; with "in the risk management framework" added, page 76 is first.
+The stored data is NOT rebuilt.

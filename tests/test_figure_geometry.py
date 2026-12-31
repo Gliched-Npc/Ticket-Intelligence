@@ -10,6 +10,7 @@ accuracy is measured: pairs right / pairs expected.
 from __future__ import annotations
 
 import random
+import re
 
 from ticketgate import chunking as C
 from ticketgate import docmodel as D
@@ -171,11 +172,13 @@ def test_the_grouped_chunk_is_added_and_the_chart_chunk_is_unchanged():
     assert fig[0].text.startswith("Figure text, geometry-grouped, page 1 (printed 1), region r1")
     for val, lab in truth:
         assert f"{val}: {lab}" in fig[0].text
-    # the original chart chunk is the one built without geometry
+    # the original chart chunk is the one built without geometry, but for the title that the figure prints itself
     doc2 = _chart_doc(lines)
     del doc2.pages[0].blocks[0].chart["ocr_lines"]
     chunks2, _ = C.document_chunks("t" * 8, "p" * 8, "s" * 64, doc2, _Emb())
-    assert [c.text for c in chunks2] == [chart[0].text] and chunks2[0].chunk_id == chart[0].chunk_id
+    caption = re.compile(r"^Nearby caption: .+ \(printed in the figure\)$", re.M)
+    assert len(caption.findall(chart[0].text)) == 1
+    assert [c.text for c in chunks2] == [caption.sub("Nearby caption: none found", chart[0].text)] and chunks2[0].chunk_id == chart[0].chunk_id
 
 
 def test_a_number_is_never_the_name_of_another_number():
