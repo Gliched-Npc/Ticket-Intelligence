@@ -1449,3 +1449,11 @@ rejections moves. Full tests: 1,310 passed, 1 skipped, 0 failed. Details: end of
 ### Inside the PDF page (31 December)
 View-only app page for any stored report (dropdown as on Ask): PDF page with the chunk boxes, what was extracted, the chunks, and the embedding of the picked chunk with its
 5 closest chunks. Reads only what is stored (`backend.py page` and `vector`). A table row has no box of its own: its whole table is boxed.
+
+### Page 17, a time line stored with its meaning (31 December)
+Three general fixes, one commit each, on `page-17-meaning` (on top of `a1b1d01` of `page-183-meaning`): a month without an event stays in the time line;
+the signs (icons) beside the events take their meaning from the key the document prints, on whatever page (`extraction/signs.py`, runs once all pages are read);
+each month is one chunk with its year, its events and what their signs mean, plus one chunk per sign with all its events.
+Finance: 34 of 34 signs right by eye. Over all 254 pages only page 17 changed (12 chunks more).
+The extraction code changed, so finance shows this only after a new reading. The stored data is NOT rebuilt yet: the user decides.
+Open: the same signs on pages 22, 36 and 48 are not linked; the reader looks for signs only on time lines.
