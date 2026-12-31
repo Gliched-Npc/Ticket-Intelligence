@@ -472,3 +472,9 @@ def test_two_readings_with_the_same_values_are_not_called_different():
     assert "both readings hold the same values" in text(TOP)
     for t in (text([TOP[0], ("Gizmo bonds held", "469", "529")]), text(TOP[:1]), text(TOP, D.Q_UNRESOLVED)):
         assert "readings disagree or both fail" in t
+
+
+def test_a_dash_read_as_the_chinese_one_is_a_dash_unless_the_table_is_chinese():
+    line = lambda *w: [{"text": " ".join(w)}]
+    assert A._table_words(line("Gizmos", "\u4e00", "31")) == ["Gizmos", "-", "31"]
+    assert A._table_words(line("\u5229\u6da6", "\u4e00", "31")) == ["\u5229\u6da6", "\u4e00", "31"]

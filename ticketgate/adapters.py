@@ -1783,7 +1783,7 @@ class FrozenRunAdapter:
                 blocks.append(D.Block(block_id=bid("t"), kind=D.KIND_TABLE, label="table", bbox=pbox,
                                       order=0, text=text, text_norm=D.clean_text(text),
                                       provenance=D.PROV_STAGE2 if table.primary == "stage2" else D.PROV_STAGE1,
-                                      words=_words(plines), table=table))
+                                      words=_table_words(plines), table=table))
 
         # charts and images: not read, unless a local reading was confirmed by the page (extraction/chart_check.py)
         for c, cb in chart_boxes:
@@ -2119,6 +2119,15 @@ def _words(lines: list[dict]) -> list[str]:
         else:
             out.extend(l["text"].split())
     return out
+
+
+def _table_words(lines: list[dict]) -> list[str]:
+    """The words of a table. A drawn dash is often read as the Chinese sign for one (U+4E00): it is a dash where nothing
+    else of the table is Chinese."""
+    words = _words(lines)
+    if any("\u3400" <= ch <= "\u9fff" and ch != "\u4e00" for w in words for ch in w):
+        return words
+    return ["-" if w == "\u4e00" else w for w in words]
 
 
 def _fit_header_to_body(head: list[list], body_w: int) -> list[list]:
