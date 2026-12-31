@@ -541,8 +541,8 @@ def chart_chunk(ticket_id, part_id, part_sha, doc, page, block, heading_chain=No
              f"Layout class: {block.label}."]
     if "caption" in ch and ch["caption"]:
         lines.append(f"Nearby caption: {ch['caption']}")
-    elif _own_title(block):              # a question that names the figure is matched by this line (retrieve.named_figures)
-        lines.append(f"Nearby caption: {_own_title(block)} (printed in the figure)")
+    elif _figure_title(page, block):              # a question that names the figure is matched by this line (retrieve.named_figures)
+        lines.append(f"Nearby caption: {_figure_title(page, block)} (printed in the figure)")
     else:
         lines.append("Nearby caption: none found")
     read = [l for l in ch["ocr_lines"] if re.search(r"[^\W_]", l["text"])] if "ocr_lines" in ch else []
@@ -670,10 +670,10 @@ def diagram_lines(d: dict, ref: str) -> list[str]:
                    "not read as a link.")
     if d["no_link"]:
         out.append(f"No link shown (no line found at the box): {names((t, []) for t in d['no_link'])}.")
-    if "down" in d and d["down"]:
-        out.append(f"The titled areas stand one below the other, from the top down: {names((t, []) for t in d['areas'])}.")
+    first = f"The titled areas stand one below the other, from the top down: {names((t, []) for t in d['areas'])}.\n" if "down" in d and d["down"] else ""
     for t, boxes in d["areas"].items():
-        out.append(f'Under the title "{t}" stand: {names((x, []) for x in boxes)}.')
+        out.append(f'{first}Under the title "{t}" stand: {names((x, []) for x in boxes)}.')
+        first = ""                       # one entry with the first area, so the two are not stored apart
     for says, boxes in (d["colours"] if "colours" in d else {}).items():          # older runs do not have it
         out.append((f'Boxes in the colour that the key names "{says}": ' if says else "Boxes in no single colour of the key: ")
                    + names((x, []) for x in boxes) + ".")
@@ -688,14 +688,14 @@ def _as_printed(d: dict, page: D.Page) -> dict:
         return d
     texts = b.text.split("\n")
 
-    def in_order(boxes: list[str]) -> list[str]:
-        at = {}
+    def in_order(boxes: list[str], title: str | None = None) -> list[str]:
+        at, start = {}, texts.index(title) if title in texts else 0       # a name may stand in an area further up as well
         for t in boxes:
             name = t.split(" (the box ")[0]
-            at[t] = next((i for i in range(len(texts)) for n in range(1, len(name.split()) + 1) if " ".join(texts[i:i + n]) == name), None)
-        return boxes if None in at.values() else sorted(boxes, key=at.get)
+            at[t] = next((i for i in range(start, len(texts)) for n in range(1, len(name.split()) + 1) if " ".join(texts[i:i + n]) == name), None)
+        return boxes if None in at.values() else sorted(boxes, key=lambda t: at[t])
     spots = {t: [l["box"] for l in b.chart["ocr_lines"] if l["text"] == t] for t in d["areas"]}
-    areas, down = {t: in_order(x) for t, x in d["areas"].items()}, False
+    areas, down = {t: in_order(x, t) for t, x in d["areas"].items()}, False
     if spots and all(len(s) == 1 for s in spots.values()):
         order = sorted(spots, key=lambda t: spots[t][0][1])
         areas = {t: areas[t] for t in order}

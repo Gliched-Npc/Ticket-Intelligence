@@ -132,6 +132,15 @@ def test_boxes_and_titled_areas_are_said_in_the_order_of_the_page():
     assert PORT_FOUND["diagram"]["no_link"] == ["Quay", "Yard"]                   # the page's own reading is not changed
 
 
+def test_a_box_that_has_the_name_of_a_box_in_another_area_keeps_its_own_place():
+    from ticketgate import docmodel as D
+    upper, lower = "Yard (the box below Board)", "Yard (the box below Head)"
+    d = {"diagram": {**PORT_FOUND["diagram"], "no_link": [], "areas": {"Leaders": ["Board", upper], "Work": [lower, "Dock", "Quay"]}}}
+    page, _ = _figure_page([*PORT[:3], ("Yard", 400, 200), *PORT[3:]], d)
+    text = C.visual_chunks("t", "p", "s", D.Document("k", "s", "a", "v", 1, [page], {}), page, [])[0].text
+    assert f'Under the title "Work" stand: "Dock"; "{lower}"; "Quay".' in text and f'stand: "Board"; "{upper}".' in text
+
+
 def test_the_order_of_areas_side_by_side_is_not_said():
     from ticketgate import docmodel as D
     page, _ = _figure_page([(t, x, 100 if t == "Work" else y) for t, x, y in PORT], PORT_FOUND)
