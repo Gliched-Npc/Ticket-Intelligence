@@ -194,6 +194,34 @@ def _named(row: D.Row) -> str:
     return row.label.rstrip().removesuffix(":") or "[no label]"
 
 
+def _under(row: D.Row) -> str | None:
+    """The heading a row stands under, where the page shows it (row_names)."""
+    return next((f[len(D.UNDER):] for f in row.flags if f.startswith(D.UNDER)), None)
+
+
+def long_names(doc: D.Document, text: str) -> list[str]:
+    """"HRB = Harbour Repair Board" for every short name in the text that the document spells out in one way:
+    "Harbour Repair Board (HRB)"; "and" for "or" is the same way, the more frequent one is given. Small words between the names
+    count only when the short name has a letter for them."""
+    short = [w for w in dict.fromkeys(re.findall(r"\b[A-Z][A-Za-z]{1,7}\b", text)) if sum(ch.isupper() for ch in w) > 1]
+    out = []
+    for s in short:
+        found = Counter()
+        for _, b in doc.blocks():
+            for m in re.finditer(rf"\({s}\)", b.text):
+                words, want, k = re.findall(r"[^\W\d_][\w'\u2019-]*", b.text[:m.start()])[-2 * len(s):], s.lower(), 0
+                while words and want:
+                    k -= 1
+                    if -k > len(words) or words[k][0].lower() != want[-1] and words[k][0].isupper():
+                        break
+                    want = want[:-1] if words[k][0].lower() == want[-1] else want
+                if not want:
+                    found[" ".join(words[k:])] += 1
+        if len({tuple(w for w in f.lower().split() if w not in ("and", "or")) for f in found}) == 1:
+            out.append(f"{s} = {min(found, key=lambda f: (-sum(n for x, n in found.items() if x.lower() == f.lower()), f))}")
+    return out
+
+
 def _row_values(reading: D.Reading, row: D.Row) -> list[str]:
     return [_cell_text(c) for c in row.cells]
 
@@ -250,7 +278,11 @@ def table_chunks(ticket_id, part_id, part_sha, doc: D.Document, page: D.Page,
     lines = list(head)
     lines.append(f"Rows ({t.primary} reading):")
     diffs = []
+    group = None
     for i, r in enumerate(prim.rows):
+        if _under(r) != group:
+            group = _under(r)
+            lines.append(f"Under the heading {group}:" if group else "Under no heading:")
         lines.append(f"{_named(r)}: " + " | ".join(_row_values(prim, r)))
         if alt is not None:
             j = match[i]
@@ -288,13 +320,21 @@ def table_chunks(ticket_id, part_id, part_sha, doc: D.Document, page: D.Page,
     for i, r in enumerate(prim.rows):
         rl = [f"Table row: {r.label or '[no label]'}",
               f"Table: {t.title or 'untitled'} ({t.table_key}), {_page_ref(page)}",
-              f"Quality: {t.quality_class}; reading {t.primary}",
+              f"Quality: {D.Q_UNRESOLVED if D.IN_FAILED_SUM in r.flags else t.quality_class}; reading {t.primary}"
+              + f"; {D.IN_FAILED_SUM}" * (D.IN_FAILED_SUM in r.flags),
               f"Unit: {unit_txt}"]
+        if _under(r):
+            rl.insert(1, f"Under the heading: {_under(r)}")
         if section:
             rl.insert(2, section)
         rl += about
         for c, cell in enumerate(r.cells):
             rl.append(f"{_col_name(prim, c)}: {_cell_text(cell)}")
+        mr = _matrix_row(page, block, r, prim)
+        says = matrix_says(page.visual["colour_matrix"], mr) if mr is not None else None
+        if says:
+            short = long_names(doc, says)
+            rl.append(f"{says} (read from the colours of the cells and the colour key" + "".join(f"; {x}" for x in short) + ")")
         alt_vals = None
         if alt is not None:
             j = match[i]
@@ -312,7 +352,7 @@ def table_chunks(ticket_id, part_id, part_sha, doc: D.Document, page: D.Page,
         out.append(_mk(ticket_id, part_id, part_sha, f"{block.block_id}:row{i}", kind=K_TABLE_ROW,
                        text="\n".join(rl), provenance=block.provenance,
                        document_key=doc.document_key, page=page, bbox=block.bbox,
-                       quality_class=t.quality_class, flags=rflags,
+                       quality_class=D.Q_UNRESOLVED if D.IN_FAILED_SUM in r.flags else t.quality_class, flags=rflags,
                        meta=dict(base_meta, row_index=i, row_label=r.label,
                                  table_chunk_id=whole_id, alternate_row=alt_vals,
                                  cells=[{"column": _col_name(prim, c), "raw": cell.raw,
@@ -524,6 +564,50 @@ def chart_chunk(ticket_id, part_id, part_sha, doc, page, block, heading_chain=No
                      "heading_chain": hc})
 
 
+def _spans(cols: list[dict], picked: set[str]) -> str:
+    """The picked columns in order, neighbours together: "2025 to 2028, 2031". A column an arrow leads to counts from its first year."""
+    out, run = [], []
+    for c in [*cols, None]:
+        if c is not None and c["name"] in picked:
+            run.append(c)
+        elif run:
+            a, z = run[0]["since"] if "since" in run[0] else run[0]["name"], run[-1]["name"]
+            out.append(a if a == z else f"{a} to {z}")
+            run = []
+    return ", ".join(out)
+
+
+def matrix_says(m: dict, row: dict) -> str | None:
+    """What the coloured cells of one row say, blank columns included; None when not all columns are known."""
+    if "columns" not in m:
+        return None
+    got = [(_spans(m["columns"], {c for c, t in row["cells"] if t == meaning}), meaning) for meaning in dict.fromkeys(t for _, t in row["cells"])]
+    blank = _spans(m["columns"], {c["name"] for c in m["columns"]} - {c for c, _ in row["cells"]})
+    return f"{m['over'] or 'Coloured columns'}: " + "; ".join(f"{cols} = {meaning}" for cols, meaning in got) + (
+        f"; blank (no colour): {blank}" if blank else "; no blank columns")
+
+
+def _matrix_row(page: D.Page, block: D.Block, row: D.Row, reading: D.Reading) -> dict | None:
+    """The row of the page's colour reading that is this table row: the same names and the same printed values, once."""
+    m = page.visual["colour_matrix"] if page.visual and "colour_matrix" in page.visual else None
+    b = m["bbox"] if m and block.bbox else None
+    if b is None or _shared(b, block.bbox) < 0.5 * (b[2] - b[0]) * (b[3] - b[1]):
+        return None
+
+    def same(r: D.Row) -> list[dict]:
+        raws = [D.clean_text(c.raw) for c in r.cells if c.raw]
+        return [x for x in m["rows"] if raws and [D.clean_text(t) for t in x["row"][-len(raws):]] == raws
+                and _label_tokens(" ".join(x["row"][:-len(raws)])) == _label_tokens(r.label)]
+    hits = same(row)
+    return hits[0] if len(hits) == 1 and sum(same(r) == hits for r in reading.rows) == 1 else None
+
+
+def _labelled(header: str | None, label: str) -> str:
+    """'Berth: 12; Place: North quay' when the names of a row stand under as many headings as it has parts, else the label."""
+    names, parts = [x.split(" / ") for x in (header or "", label)]
+    return "; ".join(f"{n}: {p}" for n, p in zip(names, parts)) if len(names) == len(parts) > 1 else label
+
+
 VISUAL_NOTE = "read from the colours, boxes and lines drawn on the page, no model; approximate"
 
 
@@ -624,42 +708,48 @@ def misread(lines: list[str], doc: D.Document, page: D.Page) -> list[tuple[str, 
     return list(out.items())
 
 
-def _figure_part(page: D.Page, raw: str, bbox) -> str:
-    """The line that names the row of big values (G.kpi_rows) a block of only its periods or values was read from; "" for any other."""
-    words = raw.split()
+def _figure_part(page: D.Page, block: D.Block, raw: str, bbox) -> str:
+    """The line that says which row of big values (G.kpi_rows) a piece of text belongs to, so that it can be read alone: its
+    name, periods and values, the text that explains it and its source; "" for any other text."""
+    words, sources = set(raw.split()), []
     for r in page.visual["kpis"] if page.visual and "kpis" in page.visual and bbox else []:
+        explains, _, source = _around_figure(page, r)
+        if block is explains:
+            return f"Explains the measure: {r['label']}\n"
+        if block is source:
+            sources.append(r["label"])
         periods, values = ({w for pair in r["values"] for w in pair[k].split()} for k in (0, 1))
-        if _shared(bbox, r["bbox"]) < 0.9 * (bbox[2] - bbox[0]) * (bbox[3] - bbox[1]) or not set(words) & (periods | values) \
-                or not set(words) <= periods | values | set(r["label"].split()):
-            continue
-        return f"Part of a figure ({G.KPI_NOTE}): {r['label']}" + (
-            ": " + ", ".join(f"{p} = {x}" for p, x in r["values"]) if set(words) & values else "") + "\n"
-    return ""
+        if _shared(bbox, r["bbox"]) >= 0.9 * (bbox[2] - bbox[0]) * (bbox[3] - bbox[1]) and words <= periods | values | set(r["label"].split()):
+            return f"Part of a figure ({G.KPI_NOTE}): {r['label']}" + (
+                "" if words <= periods else ": " + ", ".join(f"{p} = {x}" for p, x in r["values"])) + "\n"
+    return f"Printed below the figures: {'; '.join(sources)}\n" if sources else ""
+
+
+def _around_figure(page: D.Page, row: dict) -> tuple[D.Block | None, list[D.Block], D.Block | None]:
+    """What the page prints around a row of big values (G.kpi_rows), by position: the text that explains the measure, beside a
+    title above the row that has its name; the texts at the right of the row that repeat one of its values; the source below."""
+    x0, y0, x1, y1 = row["bbox"]
+    texts = [b for b in page.blocks if b.bbox and b.kind in (D.KIND_HEADING, D.KIND_PARAGRAPH) and D.FLAG_RUNNING not in b.flags]
+    level = lambda a, b: min(a[3], b[3]) - max(a[1], b[1]) >= 0.5 * min(a[3] - a[1], b[3] - b[1])
+    name = _label_tokens(row["label"])
+    title = max((b for b in texts if b.bbox[3] <= y0 and b.bbox[0] < x1 and b.bbox[2] > x0 and len(b.text.split()) <= 15
+                 and len(name & _label_tokens(b.text)) >= 0.6 * len(name)), key=lambda b: b.bbox[3], default=None)
+    says = [b for b in texts if b.bbox[0] >= title.bbox[2] and b.bbox[3] <= y0 and level(b.bbox, title.bbox) and len(b.text.split()) >= 8] if title else []
+    if len(says) != 1 or y0 - max(title.bbox[3], says[0].bbox[3]) > 2 * _line_height(title):
+        says = [None]
+    values = [re.sub(r"^\W+", "", v) for _, v in row["values"]]
+    beside = [b for b in texts if b.bbox[0] >= x1 and level(b.bbox, row["bbox"])
+              and any(re.search(rf"(?<![\d.,]){re.escape(v)}", b.text) for v in values)]
+    below = min((b for b in texts if b.bbox[1] >= y1 and (b.kind == D.KIND_HEADING or re.match(r"\s*sources?\s*:", b.text, re.I))),
+                key=lambda b: b.bbox[1], default=None)
+    return says[0], beside, below if below is not None and below.kind == D.KIND_PARAGRAPH else None
 
 
 def _about_figure(page: D.Page, row: dict) -> list[str]:
-    """What the page prints around a row of big values (G.kpi_rows), by position: the text that explains the measure, beside a
-    title above the row that has its name; the text at the right of the row that repeats one of its values; the source below."""
-    x0, y0, x1, y1 = row["bbox"]
-    texts = [b for b in page.blocks if b.bbox and b.kind in (D.KIND_HEADING, D.KIND_PARAGRAPH) and D.FLAG_RUNNING not in b.flags]
+    explains, beside, source = _around_figure(page, row)
     flat = lambda b: " ".join(b.text.split())
-    level = lambda a, b: min(a[3], b[3]) - max(a[1], b[1]) >= 0.5 * min(a[3] - a[1], b[3] - b[1])
-    name = _label_tokens(row["label"])
-    out = []
-    title = max((b for b in texts if b.bbox[3] <= y0 and b.bbox[0] < x1 and b.bbox[2] > x0 and len(flat(b).split()) <= 15
-                 and len(name & _label_tokens(b.text)) >= 0.6 * len(name)), key=lambda b: b.bbox[3], default=None)
-    if title is not None:
-        says = [b for b in texts if b.bbox[0] >= title.bbox[2] and b.bbox[3] <= y0 and level(b.bbox, title.bbox) and len(flat(b).split()) >= 8]
-        if len(says) == 1 and y0 - max(title.bbox[3], says[0].bbox[3]) <= 2 * _line_height(title):
-            out.append(f"What it measures: {flat(says[0])}")
-    values = [re.sub(r"^\W+", "", v) for _, v in row["values"]]
-    out += [f"Printed beside it: {flat(b)}" for b in texts if b.bbox[0] >= x1 and level(b.bbox, row["bbox"])
-            and any(re.search(rf"(?<![\d.,]){re.escape(v)}", b.text) for v in values)]
-    below = min((b for b in texts if b.bbox[1] >= y1 and (b.kind == D.KIND_HEADING or re.match(r"\s*sources?\s*:", b.text, re.I))),
-                key=lambda b: b.bbox[1], default=None)
-    if below is not None and below.kind == D.KIND_PARAGRAPH:
-        out.append(flat(below))
-    return out
+    return ([f"What it measures: {flat(explains)}"] if explains is not None else []) + [f"Printed beside it: {flat(b)}" for b in beside] + \
+        ([flat(source)] if source is not None else [])
 
 
 def visual_chunks(ticket_id, part_id, part_sha, doc, page, on_page: list[Chunk]) -> list[Chunk]:
@@ -705,10 +795,21 @@ def visual_chunks(ticket_id, part_id, part_sha, doc, page, on_page: list[Chunk])
         key = "Colour key: " + "; ".join(f"{k['colour']} = {k['meaning']}" for k in m["key"])
         for i, r in enumerate(m["rows"]):
             lines = [f"Coloured table row on {ref} ({VISUAL_NOTE}).", "Row: " + " | ".join(r["row"])]
+            for b in page.blocks:
+                rd = b.table.readings[b.table.primary] if b.table is not None else None
+                x = next((x for x in rd.rows if _matrix_row(page, b, x, rd) is r), None) if rd else None
+                if x is not None:
+                    lines[0:0] = [f"Table: {b.table.title}"] if b.table.title else []
+                    lines.append(f"{_labelled(rd.label_header, x.label)}; " + "; ".join(
+                        f"{_col_name(rd, k)}: {_cell_text(c)}" for k, c in enumerate(x.cells)))
+            says = matrix_says(m, r)
+            if says:
+                lines.append(says)
             for meaning in dict.fromkeys(t for _, t in r["cells"]):
                 cols = [c for c, t in r["cells"] if t == meaning]
                 lines.append(f"{meaning}: first {cols[0]}, last {cols[-1]}; coloured columns: " + ", ".join(cols))
-            add("colour_matrix", i, lines + [key], m["bbox"])
+            short = long_names(doc, "\n".join(lines + [key]))
+            add("colour_matrix", i, lines + [key] + ["Short names: " + "; ".join(short)] * bool(short), m["bbox"])
     if "colour_table" in v:
         m = v["colour_table"]
         key = "Colour key: " + "; ".join(f"{k['colour']} = {k['meaning']}" for k in m["key"])
@@ -744,8 +845,13 @@ def visual_chunks(ticket_id, part_id, part_sha, doc, page, on_page: list[Chunk])
                  f"Words whose value is not certain, {where}: {t}" for t, where in (m["loose"] if "loose" in m else [])]
         if given and not m["items"] and all(x in given for x, _ in m["unsure"]):
             lines = []                   # every value has its name in the rows below: no word here waits for one
+        # "7.0 (3.5)" beside a total printed as "(2030 £30bn)": the bracket holds the value of that period
+        periods = {x[1]: t for t in m["says"] for x in [re.fullmatch(r"\(((?:19|20)\d\d(?:\s?[-/\u2013]\s?\d{2,4})?)\s[^()]*\d[^()]*\)", t.strip())] if x}
+        paired = any(re.fullmatch(r"[^()]*\d[^()]*\([^()]*\d[^()]*\)", x["value"].strip()) for x in m["items"])
+        note = [f'A value in brackets behind another one is that of {p}, not a minus: the figure prints its total as "{t}".'
+                for p, t in periods.items()] if len(periods) == 1 and paired else []
         for i, part in enumerate(_parts(lines) if lines else []):
-            add("values", i, [f"Values of a figure on {ref} ({VISUAL_NOTE})."] + part, m["bbox"])
+            add("values", i, [f"Values of a figure on {ref} ({VISUAL_NOTE})."] + note + part, m["bbox"])
     for i, r in enumerate(v["kpis"] if "kpis" in v else []):
         lines = [f"Values under their periods on {ref} ({G.KPI_NOTE}).",
                  f"{r['label']}: " + ", ".join(f"{p} = {x}" for p, x in r["values"])]
@@ -1050,7 +1156,7 @@ def document_chunks(ticket_id: str, part_id: str, part_sha: str, doc: D.Document
                         max(x[2] for x in boxes), max(x[3] for x in boxes)] if boxes else None
             chunks.append(_mk(ticket_id, part_id, part_sha,
                               f"{b.block_id}:" + ("list" if n_list > 1 else "para"), kind=K_PARAGRAPH,
-                              text=prefix + _figure_part(page, raw, bbox) + raw, provenance=b.provenance, document_key=doc.document_key,
+                              text=prefix + _figure_part(page, b, raw, bbox) + raw, provenance=b.provenance, document_key=doc.document_key,
                               page=page, bbox=bbox, flags=flags, meta=meta))
             continue
         if b.kind == D.KIND_TABLE:

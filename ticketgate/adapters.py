@@ -33,7 +33,8 @@ MANY_SEGMENTS = 40                  # a low-text page drawing more line segments
 FROZEN_VERSION = "frozen-run/9"   # 2: figure OCR lines kept with boxes (B1); no header promotion (B3); 3: visual.json;
                                   # 4: tables split at a repeated heading and joined over a page break; 5: row names from the print
                                   # 6: group headings by repeated names, column names carried to the next page; 7: icons take the heading beside them
-                                  # 8: a heading names the figure below it, not the one above; 9: a photo is no icon of the heading beside it
+                                  # 8: a heading names the figure below it, not the one above; all columns of a colour reading
+                                  # 9: a photo is no icon of the heading beside it
 
 
 class AdapterError(Exception):
@@ -1680,6 +1681,11 @@ class FrozenRunAdapter:
         # one region around several charts of the page is none of its own
         chart_boxes = [(c, cb) for c, cb in chart_boxes if "local_read" in c and c["local_read"] and "checked" in c["local_read"] and c["local_read"]["checked"]
                        or sum(o is not c and _box_overlap(ob, cb) >= 0.9 * _area(ob) and _area(ob) < 0.7 * _area(cb) for o, ob in chart_boxes) < 2]
+        if page.visual and "colour_matrix" in page.visual:
+            from ticketgate import row_names as N
+            whole = N.matrix_columns(page.visual["colour_matrix"], all_lines)
+            if whole:
+                page.visual = dict(page.visual, colour_matrix={**page.visual["colour_matrix"], **whole})
         kpis = G.kpi_rows(all_lines, [tb for _, tb in table_boxes])
         if kpis:
             page.visual = dict(page.visual or {}, kpis=kpis)
@@ -1880,6 +1886,9 @@ class FrozenRunAdapter:
         if s1["rows"] is None:
             r1.flags.append("stage1_no_rows: structure not read")
         if named:
+            for row, r in zip(r1.rows, s1_rows):
+                if "under" in r:
+                    row.flags.append(D.UNDER + r["under"])
             r1.flags.append("stage1: row names taken from the words printed on the same line")
             if named["loose"]:
                 r1.flags.append("printed beside no single row, not placed: " + "; ".join(named["loose"]))
@@ -2006,9 +2015,19 @@ class FrozenRunAdapter:
                 q, selected, r1.passes = D.Q_STAGE1_SELECTED, "stage1", True
                 rule = "the colour reading has the same rows with the same values, every row is named, no total fails"
             else:
-                flags += [f"total row {r1.rows[x['row']].label!r} does not add up under {r1.columns[x['column']]!r}"
-                          for x in D.total_row_checks(r1) if not x["ok"] and not D.subtotals_explain(r1, x)]
-                q = D.Q_UNRESOLVED       # read the same two ways: what is open is the printed sum, not the reading
+                # read the same two ways: what is open is the printed sum, not the reading. Only its rows that were read
+                # once stay open, the total among them.
+                q, selected, r1.passes = D.Q_STAGE1_SELECTED, "stage1", True
+                rule = "the colour reading has the same rows with the same values; a printed total does not add up, its rows read once stay open"
+                flags.append(D.TOTAL_OFF)
+                totals = [-1, *sorted({x["row"] for x in D.total_row_checks(r1)})]
+                for x in D.total_row_checks(r1):
+                    if x["ok"] or D.subtotals_explain(r1, x):
+                        continue
+                    flags.append(f"total row {r1.rows[x['row']].label!r} does not add up under {r1.columns[x['column']]!r}")
+                    for i in range(max(t for t in totals if t < x["row"]) + 1, x["row"] + 1):
+                        if i not in named["confirmed"] and D.IN_FAILED_SUM not in r1.rows[i].flags:
+                            r1.rows[i].flags.append(D.IN_FAILED_SUM)
         if q == D.Q_UNRESOLVED and len(readings) == 2 and all(r.passes for r in readings.values()):
             said = [[(sorted(_tokens(r.label)), *_values(r)) for r in x.rows if any(c.raw for c in r.cells)] for x in readings.values()]
             if said[0] and said[0] == said[1]:
@@ -2058,7 +2077,7 @@ class FrozenRunAdapter:
                 u, raw = D.title_unit(t["title"])
                 if u is not None:
                     unit = {"unit": u, "raw": raw, "source": "title (derived)"}
-        return D.TableData(table_key=f"p{phys:04d}-t{t['table_id']}", title=t["title"],
+        return D.TableData(table_key=f"p{phys:04d}-t{t['table_id']}", title=t["title"] or (named["title"] if named else None),
                            unit=unit["unit"], unit_raw=unit["raw"], unit_source=unit["source"],
                            readings=readings, selected=selected, primary=primary,
                            alternate=others[0] if others else None, quality_class=q,

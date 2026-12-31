@@ -99,7 +99,6 @@ def test_the_colour_reading_names_rows_that_share_a_name_and_confirms_the_table(
 
 def test_a_printed_total_that_does_not_fit_is_named():
     t = _quay(total=("33", "26.9"))
-    assert t.quality_class == D.Q_UNRESOLVED and t.selected is None
     assert "total row 'Total' does not add up under 'Cost 2030'" in t.flags and not any("2031" in f for f in t.flags)
 
 
@@ -237,3 +236,51 @@ def test_a_line_put_right_has_its_words_put_right_too():
     got = A._without_slips(line)
     assert all(w["text"] in got["text"] for w in got["words"]) and got["text"] == "Ill-health (the Fund). The fee"
     assert line["words"][0]["text"] == "IIl-health"
+
+
+# -- group headings, a title in the header, all columns of a colour reading ------------
+
+def test_headings_beside_and_above_runs_of_rows():
+    t = _quay()
+    lines = [_ln("Fleet totals", 100, 200, 300), _ln("Not in the books", 20, 330, 420),
+             *(x for y, n, v in ((460, "Tugs (Note 20)", "7"), (500, "Nets (Note 21)", "9")) for x in (_ln(n, 220, 330, y), _ln(v, 400, 440, y)))]
+    ys, own = [140, 180, 220, 260, 300, 340, 460, 500], [None] * 3 + [[_ln("x", 220, 330, y)] for y in (260, 300, 340, 460, 500)]
+    got = N._group_rows(ys, own, lines[:2], 10)
+    assert {i: l["text"] for i, l in got.items()} == {3: "Fleet totals", 4: "Fleet totals", 5: "Fleet totals",
+                                                      6: "Not in the books", 7: "Not in the books"}
+    assert N._group_rows(ys, own, [_ln("Fleet totals", 100, 200, 280), lines[1]], 10).keys() == {6, 7}      # not in the middle of its rows
+    assert t.title is None
+
+
+def test_the_rows_of_a_wrong_total_stay_open_and_the_others_do_not():
+    t = _quay(total=("33", "26.9"))
+    r = t.readings["stage1"]
+    assert (t.selected, t.quality_class) == ("stage1", D.Q_STAGE1_SELECTED) and D.TOTAL_OFF in t.flags
+    assert [D.IN_FAILED_SUM in x.flags for x in r.rows] == [False] * 3 + [True] * 3
+
+
+YEARS = {"key": [], "bbox": [400, 150, 700, 300], "rows": [
+    {"row": ["Tugs", "5"], "cells": [["2031", "Hired"], ["2032", "Hired"]]},
+    {"row": ["Cranes", "8"], "cells": [["2031", "Owned"], ["2032", "Owned"], ["2033", "Owned"], ["2040", "Owned"]]}]}
+
+
+def _heads(*names, over=True):
+    return [_ln("Expected use of the plant", 400, 620, 70)] * over + [_ln(n, 400 + 40 * i, 430 + 40 * i, 110) for i, n in enumerate(names)]
+
+
+def test_every_printed_column_is_known_with_the_years_an_arrow_stands_for():
+    got = N.matrix_columns(YEARS, _heads("2031", "2032", "2033", "2034", "→", "2040"))
+    assert got == {"columns": [{"name": "2031"}, {"name": "2032"}, {"name": "2033"}, {"name": "2034"}, {"name": "2040", "since": "2035"}],
+                   "over": "Expected use of the plant"}
+    m = {**YEARS, **got}
+    assert C.matrix_says(m, m["rows"][0]) == "Expected use of the plant: 2031 to 2032 = Hired; blank (no colour): 2033 to 2040"
+    assert C.matrix_says(m, m["rows"][1]) == "Expected use of the plant: 2031 to 2033, 2035 to 2040 = Owned; blank (no colour): 2034"
+    assert C.matrix_says(YEARS, m["rows"][0]) is None
+
+
+def test_nothing_is_said_of_blanks_when_a_heading_was_not_read():
+    lines = _heads("2031", "2032", "2033", "2034", "2035", "2036", "2040")
+    assert N.matrix_columns(YEARS, lines) is not None
+    assert N.matrix_columns(YEARS, [l for l in lines if l["text"] != "2035"]) is None        # a gap in the row of headings
+    assert N.matrix_columns(YEARS, [l for l in lines if l["text"] != "2032"]) is None        # a coloured column without its heading
+    assert N.matrix_columns(YEARS, _heads("2031", "2032", "2033", "→", "Later", "2040")) is None
