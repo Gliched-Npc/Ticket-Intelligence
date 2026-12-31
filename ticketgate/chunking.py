@@ -851,11 +851,23 @@ def semantic_split(sentences: list[str], counts: list[int], vecs: np.ndarray,
     return rec(0, len(sentences))
 
 
+# no sentence ends with one of these; "...; and" ends an item of a list, not a line cut by the layout
+_UNFINISHED_RE = re.compile(r"(?:,|(?<![;:])\s(?:&|and|or|the|an?|of|to|in|for|by|with|from|at|on|as))$")
+
+
 def continues(prev: str, nxt: str) -> bool:
     """The next block carries on the previous one's sentence: the previous
-    text ends without closing punctuation and the next starts in lower case."""
+    text ends without closing punctuation and the next starts in lower case,
+    or (a name or a number comes next) the previous text cannot end there: a
+    bracket is still open and the next text closes it, or its last word or
+    comma asks for more."""
     a, b = prev.rstrip(), nxt.lstrip()
-    return bool(a) and bool(b) and a[-1] not in ".!?:;\"'\u201d)]" and b[0].islower()
+    if not a or not b or _LIST_MARK.match(b):
+        return False
+    if a[-1] not in ".!?:;\"'\u201d)]" and b[0].islower():
+        return True
+    is_open = a.rfind("(") > a.rfind(")") and 0 <= b.find(")") < (b.find("(") if "(" in b else len(b))
+    return b[0].isalnum() | (b[0] in "£$€") and (is_open and a[-1] not in ".!?" or bool(_UNFINISHED_RE.search(a)))
 
 
 def _line_height(b: D.Block) -> float:
