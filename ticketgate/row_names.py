@@ -46,7 +46,7 @@ def place_names(rows: list[dict], ranges: list, lines: list[dict], matrix: dict 
 
     matrix: the colour reading (visual.json) of this table, if any. It took its rows from the drawn cells, so it also
     knows a name that stands once for several rows; it is used for a row whose values are exactly its values.
-    Returns rows (label, cells of the value columns), cut (columns that were names), header, matched (how many rows
+    Returns rows (label, cells of the value columns), cut (columns that were names), header, title (printed above the header), matched (how many rows
     the colour reading has too), agrees (it has no row this reading lacks), loose (words beside no row); None: nothing to do."""
     width = max((len(r["reading_by_x"]) for r in rows), default=0)
     if not width or len(ranges) != width or any("y" not in r for r in rows) \
@@ -95,11 +95,91 @@ def place_names(rows: list[dict], ranges: list, lines: list[dict], matrix: dict 
     in_names = {D.clean_text(x) for n in names.values() for x in n}
     top = min(r["y"] for r in rows) - near
     header = [l for l in zone if _middle(l["box"]) < top and D.clean_text(l["text"]) not in in_names]
-    loose = [l["text"] for l in sorted(zone, key=lambda l: (l["box"][1], l["box"][0])) if id(l) not in used
-             and _middle(l["box"]) >= top and D.clean_text(l["text"]) not in in_names]
+    printed = A._printed_lines(header)
+    # one line across the names, over a line that names each of their columns: the title of the table
+    title = printed.pop(0)[0]["text"] if len(printed) > 1 and len(printed[0]) == 1 and len(printed[-1]) > 1 else None
+    left = [l for l in sorted(zone, key=lambda l: (l["box"][1], l["box"][0])) if id(l) not in used
+            and _middle(l["box"]) >= top and D.clean_text(l["text"]) not in in_names]
+    under = _group_rows([r["y"] for r in rows], [None if i in names else [l for l in on[i] if l in zone] for i in range(len(rows))],
+                        left, near) if names else {}
+    for i, l in under.items():
+        out[i]["under"] = l["text"].strip()
+    loose = [l["text"] for l in left if not any(l is x for x in under.values())]
     return {"rows": out, "cut": cut, "matched": len(names), "loose": loose,
-            "agrees": bool(matrix) and len(names) == len(matrix["rows"]),
-            "header": " ".join(" / ".join(l["text"] for l in x) for x in A._printed_lines(header)) or None}
+            "confirmed": sorted(names), "agrees": bool(matrix) and len(names) == len(matrix["rows"]),
+            "title": title,
+            "header": " ".join(" / ".join(l["text"] for l in x) for x in printed) or None}
+
+
+def _group_rows(ys: list[float], own: list, loose: list[dict], near: float) -> dict[int, dict]:
+    """row index -> the heading it stands under, among the names printed beside no single row. own: the names printed on each
+    row, None where the colour reading gave the row its whole name. Such a heading stands on a line of its own above its rows,
+    or in the middle of them, left of their names; any other place says nothing."""
+    out: dict[int, dict] = {}
+    alone = [l for l in loose if min(abs(_middle(l["box"]) - y) for y in ys) >= 3 * near]          # near: a quarter of a step
+
+    def run(i: int, step: int, l: dict) -> list[int]:
+        """The rows from i on that have names only right of the middle of l, up to a heading on a line of its own."""
+        got = []
+        while 0 <= i < len(ys) and own[i] and all(o["box"][0] >= (l["box"][0] + l["box"][2]) / 2 for o in own[i]):
+            got.append(i)
+            i += step
+            if 0 <= i < len(ys) and any(min(ys[i], ys[i - step]) < _middle(a["box"]) < max(ys[i], ys[i - step]) for a in alone):
+                break
+        return got
+    for l in loose:
+        y = _middle(l["box"])
+        after = next((i for i, v in enumerate(ys) if v > y), len(ys))
+        rows = run(after, 1, l)
+        if not any(l is a for a in alone):
+            rows += run(after - 1, -1, l)
+            if len(rows) < 2 or abs(statistics.mean(ys[i] for i in rows) - y) > near:
+                continue
+        for i in rows:
+            if i in out:                 # two headings for one row: neither is certain
+                return {}
+            out[i] = l
+    return out
+
+
+_ARROW = re.compile(r"\W*[→➔➜⟶►▶]\W*")
+_YEAR = re.compile(r"(?:19|20)\d\d")
+
+
+def matrix_columns(matrix: dict, lines: list[dict]) -> dict | None:
+    """Every column of a colour reading, also those without a coloured cell, from the printed headings: the reading itself
+    names a column only where a cell of it is coloured, so what is blank cannot be told from what was not read.
+    Returns columns (name, and since: the first year of a column that an arrow leads to, "→ 2050" after 2042) and over (the
+    heading printed above all of them). None when a heading is missing, not found or found twice: then nothing is said."""
+    used = list(dict.fromkeys(c for r in matrix["rows"] for c, _ in r["cells"]))
+    at = {c: [l for l in lines if re.sub(r"^\W+|\W+$", "", l["text"]) == c and _middle(l["box"]) < matrix["bbox"][1]] for c in used}
+    if len(used) < 3 or any(len(v) != 1 for v in at.values()):
+        return None
+    marks = [at[c][0]["box"] for c in used]
+    y, left = statistics.median(map(_middle, marks)), min(b[0] for b in marks)
+    high = statistics.median(b[3] - b[1] for b in marks)
+    row = sorted((l for l in lines if abs(_middle(l["box"]) - y) <= high / 2 and l["box"][0] >= left - 2), key=lambda l: l["box"][0])
+    if any(at[c][0] not in row for c in used):
+        return None
+    middles = [(l["box"][0] + l["box"][2]) / 2 for l in row]
+    names = [i for i, l in enumerate(row) if not _ARROW.fullmatch(l["text"])]
+    steps = [middles[b] - middles[a] for a, b in zip(names, names[1:]) if b == a + 1]
+    if not steps or max(steps) > 1.5 * statistics.median(steps):          # a heading between two others was not read
+        return None
+    out = []
+    for i in names:
+        name = re.sub(r"^\W+|\W+$", "", row[i]["text"])
+        col = {"name": name}
+        if i and _ARROW.fullmatch(row[i - 1]["text"]):
+            if not out or not _YEAR.fullmatch(name) or not _YEAR.fullmatch(out[-1]["name"]) or int(name) <= int(out[-1]["name"]) + 1:
+                return None
+            col["since"] = str(int(out[-1]["name"]) + 1)
+        out.append(col)
+    if len({c["name"] for c in out}) != len(out) or len(out) < len(names):
+        return None
+    top, right = min(l["box"][1] for l in row), max(l["box"][2] for l in row)
+    over = [l for l in lines if l["box"][3] <= top + 4 and top - l["box"][3] <= high and l["box"][0] >= left - 8 and l["box"][2] <= right + 8]
+    return {"columns": out, "over": over[0]["text"].strip() if len(over) == 1 and _WORD.search(over[0]["text"]) else None}
 
 
 def _one_letter(a: list[str], b: list[str]) -> bool:
