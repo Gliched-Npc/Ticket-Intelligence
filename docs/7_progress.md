@@ -1445,3 +1445,7 @@ New empty setup: database `tickets_fresh2`, files `work/fresh_2026-12-25/`, app 
 report (63 pages, not opened before): 12 of 12 main numbers right, one of them labelled "Partly answered". Only 4 of 9 table questions came from the database.
 `85d9419`: a clean RAG answer whose first number is the cell's is enough; RAG's text is kept under the answer. Effect is small: 1 of 55 saved
 rejections moves. Full tests: 1,310 passed, 1 skipped, 0 failed. Details: end of `docs/12_unseen_test.md`.
+
+### Inside the PDF page (31 December)
+View-only app page for finance.eml: PDF page with the chunk boxes, what was extracted, the chunks, and the embedding of the picked chunk with its
+5 closest chunks. Reads only what is stored (`backend.py page` and `vector`). A table row has no box of its own: its whole table is boxed.

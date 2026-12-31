@@ -11,6 +11,7 @@ pipeline's .venv; it is marked clamd):
 
 from __future__ import annotations
 
+import base64
 import json
 import os
 import struct
@@ -194,6 +195,37 @@ def test_xss_payload_in_email_and_document_text_is_inert(env, monkeypatch):
             assert "<script" not in v and "onerror" not in v and "](http" not in v, kind
     assert "html" not in r
     assert any("image" in t.lower() for t in element_types(at)), sorted(set(element_types(at)))
+
+
+def test_inside_page_shows_page_extraction_chunks_and_embedding_inert(env, monkeypatch):
+    chunks = [{"id": CHUNK, "kind": "table_row", "tokens": 7, "bbox": [0, 0, 2, 2], "text": "chunk " + PAYLOAD},
+              {"id": MSG_CHUNK, "kind": "paragraph", "tokens": 5, "bbox": None, "text": "second"}]
+    tbl = {"title": "Title " + PAYLOAD, "unit": None, "columns": [None, "2024", "2024"], "rows": [["Total", "1", None]]}
+    page = {"build": RUN, "n_chunks": 2, "kinds": {"table_row": 1, "paragraph": 1}, "n_pages": 1, "chunks": chunks,
+            "image": base64.b64encode(png_bytes()).decode(),
+            "page": {"size": [8, 8], "route": "SCANNED", "printed": None,
+                     "blocks": [{"kind": "paragraph", "text": "block " + PAYLOAD, "table": None},
+                                {"kind": "table", "text": "", "table": tbl}]}}
+    asked = []
+
+    def fake_backend(args, timeout=120.0):
+        asked.append(args)
+        if args[0] == "vector":
+            return {"vector": [0.5, -0.5] * 512,
+                    "near": [{"similarity": 0.9, "page": None, "kind": "paragraph", "text": "near " + PAYLOAD}]}
+        return page if args[args.index("--page") + 1] != "9" else {"error": "no such page"}
+    monkeypatch.setattr(C, "backend", fake_backend)
+    at = login(AppTest.from_file(APP, default_timeout=60))
+    at.sidebar.radio[0].set_value("Inside").run()
+    assert not at.exception
+    r = rendered(at)
+    for where in ("chunk ", "block ", "Title ", "near "):
+        assert where + PAYLOAD in "\n".join(r["text"]), where
+    assert "html" not in r and not any("<script" in v for k, vals in r.items() if k not in ("text", "dataframe") for v in vals)
+    assert sum("image" in t.lower() for t in element_types(at)) >= 2          # the page and the embedding
+    assert asked[-1][asked[-1].index("--ids") + 1] == CHUNK                   # nothing ticked: the first chunk
+    at.number_input(key="inside_page").set_value(9).run()
+    assert not at.exception and "This page is not available." in rendered(at)["error"]
 
 
 def test_document_issues_tab_is_inert_and_shows_crops(env, monkeypatch):

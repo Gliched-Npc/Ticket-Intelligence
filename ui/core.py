@@ -56,6 +56,7 @@ MAX_JSON_BYTES = 64 * 1024 * 1024
 MAX_IMAGE_BYTES = 20 * 1024 * 1024
 PNG_SIG = b"\x89PNG\r\n\x1a\n"
 DEFAULT_DEMO_TICKET = "592db799-d251-47b1-b3d1-6d2cc904fbd4"
+INSIDE_TICKET = "52e39e8b-9da5-4a9f-9fc8-f92ea0573ff9"      # finance.eml, the only ticket the Inside page shows
 
 
 class UnsafePath(Exception):

@@ -12,12 +12,16 @@ through the whitelists in core.py; no download of raw email bytes; no paths.
 
 from __future__ import annotations
 
+import base64
+import io
 import os
 import re
 import sys
 import time
 
+import numpy as np
 import streamlit as st
+from PIL import Image, ImageDraw
 
 UI_DIR = os.path.dirname(os.path.abspath(__file__))
 if UI_DIR not in sys.path:
@@ -26,7 +30,7 @@ if UI_DIR not in sys.path:
 import core as C  # noqa: E402
 import upload_check as UC  # noqa: E402
 
-PAGES = ("Upload", "Runs", "Run view", "Ask", "Security board")
+PAGES = ("Upload", "Runs", "Run view", "Ask", "Inside", "Security board")
 QID_RE = re.compile(r"^Q\d{1,4}$")
 CITE_RE = re.compile(r"^[CM]\d{1,5}$")
 LANE_BOX = {"GREEN": ("success", "GREEN"), "AMBER": ("warning", "AMBER"), "RED": ("error", "RED"),
@@ -40,7 +44,7 @@ LANE_TILE = {"GREEN": (":green[:material/verified_user:] Green", "Passed the sec
              "NEEDS_ATTENTION": (":red[:material/report:] Attention", "The gate could not decide; nothing is read.")}
 NAV = {"Upload": ":material/upload_file: Upload", "Runs": ":material/list_alt: Runs",
        "Run view": ":material/description: Run view", "Ask": ":material/forum: Ask",
-       "Security board": ":material/shield: Security"}
+       "Inside": ":material/view_column: Inside the PDF", "Security board": ":material/shield: Security"}
 _EVENT_LABELS = {
     "gate: reused a GREEN ticket": "Reused verified ticket (GREEN)",
     "gate: scan, intake, lanes": "Security scan & email intake",
@@ -728,6 +732,102 @@ def page_ask() -> None:
             _answers(v, d, res["ticket"], only_message=mid)
 
 
+@st.cache_data(ttl=300, show_spinner=False, max_entries=32)
+def fetch_inside(args: tuple, user: str, db: str) -> dict:
+    return C.backend(list(args))
+
+
+def _boxed(png: str, size: list, chunks: list, picked: int) -> Image.Image:
+    """The page image with every chunk's box in grey and the picked one in red."""
+    im = Image.open(io.BytesIO(base64.b64decode(png))).convert("RGB")
+    draw, k = ImageDraw.Draw(im), im.width / size[0]
+    for i, c in sorted(enumerate(chunks), key=lambda x: x[0] == picked):
+        if c["bbox"]:
+            draw.rectangle([v * k for v in c["bbox"]], outline="red" if i == picked else "gray",
+                           width=4 if i == picked else 1)
+    return im
+
+
+def _strip(vec: list) -> np.ndarray:
+    """1,024 numbers as 32 x 32 squares: blue below zero, red above, white near it."""
+    a = np.array(vec).reshape(32, -1)
+    a = a / (np.percentile(np.abs(a), 98) or 1)
+    fade = 1 - np.clip(np.abs(a), 0, 1)
+    rgb = np.stack([np.where(a > 0, 1, fade), fade, np.where(a < 0, 1, fade)], axis=-1)
+    return (rgb * 255).astype(np.uint8).repeat(10, axis=0).repeat(10, axis=1)
+
+
+def page_inside() -> None:
+    st.header(":material/view_column: Inside the PDF")
+    st.caption("finance.eml only, view only: one page as it is, as it was read, as it was cut, and as numbers.")
+    n = st.number_input("PDF page (0 shows the email itself)", min_value=0, value=18, key="inside_page")
+    with st.spinner("Loading the page"):
+        d = fetch_inside(("page", "--ticket", C.INSIDE_TICKET, "--page", str(n)), C.ui_user(), C.ui_database() or "")
+    if "error" in d:
+        st.error("This page is not available.")
+        st.text(C.scrub(d["error"]))
+        return
+    st.text(f"{d['n_pages']} pages, {d['n_chunks']} chunks, one embedding each: "
+            + ", ".join(f"{v} {k}" for k, v in sorted(d["kinds"].items(), key=lambda x: -x[1])))
+    pdf, read, cut, emb = st.columns([3, 3, 3, 2])
+    chunks, page = d["chunks"], d["page"]
+    with cut:
+        st.subheader(f"3. Chunks ({len(chunks)})")
+        picked = None
+        if chunks:
+            ev = st.dataframe([{"#": i + 1, "kind": c["kind"], "tokens": c["tokens"], "text": c["text"]}
+                               for i, c in enumerate(chunks)], hide_index=True, width="stretch", height=380,
+                              on_select="rerun", selection_mode="single-row", key=f"inside_chunks_{n}")
+            picked = ev.selection.rows[0] if ev.selection.rows else 0
+            st.caption(f"Chunk {picked + 1}, full text (tick another row to change it)")
+            with st.container(height=400):
+                st.text(chunks[picked]["text"])
+        else:
+            st.text("No chunks on this page.")
+    with pdf:
+        st.subheader("1. PDF page")
+        if page is None:
+            st.text("The email has no page image.")
+        elif d["image"] is None:
+            st.warning("The page image could not be made; the stored text is still shown.")
+        else:
+            st.image(_boxed(d["image"], page["size"], chunks, picked), width="stretch")
+            st.caption("Red: the picked chunk (for a table row, its whole table). Grey: the other chunks.")
+    with read:
+        st.subheader("2. Extracted")
+        with st.container(height=820):
+            if page is None:
+                st.text("The email text goes straight into chunks.")
+            for b in page["blocks"] if page else []:
+                st.caption(b["kind"])
+                t = b["table"]
+                if t is None:
+                    st.text(b["text"] or "(no text)")
+                    continue
+                st.text(" | ".join(x for x in (t["title"], t["unit"]) if x))
+                heads = [f"{i}. {h or ''}" for i, h in enumerate(t["columns"])]     # names can repeat or be missing
+                table([dict(zip(heads, r)) for r in t["rows"]], "no rows")
+    with emb:
+        st.subheader("4. Embedding")
+        if picked is None:
+            return
+        e = fetch_inside(("vector", "--ticket", C.INSIDE_TICKET, "--build", d["build"], "--ids", chunks[picked]["id"]),
+                         C.ui_user(), C.ui_database() or "")
+        if "error" in e:
+            st.error("The embedding is not available.")
+            return
+        with st.container(height=820):
+            st.image(_strip(e["vector"]), width="stretch")
+            st.caption(f"Chunk {picked + 1} as {len(e['vector'])} numbers: red above zero, blue below.")
+            with st.expander("The numbers"):
+                st.text(", ".join(f"{x:.4f}" for x in e["vector"]))
+            st.caption("Closest chunks in the whole email (1.0 = identical)")
+            for x in e["near"]:
+                with st.container(border=True):
+                    st.caption(f"{x['similarity']:.3f}, " + (f"page {x['page']}" if x["page"] else "email") + f", {x['kind']}")
+                    st.text(x["text"])
+
+
 def page_board() -> None:
     st.header(":material/shield: Security")
     b = C.backend(["board"])
@@ -805,7 +905,7 @@ def main() -> None:
         else:
             st.button("Open the demo run", key="demo_on", on_click=_demo, icon=":material/play_circle:",
                       help="Read-only view of the real ticket run.", width="stretch")
-    {"Upload": page_upload, "Runs": page_runs, "Run view": page_run_view, "Ask": page_ask,
+    {"Upload": page_upload, "Runs": page_runs, "Run view": page_run_view, "Ask": page_ask, "Inside": page_inside,
      "Security board": page_board}[st.session_state["page"]]()
 
 
