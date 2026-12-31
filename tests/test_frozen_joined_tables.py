@@ -412,3 +412,79 @@ def test_a_number_that_is_only_part_of_another_number_is_still_listed():
     b.table.readings["stage1"].rows[0].label = "Gizmo 147"
     (x,) = _table_texts(d)
     assert "(not placed in rows): 7" in x.split("\n")[-1] and TOP[0][1] not in x.split("\n")[-1]
+
+
+# --- what a table is called in its chunks -------------------------------------------------------
+
+def _rows_and_tables(d):
+    return [c for c in _chunks(d) if c["kind"].startswith("table")]
+
+
+def test_both_parts_of_a_joined_table_say_its_name_and_where_it_goes_on():
+    d = _doc(_page(TOP, "Gizmo risk"), _page(LOW))
+    cs = _rows_and_tables(d)
+    assert not any("untitled" in c["text"] for c in cs)
+    assert all("Table: Gizmo risk (continued from page 1 (printed 0))" in c["text"] for c in cs if c["page_physical"] == 2)
+    up = next(c for c in cs if c["kind"] == "table" and c["meta"]["table_key"] == "p0001-t0")
+    assert "Continues on page 2 (printed 1), table p0002-t0: the rows here are not the whole table" in up["text"]
+    assert [b.title for b in _tables(d)] == ["Gizmo risk", None]          # the printed title stays what it is
+
+
+def test_an_untitled_table_is_named_by_the_sentence_that_introduces_it():
+    def name(text, title=None):
+        (c, *_) = [c for c in _rows_and_tables(_doc(_page(TOP, title, above=text))) if c["kind"] == "table"]
+        return c["text"].split("\n")[0]
+    assert name("Gizmos are held. The table below shows gizmos by kind. It leaves widgets out.") == \
+        "Table: The table below shows gizmos by kind. It leaves widgets out."
+    assert name("Gizmos are held. Two kinds have been found:") == "Table: Two kinds have been found:"
+    assert name("Gizmos are held for sale.") == "Table: untitled"
+    assert name("The table above shows widgets.") == "Table: untitled"
+    assert name("The table below shows gizmos.", title="Gizmo risk") == "Table: Gizmo risk"
+    assert name("The table below " + "shows gizmos and " * 60 + "more.") == "Table: untitled"
+
+
+def test_an_untitled_table_right_under_another_says_so_and_no_more():
+    def names(rows, title="Gizmo risk"):
+        d = _doc(_page(TOP + [("Total gizmos", "1,102", "1,200")], title))
+        b = next(b for _, b in d.blocks() if b.table)
+        t = D.TableData(table_key="p0001-t0-2", title=None, unit="£m", unit_raw="£m", unit_source="", primary="stage1",
+                        readings={"stage1": _reading(rows, COLS)}, selected="stage1", alternate=None, quality_class=D.Q_STAGE1_ONLY)
+        d.pages[0].blocks.insert(1, D.Block(block_id="p1-u", kind=D.KIND_TABLE, label="table", bbox=[10, 80, 90, 84], order=0, text="",
+                                            text_norm="", provenance=D.PROV_STAGE1, table=t))
+        return C.table_names(d)[0]["p0001-t0-2"]
+    assert names([("AAA", "1,000", "1,100"), ("B", "102", "100"), ("Total gizmos", "1,102", "1,200")]) == \
+        'untitled, printed directly below the table "Gizmo risk" and with the same total (Total gizmos: 1,102)'
+    assert names([("Widgets", "3", "4")]) == 'untitled, printed directly below the table "Gizmo risk"'
+    assert names([("Widgets", "3", "4")], title=None) == "untitled"
+
+
+def test_a_row_says_which_columns_are_printed_as_a_dash():
+    (_, row, other) = _rows_and_tables(_doc(_page([("Gizmo cash", "31", "–"), ("Gizmo rent", "3", "4")], "Gizmo risk")))
+    assert row["text"].endswith("Printed as a dash, no amount: At 31 May 2030") and "dash" not in other["text"]
+
+
+def test_two_readings_with_the_same_values_are_not_called_different():
+    def text(rows, quality=D.Q_AGREED):
+        d = _doc(_page(TOP, "Gizmo risk"))
+        (t,) = _tables(d)
+        t.readings["stage2"], t.selected, t.alternate, t.quality_class = _reading(rows, COLS, "stage2"), None, "stage2", quality
+        return next(c["text"] for c in _rows_and_tables(d) if c["kind"] == "table")
+    assert "both readings hold the same values" in text(TOP)
+    for t in (text([TOP[0], ("Gizmo bonds held", "469", "529")]), text(TOP[:1]), text(TOP, D.Q_UNRESOLVED)):
+        assert "readings disagree or both fail" in t
+
+
+def test_a_dash_read_as_the_chinese_one_is_a_dash_unless_the_table_is_chinese():
+    line = lambda *w: [{"text": " ".join(w)}]
+    assert A._table_words(line("Gizmos", "\u4e00", "31")) == ["Gizmos", "-", "31"]
+    assert A._table_words(line("\u5229\u6da6", "\u4e00", "31")) == ["\u5229\u6da6", "\u4e00", "31"]
+
+
+def test_a_table_by_credit_rating_says_what_its_rows_are():
+    def said(*labels):
+        rows = [(x, "3", "4") for x in labels]
+        return ["Breakdown by credit rating" in c["text"] for c in _rows_and_tables(_doc(_page(rows)))]
+    assert all(said("AAA", "AA+", "A", "BBB and below", "Not rated"))
+    assert all(said("Aaa", "Aa1", "Baa2", "Caa or lower"))
+    for other in (("A", "B", "C", "D"), ("AAA", "Batteries", "B", "C"), ("Gizmos", "Widgets")):       # answers, battery sizes, things
+        assert not any(said(*other))

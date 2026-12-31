@@ -71,6 +71,11 @@ def _alternate_disagrees(row: dict, cell: dict) -> bool:
     alt = row["meta"]["alternate_row"] if "alternate_row" in row["meta"] else None
     if not alt:
         return False
+    # The other reading got no value of this row at all ("[no value read]"): nothing it says differs. Enough when every cell
+    # of the row has a value, so none can stand in the wrong column, and the numbers of the table are the printed ones.
+    if all(v == "[no value read]" for v in alt["values"]) and all(c["raw"] for c in row["meta"]["cells"]) \
+            and "every number checked against the print" in row["quality_flags"]:
+        return False
     for col, val in zip(alt["columns"], alt["values"]):
         if V.norm_label(col) == V.norm_label(cell["column"]):
             return V.parse_operand(str(val)) != V.parse_operand(cell["raw"])
