@@ -182,6 +182,24 @@ def align_rows(primary: D.Reading, alt: D.Reading) -> list[int | None]:
     return out
 
 
+def _words_of_row(row: D.Row) -> Counter:
+    """Every word and number of a row, without its columns. A lone sign ("&") is left out: one reader keeps it, one does not."""
+    return Counter(w for t in (row.label, *(c.raw or "" for c in row.cells)) for w in D.clean_text(t).split() if re.search(r"\w", w))
+
+
+def cut_differently(primary: D.Reading, alt: D.Reading, match: list[int | None]) -> dict[int, int]:
+    """primary row -> alternate row for the rows align_rows left alone that hold the same words and numbers, only cut into
+    other columns: the readings agree on what is printed there."""
+    free = [j for j in range(len(alt.rows)) if j not in match]
+    out = {}
+    for i, j in enumerate(match):
+        mine = _words_of_row(primary.rows[i])
+        same = [k for k in free if _words_of_row(alt.rows[k]) == mine] if j is None and any(re.search(r"\d", w) for w in mine) else []
+        if len(same) == 1 and same[0] not in out.values():
+            out[i] = same[0]
+    return out
+
+
 def _numbers(row: D.Row) -> tuple:
     """The row's values in order (None for an empty cell); () when no cell
     holds a number, so rows of text or dashes never match on values."""
@@ -214,6 +232,7 @@ def table_chunks(ticket_id, part_id, part_sha, doc: D.Document, page: D.Page,
                     meta={"block_id": block.block_id, "label": "diagram", "heading_chain": list(heading_chain or [])})]
     alt = t.readings[t.alternate] if t.alternate is not None else None
     match = align_rows(prim, alt) if alt is not None else []
+    recut = cut_differently(prim, alt, match) if alt is not None else {}
     flags = list(t.flags) + list(prim.flags)
     if not prim.headers_complete:
         flags.append("headers_incomplete")
@@ -254,6 +273,8 @@ def table_chunks(ticket_id, part_id, part_sha, doc: D.Document, page: D.Page,
         lines.append(f"{_named(r)}: " + " | ".join(_row_values(prim, r)))
         if alt is not None:
             j = match[i]
+            if i in recut:
+                continue
             if j is None:
                 diffs.append(f"{_named(r)}: no matching row in {t.alternate}")
             else:
@@ -261,18 +282,18 @@ def table_chunks(ticket_id, part_id, part_sha, doc: D.Document, page: D.Page,
                 if av != _row_values(prim, r):
                     diffs.append(f"{_named(alt.rows[j])}: " + " | ".join(av))
     if alt is not None:
-        acols = [_col_name(alt, i) for i in range(len(alt.columns))]
-        lines.append(f"Alternate reading ({t.alternate}), columns: "
-                     f"{alt.label_header or 'row label'} | " + " | ".join(acols))
-        unmatched = set(range(len(alt.rows))) - {j for j in match if j is not None}
+        unmatched = set(range(len(alt.rows))) - {j for j in match if j is not None} - set(recut.values())
         for j in sorted(unmatched):
             diffs.append(f"{_named(alt.rows[j])}: "
                          + " | ".join(_row_values(alt, alt.rows[j])) + " (no matching row)")
         if diffs:
+            lines.append(f"Alternate reading ({t.alternate}), columns: {alt.label_header or 'row label'} | "
+                         + " | ".join(_col_name(alt, i) for i in range(len(alt.columns))))
             lines.append(f"Alternate reading rows that differ ({len(diffs)}):")
             lines.extend(diffs)
         else:
-            lines.append("Alternate reading: same values in every matched row")
+            lines.append("Alternate reading: same values in every matched row"
+                         + f"; {len(recut)} rows with the same words cut into other columns" * bool(recut))
     # OCR / text-layer words of the region that the rows above do not contain
     present = "\n".join(lines).lower()
     numbers = set(re.findall(r"\d+", present))              # "7" is not in the rows because "147" is
@@ -298,7 +319,9 @@ def table_chunks(ticket_id, part_id, part_sha, doc: D.Document, page: D.Page,
         alt_vals = None
         if alt is not None:
             j = match[i]
-            if j is None:
+            if i in recut:
+                rl.append(f"Alternate reading ({t.alternate}): the same words and numbers, cut into other columns")
+            elif j is None:
                 rl.append(f"Alternate reading ({t.alternate}): no matching row")
             else:
                 ar = alt.rows[j]
