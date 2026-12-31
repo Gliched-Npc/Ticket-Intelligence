@@ -200,6 +200,22 @@ def cut_differently(primary: D.Reading, alt: D.Reading, match: list[int | None])
     return out
 
 
+def also_named(reading: D.Reading) -> list[list[str]]:
+    """Per row, the words in the columns before its first number that belong to its name. Only in a table whose first column
+    does not tell the rows apart ("Price risk" twice, or nothing at all): there the next column does."""
+    def lead(r: D.Row) -> list[str]:
+        out = []
+        for i, c in enumerate(r.cells):
+            if not c.raw or not c.kinds or set(c.kinds) != {"text"} or D.NOTE_COLUMN.fullmatch(_col_name(reading, i)) or len(c.raw.split()) > 12:
+                break
+            out.append(c.raw)
+        return out
+    names = [" ".join(D.clean_text(r.label).lower().split()) for r in reading.rows if any(c.value is not None for c in r.cells)]
+    if len(set(names)) == len(names) and all(names):
+        return [[] for _ in reading.rows]
+    return [lead(r) for r in reading.rows]
+
+
 def _numbers(row: D.Row) -> tuple:
     """The row's values in order (None for an empty cell); () when no cell
     holds a number, so rows of text or dashes never match on values."""
@@ -306,8 +322,9 @@ def table_chunks(ticket_id, part_id, part_sha, doc: D.Document, page: D.Page,
                page=page, bbox=block.bbox, quality_class=t.quality_class, flags=flags,
                meta=dict(base_meta, n_rows=len(prim.rows), alternate_differs=len(diffs)))]
     whole_id = out[0].chunk_id
+    more = also_named(prim)
     for i, r in enumerate(prim.rows):
-        rl = [f"Table row: {r.label or '[no label]'}",
+        rl = [f"Table row: {', '.join([*([r.label] if r.label else []), *more[i]]) or '[no label]'}",
               f"Table: {t.title or 'untitled'} ({t.table_key}), {_page_ref(page)}",
               f"Quality: {t.quality_class}; reading {t.primary}",
               f"Unit: {unit_txt}"]
@@ -336,7 +353,7 @@ def table_chunks(ticket_id, part_id, part_sha, doc: D.Document, page: D.Page,
                        text="\n".join(rl), provenance=block.provenance,
                        document_key=doc.document_key, page=page, bbox=block.bbox,
                        quality_class=t.quality_class, flags=rflags,
-                       meta=dict(base_meta, row_index=i, row_label=r.label,
+                       meta=dict(base_meta, row_index=i, row_label=r.label, **({"also_named": more[i]} if more[i] else {}),
                                  table_chunk_id=whole_id, alternate_row=alt_vals,
                                  cells=[{"column": _col_name(prim, c), "raw": cell.raw,
                                          "value": cell.value, "kinds": cell.kinds}

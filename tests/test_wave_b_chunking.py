@@ -342,6 +342,14 @@ def test_align_rows_values_never_match_different_numbers():
     assert C.align_rows(prim, alt) == [None]
 
 
+def test_the_next_column_names_a_row_only_where_the_first_does_not():
+    from ticketgate import chunking as C
+    rows = [("Price risk", ["Ferry shares", "1.3"]), ("Price risk", ["Harbour loan", "(0.2)"])]
+    assert C.also_named(_reading(rows)) == [["Ferry shares"], ["Harbour loan"]]
+    assert C.also_named(_reading([rows[0], ("Tide risk", ["Pier", "4"])])) == [[], []]             # the first column is enough
+    assert C.also_named(_reading([("", ["Boats", "4"]), ("", ["5", "6"])])) == [["Boats"], []]
+
+
 def test_the_same_words_in_other_columns_are_no_difference():
     from ticketgate import chunking as C
     prim = _reading([("Price risk", ["Ferry shares", "1.3"]), ("Price risk", ["Harbour loan", "(0.2)"]), ("Tide risk", ["Pier", "4"])])

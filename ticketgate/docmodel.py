@@ -55,6 +55,7 @@ FLAG_RUNNING = "running_header_footer"
 # chunks, never chunk text and never a heading.
 FURNITURE_LABELS = ("header", "footer", "number")
 CHART_NOT_READ = "not read"
+NOTE_COLUMN = re.compile(r"\W*notes?(?:\s+to\s+the\s+accounts|\s+no\.?)?\W*", re.I)      # its numbers point to a note, they are no amounts
 
 # Dash-like glyphs that cleaning maps to "-" (in text_norm only).
 _DASHES = "‐‑‒–—―−﹘﹣－"
