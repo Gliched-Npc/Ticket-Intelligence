@@ -552,19 +552,49 @@ def misread(lines: list[str], doc: D.Document, page: D.Page) -> list[tuple[str, 
     return list(out.items())
 
 
-def visual_chunks(ticket_id, part_id, part_sha, doc, page, charts: list[Chunk]) -> list[Chunk]:
+def _about_figure(page: D.Page, row: dict) -> list[str]:
+    """What the page prints around a row of big values (G.kpi_rows), by position: the text that explains the measure, beside a
+    title above the row that has its name; the text at the right of the row that repeats one of its values; the source below."""
+    x0, y0, x1, y1 = row["bbox"]
+    texts = [b for b in page.blocks if b.bbox and b.kind in (D.KIND_HEADING, D.KIND_PARAGRAPH) and D.FLAG_RUNNING not in b.flags]
+    flat = lambda b: " ".join(b.text.split())
+    level = lambda a, b: min(a[3], b[3]) - max(a[1], b[1]) >= 0.5 * min(a[3] - a[1], b[3] - b[1])
+    name = _label_tokens(row["label"])
+    out = []
+    title = max((b for b in texts if b.bbox[3] <= y0 and b.bbox[0] < x1 and b.bbox[2] > x0 and len(flat(b).split()) <= 15
+                 and len(name & _label_tokens(b.text)) >= 0.6 * len(name)), key=lambda b: b.bbox[3], default=None)
+    if title is not None:
+        says = [b for b in texts if b.bbox[0] >= title.bbox[2] and b.bbox[3] <= y0 and level(b.bbox, title.bbox) and len(flat(b).split()) >= 8]
+        if len(says) == 1 and y0 - max(title.bbox[3], says[0].bbox[3]) <= 2 * _line_height(title):
+            out.append(f"What it measures: {flat(says[0])}")
+    values = [re.sub(r"^\W+", "", v) for _, v in row["values"]]
+    out += [f"Printed beside it: {flat(b)}" for b in texts if b.bbox[0] >= x1 and level(b.bbox, row["bbox"])
+            and any(re.search(rf"(?<![\d.,]){re.escape(v)}", b.text) for v in values)]
+    below = min((b for b in texts if b.bbox[1] >= y1 and (b.kind == D.KIND_HEADING or re.match(r"\s*sources?\s*:", b.text, re.I))),
+                key=lambda b: b.bbox[1], default=None)
+    if below is not None and below.kind == D.KIND_PARAGRAPH:
+        out.append(flat(below))
+    return out
+
+
+def visual_chunks(ticket_id, part_id, part_sha, doc, page, on_page: list[Chunk]) -> list[Chunk]:
     """The meaning of colours, timeline lines, block charts and box-and-line diagrams as text. One chunk per row of a colour matrix.
-    charts: the page's chart chunks; the one of the same region is named as the source, so the two are not taken
+    on_page: the page's other chunks. The chart chunk of the same region is named as the source, so the two are not taken
     for two sources that disagree, and a question naming the figure finds both."""
     v = page.visual or {}
+    charts = [c for c in on_page if c.kind == K_CHART]
     head = next((" ".join(b.text.split()) for b in page.blocks if b.kind == D.KIND_HEADING), None)
     top = [f"Section: {head}"] if head else []
     ref = _page_ref(page)
     out = []
 
     def add(what: str, n: int, lines: list[str], bbox, **more):
-        # a value row names its own measure; the page's first heading may stand below it
-        lead, hc, note = ([], [], G.KPI_NOTE) if what == "kpi" else (top, [head] if head else [], VISUAL_NOTE)
+        lead, hc, note = top, [head] if head else [], VISUAL_NOTE
+        if what == "kpi":                # the page's first heading may stand below the row: the section of the text in it counts
+            inside = max((c for c in on_page if c.bbox and c.kind in (K_PARAGRAPH, K_CHART) and _shared(c.bbox, bbox) > 0),
+                         key=lambda c: _shared(c.bbox, bbox) / ((c.bbox[2] - c.bbox[0]) * (c.bbox[3] - c.bbox[1])), default=None)
+            hc, note = list(inside.meta["heading_chain"]) if inside is not None else [], G.KPI_NOTE
+            lead = ["Section: " + " > ".join(hc)] if hc else []
         odd = misread(lines, doc, page)
         if odd:
             lines = lines + ["Possibly misread: " + "; ".join(f"'{w}' (elsewhere in this document: '{o}')" for w, o in odd)]
@@ -630,7 +660,7 @@ def visual_chunks(ticket_id, part_id, part_sha, doc, page, charts: list[Chunk]) 
         for s in dict.fromkeys(s for b in page.blocks if b.kind == D.KIND_PARAGRAPH
                                for s in G.other_figures(r, split_sentences(" ".join(b.text.split())))):
             lines.append(f"Note: a sentence on the same page gives a different figure: \"{s}\"")
-        add("kpi", i, lines, r["bbox"], measure=r["label"])
+        add("kpi", i, lines + _about_figure(page, r), r["bbox"], measure=r["label"])
     return out
 
 
@@ -924,7 +954,7 @@ def document_chunks(ticket_id: str, part_id: str, part_sha: str, doc: D.Document
     chunks.extend(joined_chunks(ticket_id, part_id, part_sha, doc, chunks))
     for page in doc.pages:
         chunks.extend(visual_chunks(ticket_id, part_id, part_sha, doc, page, [
-            c for c in chunks if c.kind == K_CHART and c.page_physical == page.physical]))
+            c for c in chunks if c.page_physical == page.physical]))
     for c in chunks:
         if c.page_physical in furniture:
             c.meta["page_furniture"] = furniture[c.page_physical]

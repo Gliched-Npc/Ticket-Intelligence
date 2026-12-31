@@ -173,3 +173,46 @@ def test_two_measures_with_words_in_common_are_not_a_conflict(other, flagged):
 def test_pages_without_such_rows_keep_no_reading():
     pg = D.Page(physical=1, printed=None, printed_source=None, route="SCANNED", route_reason=None, coord_space="x", size=None)
     assert C.visual_chunks("t", "p", "s", D.Document("k", "s", "a", "v", 1, [pg], {}), pg, []) == []
+
+
+def _page(*extra, visual=None, unit="resident (%)"):
+    """A row of big values below a title and its explanation, with a text beside it and a source line, as blocks."""
+    def b(n, kind, text, x0, y0, x1, y1, label="text"):
+        return D.Block(block_id=f"p0001-b{n:03d}", kind=kind, label=label, bbox=[x0, y0, x1, y1], order=n, text=text,
+                       text_norm=D.clean_text(text), provenance=D.PROV_OCR, words=text.split())
+    P, H = D.KIND_PARAGRAPH, D.KIND_HEADING
+    blocks = [b(1, H, "Our harbour", 100, 20, 500, 60, "paragraph_title"), b(2, H, "Goal 1: Ferries", 300, 80, 500, 108, "paragraph_title"),
+              b(3, P, "Measure:\nFerry trips per\nresident", 170, 200, 380, 278),
+              b(4, P, "This counts how often each person takes the ferry\nin a year, and why it matters.", 430, 200, 1000, 252),
+              b(5, P, "2030-31\n2029-30", 460, 300, 730, 326), b(6, P, "4.2%\n-1.5%", 460, 370, 730, 410),
+              b(7, P, "Ferry trips per\n" + unit, 170, 360, 380, 412),
+              b(8, P, "Ferry trips rose by 4.2%, helped\nby a dry summer.", 780, 300, 1090, 352), *extra,
+              b(20, P, "Source: Harbour Office", 170, 600, 500, 622)]
+    kpi = {"bbox": [170.0, 300.0, 730.0, 412.0], "label": f"Ferry trips per {unit}", "values": [["2030-31", "4.2%"], ["2029-30", "-1.5%"]]}
+    pg = D.Page(physical=1, printed="1", printed_source=None, route="SCANNED", route_reason=None, coord_space="x", size=[1275, 1650],
+                blocks=blocks, visual={"kpis": [kpi], **(visual or {})})
+    doc = D.Document("k", "s", "a", "v", 1, [pg], {})
+    chunks, info = C.document_chunks("t", "p", "s", doc, HashEmbedder())
+    K.check_chunks(doc, chunks, info["skipped_blocks"])
+    return chunks
+
+
+def _kpi(chunks):
+    return next(c for c in chunks if c.kind == C.K_FIGURE_TEXT and c.meta["mode"] == "kpi")
+
+
+def test_a_row_of_values_carries_its_section_explanation_and_source():
+    k = _kpi(_page())
+    lines = k.text.split("\n")
+    assert lines[0].startswith("Section: ") and lines[0].endswith("Goal 1: Ferries") and k.meta["heading_chain"][-1] == "Goal 1: Ferries"
+    assert lines[2:] == ["Ferry trips per resident (%): 2030-31 = 4.2%, 2029-30 = -1.5%",
+                         "What it measures: This counts how often each person takes the ferry in a year, and why it matters.",
+                         "Printed beside it: Ferry trips rose by 4.2%, helped by a dry summer.", "Source: Harbour Office"]
+
+
+def test_a_text_that_is_not_plainly_about_the_row_is_left_out():
+    other = _kpi(_page(unit="bus and tram journey")).text               # the title above names another measure
+    assert "What it measures" not in other
+    head = D.Block(block_id="p0001-b010", kind=D.KIND_HEADING, label="paragraph_title", bbox=[170, 500, 500, 530], order=10,
+                   text="Goal 2: Cranes", text_norm="Goal 2: Cranes", provenance=D.PROV_OCR, words=["Goal", "2:", "Cranes"])
+    assert "Source" not in _kpi(_page(head)).text                         # the source of the next section
