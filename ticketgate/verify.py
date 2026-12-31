@@ -60,6 +60,7 @@ FLAG_FALLBACK = "fallback model, reduced evidence"
 FLAG_APPROX = "approximate: value read from a chart image by a model (chart reading, model-read)"
 FLAG_LEAK = "output withheld: it contained internal system details"
 FLAG_ASKS = "not every ask is supported: status downgraded from answered to partly"
+NOT_A_COLUMN = " is not a column of row"
 NOT_IN_QUOTE = ", which is not in its quote"
 NOTE_REPEATED_COLUMN = "the extracted table repeats the column name"
 PROBLEM_NO_EVIDENCE = "the answer gives no cited evidence for this part of the question"
@@ -1012,7 +1013,7 @@ def _check_cell(cl: dict, ch: dict, ctx: _Ctx, value_raw: str, rec: dict) -> Non
 
     rec["cell"] = {"row_label": row["meta"]["row_label"], "chunk_id": row["chunk_id"]}
     if not cells:
-        p.append(f"column header {cl['column_header']!r} is not a column of row "
+        p.append(f"column header {cl['column_header']!r}{NOT_A_COLUMN} "
                  f"{A.clean(row['meta']['row_label'] or '')!r} (columns: "
                  + "; ".join(x["column"] for x in _cells(row)) + ")")
         return
@@ -1722,6 +1723,31 @@ def _claim_matches_clean_calc(r: dict, clean_calcs: list[dict]) -> dict | None:
     return None
 
 
+_COLUMN_JOINERS = frozenset({"and", "to", "from", "vs", "versus", "against", "less", "minus", "with"})
+
+
+def _names_calc_columns(r: dict, ctx: _Ctx, clean_calcs: list[dict]) -> bool:
+    """A claim that states no number and names several columns in one field ("2031 / 2030") says which cells a
+    calculation used. True when these columns, no more and no fewer, hold the calculation's amounts in the named row."""
+    cl = r["claim"]
+    if "cell" not in r or not r["problems"] or not all(NOT_A_COLUMN in p for p in r["problems"]) \
+            or cl["value"].strip() or _quantities(cl["text"]):
+        return False
+    cite = cl["citation"].strip()
+    operands = [o for c in clean_calcs for o in c["operands"] if o["chunk"] == cite]
+    row = next(x for x in ctx.table_rows(ctx.chunk_of(cite)) if x["chunk_id"] == r["cell"]["chunk_id"])
+    left, named = f" {norm_label(cl['column_header'])} ", []
+    for x in sorted(_cells(row), key=lambda x: -len(norm_label(x["column"]))):      # "2031 Group" before "2031"
+        name = norm_label(x["column"])
+        if name and f" {name} " in left:
+            left = left.replace(f" {name} ", " | ", 1)
+            named.append(parse_operand(x["raw"] or ""))
+    if len(named) < 2 or not set(left.replace("|", " ").split()) <= _COLUMN_JOINERS:
+        return False
+    used = {parse_operand(o["value"]) for o in operands}
+    return None not in named and None not in used and used == set(named)
+
+
 def _accept_cited_numbers(asks: list[dict], ctx: _Ctx, calcs: list[dict], all_clean: bool, clean_calcs: list[dict]) -> None:
     """A claim refused only because its one quote does not hold all its numbers is accepted when each of them is
     the stored cell its words name (see claimcheck.cells_prove). A calculation ask also needs every calculation right."""
@@ -1814,8 +1840,14 @@ def check_asks(a: dict, q: dict, ctx: _Ctx, computed: list, cited: dict | None =
                         if matched_cc is not None:
                             r["notes"].extend(r["problems"])
                             r["notes"].append("accepted via verified calculations[] (derived value)")
-                            r["problems"] = []
-                            r["verified"] = True
+                        elif all_calcs_clean and _names_calc_columns(r, ctx, clean_calcs):
+                            r["notes"].extend(r["problems"])
+                            r["notes"].append("accepted: the named columns hold the amounts of the verified calculation")
+                        else:
+                            continue
+                        r["problems"], r["verified"] = [], True
+                        if "cell" in r and "stored" not in r["cell"]:
+                            del r["cell"]                   # a row without one column is no cell
             ok = sum(1 for r in rec["claims"] if r["verified"])
             bad = len(rec["claims"]) - ok
             if not rec["claims"] and _is_calc_ask(k) and all_calcs_clean:

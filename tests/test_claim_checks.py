@@ -260,3 +260,48 @@ def test_a_part_of_the_header_that_is_another_columns_whole_header():
     for column, ok in (("Beds in use", False), ("Beds", True)):
         claim = _claim("C1", "Beds", "The figure is for beds.", "Beds", "Total beds", column, value_type="text")
         assert _run(rows, claim)[1]["verified"] is ok
+
+
+# --- a calculation claim that names the columns of its amounts, and no number --------------------------------
+
+def _change(header, text="The change was calculated with the first year as the base.", ops=(("old", "1,250"), ("new", "1,310")),
+            result="4.8", value="", row="Nursing staff", more=()):
+    claim = _claim("C1", "Nursing staff", text, value, row, header, value_type="number" if value else "none")
+    calcs = [_calc("percentage_change", *(_op(r, v, "C1") for r, v in ops), result=result), *more]
+    return _run(WARD, claim, "Nursing staff rose by 4.8%, from £1,250m to £1,310m.", "Calculate the percentage change", calcs)
+
+
+@pytest.mark.parametrize("header", ["Actual 2030-31 / Actual 2031-32", "Actual 2031-32 and Actual 2030-31",
+                                    "Actual 2030-31 to Actual 2031-32", "Actual 2030-31; Actual 2031-32"])
+def test_a_calculation_may_name_all_its_columns_in_one_field(header):
+    a, r = _change(header)
+    assert r["verified"] and a["status"] == "answered", a["flags"]
+
+
+@pytest.mark.parametrize("change", [
+    dict(header="Actual 2030-31 / Plan 2032-33"),                       # a column no amount comes from
+    dict(header="Actual 2030-31 / Actual 2031-32 / Plan 2032-33"),
+    dict(header="Actual 2030-31 / Actual 2029-30"),                     # a column the table does not have
+    dict(header="Actual 2030-31 / Actual 2031-32 (audited)"),
+    dict(header="Actual"),
+    dict(header="Actual 2030-31 / Actual 2031-32", row="Medicines"),    # the amounts stand in another row
+    dict(header="Actual 2030-31 / Actual 2031-32", result="9.9"),       # the calculation is wrong
+    dict(header="Actual 2030-31 / Actual 2031-32", text="It rose by 9.9%."),
+    dict(header="Actual 2030-31 / Actual 2031-32", value="9.9%"),
+    dict(header="Actual 2030-31 / Actual 2031-32", more=[_calc("difference", _op("a", "1,310", "C1"), _op("b", "1,250", "C1"), result="70")]),
+])
+def test_named_columns_must_be_those_of_the_calculation(change):
+    a, r = _change(**change)
+    assert not r["verified"] and a["status"] != "answered", a["flags"]
+
+
+def test_named_columns_prove_nothing_without_a_calculation_or_outside_one():
+    claim = _claim("C1", "Nursing staff", "Both years were compared.", "", "Nursing staff", "Actual 2030-31 / Actual 2031-32", value_type="none")
+    assert not _run(WARD, claim, "They were compared.", "Calculate the percentage change")[1]["verified"]
+    ok = [_calc("percentage_change", _op("old", "1,250", "C1"), _op("new", "1,310", "C1"), result="4.8")]
+    assert not _run(WARD, claim, "They were compared.", "Name the ward", ok)[1]["verified"]
+
+
+def test_a_result_accepted_by_its_calculation_with_two_columns_does_not_crash():
+    a, r = _change("Actual 2030-31 / Actual 2031-32", text="It rose by 4.8%.", value="4.8%")
+    assert r["verified"] and a["status"] == "answered", a["flags"]
