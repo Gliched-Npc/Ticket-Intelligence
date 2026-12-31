@@ -1466,3 +1466,6 @@ Compared over all 254 pages: the content changed on those six pages only; 3,118 
 Search trial without reranker, 42 expected items: in the top 10 38 (was 36), in the top 30 39 (was 40; the whole-table entry of page 144 for Q4).
 "Which report includes the auditor's opinion?" 3 (was 24). The stored data is NOT rebuilt yet: one rebuild after the other page branches are in.
 Not done: what a photo shows is not described; the entry says so.
+Page 55 (coloured shapes, no words): such a page (also 11, 217, 253) now names its colours, says no key gives them a meaning, and no longer takes the
+section printed before it; it keeps the name of its part. A photo gets no colours: its large even areas cover less than 90% of the page.
+Prakash's "56: only colours" fits PDF page 55, not 56; to be confirmed.

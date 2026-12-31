@@ -415,6 +415,8 @@ def _no_data(page: D.Page, block: D.Block) -> str | None:
     lines = [ln for ln in lines if ln != str(page.printed)]
     if not lines and block.chart and "text_apart" in block.chart:
         return "checked, no data: a picture behind the text of its page; that text is stored in entries of its own, what the picture shows is not described"
+    if not lines and block.chart and "colours" in block.chart:
+        return f"checked, no data: only coloured shapes ({', '.join(block.chart['colours'])}), no words, numbers or scale, and no key that gives a colour a meaning"
     if not lines:
         return "checked, no data: a picture with no words, numbers or scale in it"
     if len(lines) == 1 and block.label != "chart":
@@ -846,9 +848,11 @@ def document_chunks(ticket_id: str, part_id: str, part_sha: str, doc: D.Document
 
     opened: tuple[str | None, str] | None = None    # the title of the last page that opens a part of the report, and doc_heading there
 
+    def tops() -> list[str]:
+        return [h for h in ([doc_heading] if not opened else [doc_heading, opened[1]] if doc_heading == opened[0] else [opened[1], doc_heading]) if h]
+
     def chain() -> list[str]:
-        tops = [doc_heading] if not opened else [doc_heading, opened[1]] if doc_heading == opened[0] else [opened[1], doc_heading]
-        return list(dict.fromkeys(h for h in (*tops, part[0] if part and section else None, section) if h))
+        return list(dict.fromkeys(h for h in (*tops(), part[0] if part and section else None, section) if h))
 
     def flush_heading():
         nonlocal pending_heading
@@ -969,7 +973,8 @@ def document_chunks(ticket_id: str, part_id: str, part_sha: str, doc: D.Document
             chunks.extend(table_chunks(ticket_id, part_id, part_sha, doc, page, b, chain()))
             continue
         if b.kind == D.KIND_CHART:
-            above = _heading_above(page, b, chain())
+            # a page with no words names no section, so the last one read before it is not taken for its own
+            above = (tops()[:1] if opened and doc_heading != opened[0] else tops()) if D.only_a_picture(page) is b else _heading_above(page, b, chain())
             cc = chart_chunk(ticket_id, part_id, part_sha, doc, page, b, above)
             chunks.append(cc)
             fc = chart_values_chunk(ticket_id, part_id, part_sha, doc, page, b, cc, above)

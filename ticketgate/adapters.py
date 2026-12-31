@@ -1604,6 +1604,7 @@ class FrozenRunAdapter:
                          adapter="frozen_run", adapter_version=FROZEN_VERSION,
                          n_pages=len(pages), pages=pages, binding=binding)
         _join_over_pages(doc)
+        _name_colours(doc, pdf_bytes)
         return doc
 
     def _aux(self, aux: dict, path: str) -> dict:
@@ -2488,6 +2489,23 @@ def _text_on_a_picture(page: D.Page) -> None:
     page.blocks[at:at + 1] = [head, pic] + out
     for k, b in enumerate(page.blocks):
         b.order = k
+
+
+def _name_colours(doc: D.Document, data: bytes) -> None:
+    """A page of coloured shapes and nothing else says which colours it shows."""
+    from ticketgate import isolated
+    alone = {p.physical: b for p in doc.pages if (b := D.only_a_picture(p)) is not None}
+    if not alone:
+        return
+    try:
+        found = isolated.flat_colours(data, sorted(alone))
+    except isolated.IsolatedFailure as e:
+        for p in doc.pages:
+            if p.physical in alone:
+                p.notes.append(f"colours not read: {e.status}")
+        return
+    for n, names in found.items():
+        alone[n].chart = dict(alone[n].chart, colours=names)
 
 
 def _attach_captions(blocks: list[D.Block], size: list[float]) -> None:

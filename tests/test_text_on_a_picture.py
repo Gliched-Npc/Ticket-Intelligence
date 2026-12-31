@@ -5,6 +5,7 @@ from ticketgate import adapters as A
 from ticketgate import chunking as C
 from ticketgate import docmodel as D
 from ticketgate import embedding as E
+from ticketgate import isolated as I
 
 TITLE = ("Harbour Report", 160, 186, 69)
 TEXT = [("This report shows how the harbour is run", 515, 626, 24), ("and what the town gets from it:", 515, 652, 24),
@@ -92,3 +93,36 @@ def test_other_pictures_stay_as_they_are():
     for page in (_page(TITLE, *TEXT, **small), _page(TITLE, *TEXT, label="chart"), _page(*TEXT), _page(TITLE, *TEXT, before=[heading]),
                  _page(NUMBER), _page(TITLE, ("Sales Report", 700, 190, 66), *TEXT)):
         assert sum(b.kind == D.KIND_CHART for b in page.blocks) == 1 and len(page.blocks) == 1 + (heading in page.blocks)
+
+
+def test_a_page_without_words_does_not_take_the_section_before_it():
+    got = _chunks(_page(TITLE, NUMBER, n=1), _text_page(2, (D.KIND_HEADING, "paragraph_title", "Fuel costs"), (D.KIND_PARAGRAPH, "text", "Fuel cost more.")),
+                  _page(NUMBER, n=3, label="chart"))
+    assert next(c for c in got if c.page_physical == 3).meta["heading_chain"] == ["Harbour Report"]
+    annex = _text_page(2, (D.KIND_HEADING, "doc_title", "Annex C"), (D.KIND_PARAGRAPH, "text", "Pensions."))
+    got = _chunks(_page(TITLE, NUMBER, n=1), annex, _page(NUMBER, n=3, label="chart"))
+    assert next(c for c in got if c.page_physical == 3).meta["heading_chain"] == ["Harbour Report"]
+
+
+def _drawn(shapes: bytes) -> bytes:
+    objs = [b"<</Type/Catalog/Pages 2 0 R>>", b"<</Type/Pages/Kids[3 0 R]/Count 1>>",
+            b"<</Type/Page/Parent 2 0 R/MediaBox[0 0 200 200]/Contents 4 0 R>>", b"<</Length %d>>stream\n%s\nendstream" % (len(shapes), shapes)]
+    out, at = b"%PDF-1.4\n", []
+    for i, o in enumerate(objs, 1):
+        at.append(len(out))
+        out += b"%d 0 obj%s endobj\n" % (i, o)
+    return out + b"xref\n0 5\n0000000000 65535 f \n" + b"".join(b"%010d 00000 n \n" % a for a in at) + b"trailer<</Size 5/Root 1 0 R>>\nstartxref\n%d\n%%%%EOF" % len(out)
+
+
+def test_a_page_of_coloured_shapes_names_its_colours_and_a_shaded_one_does_not():
+    flat = _drawn(b"0.7 0.13 0.14 rg 0 0 200 120 re f 0.06 0.16 0.24 rg 0 120 200 50 re f")
+    shaded = _drawn(b"\n".join(b"%.3f 0.2 0.3 rg 0 %d 200 2 re f" % (i / 100, 2 * i) for i in range(100)))
+    said = []
+    for pdf in (flat, shaded):
+        page = _page(NUMBER, n=1, label="chart")
+        doc = D.Document(document_key="k" * 64, source_sha256="k" * 64, adapter="frozen_run", adapter_version="t", n_pages=1, pages=[page], binding={})
+        A._name_colours(doc, pdf)
+        said.append(_chunks(page)[0].text)
+    assert "checked, no data: only coloured shapes (red, dark blue)" in said[0]
+    assert "a picture with no words, numbers or scale in it" in said[1]
+    assert I._colour_name((234, 245, 241)) == "pale green" and I._colour_name((239, 212, 202)) == "pale pink" and I._colour_name((195, 195, 204)) == "grey"

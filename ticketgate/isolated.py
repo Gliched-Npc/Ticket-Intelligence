@@ -69,6 +69,40 @@ def _pages_needing_ocr(data: bytes, min_chars: int) -> dict:
         doc.close()
 
 
+def _colour_name(rgb: tuple) -> str:
+    import colorsys
+    h, s, v = colorsys.rgb_to_hsv(*(c / 255 for c in rgb))
+    h *= 360
+    if s < (0.03 if v > 0.9 else 0.12):
+        return "white" if v > 0.9 else "black" if v < 0.2 else "grey"
+    pale = v > 0.9 and s < 0.25
+    if pale and h < 25:
+        return "pale pink"
+    if not pale and 10 <= h < 42 and v < 0.7:
+        return "brown"
+    name = next(n for top, n in ((15, "red"), (42, "orange"), (68, "yellow"), (165, "green"), (195, "teal"),
+                                 (255, "blue"), (335, "purple"), (347, "pink"), (361, "red")) if h < top)
+    return ("pale " if pale else "dark " if v < 0.45 else "light " if s < 0.4 else "") + name
+
+
+def _flat_colours(data: bytes, pages: list[int]) -> dict[int, list[str]]:
+    """The colours of the pages that show only areas of one even colour each, the largest first; no entry for a photo."""
+    import numpy as np
+    import pypdfium2 as pdfium
+    doc, out = pdfium.PdfDocument(data), {}
+    try:
+        for p in pages:
+            a = doc[p - 1].render(scale=0.5, rev_byteorder=True).to_numpy()[..., :3].reshape(-1, 3)
+            rgb, n = np.unique(a, axis=0, return_counts=True)
+            big = [i for i in np.argsort(-n) if n[i] >= 0.03 * len(a)]
+            names = [_colour_name(tuple(int(c) for c in rgb[i])) for i in big if rgb[i].min() < 250]      # without the paper
+            if names and sum(n[i] for i in big) >= 0.9 * len(a):
+                out[p] = list(dict.fromkeys(names))
+        return out
+    finally:
+        doc.close()
+
+
 # --- what the pipeline calls --------------------------------------------------------
 
 def native_document(data: bytes, tables=None, timeout_s: float | None = None):
@@ -77,6 +111,10 @@ def native_document(data: bytes, tables=None, timeout_s: float | None = None):
 
 def pages_needing_ocr(data: bytes, min_chars: int, timeout_s: float | None = None) -> dict:
     return call(_pages_needing_ocr, (data, min_chars), "scanned-page check", timeout_s)
+
+
+def flat_colours(data: bytes, pages: list[int], timeout_s: float | None = None) -> dict[int, list[str]]:
+    return call(_flat_colours, (data, pages), "colours of picture pages", timeout_s)
 
 
 def render_pages(data: bytes, pages: list[int], out_dir: str, prefix: str, dpi: int,
