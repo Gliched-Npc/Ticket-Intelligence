@@ -295,21 +295,29 @@ def _large_lines(blocks: list[D.Block], lines: list[dict], inner: list[dict], he
     return [b for b in blocks if b.block_id not in gone]
 
 
-def lines_in_order(lines: list[dict], tiles: bool = False) -> list[dict]:
+def lines_in_order(lines: list[dict], tiles: bool = False, boxes: bool = False) -> list[dict]:
     """The lines of one block from top to bottom, but two or more columns side by side one after the other: their lines are
     no pairs. A narrow column of names is read name by name, each before the text beside it; rows of single
     lines that stand level (a name and its value) stay rows, unless they are running text.
-    tiles: the lines of a picture, where words that touch from line to line and hold no number are one name each."""
+    tiles: the lines of a picture, where words that touch from line to line and hold no number are one name each.
+    boxes: the lines of a diagram: each box is read whole, whatever it holds, and the boxes of a row from left to right."""
     lines = sorted(lines, key=lambda l: (l["box"][1], l["box"][0]))
     if len(lines) < 2:
         return lines
     high = statistics.median(l["box"][3] - l["box"][1] for l in lines)
     level = lambda a, b, by: abs(a["box"][1] + a["box"][3] - b["box"][1] - b["box"][3]) / 2 < by * high
-    if tiles and not any(ch.isdigit() for l in lines for ch in l["text"]):
+    if boxes or tiles and not any(ch.isdigit() for l in lines for ch in l["text"]):
         stacks = []
         for l in lines:
             on = [s for s in stacks if -0.5 * high < l["box"][1] - s[-1]["box"][3] < 0.3 * high and min(l["box"][2], s[-1]["box"][2]) > max(l["box"][0], s[-1]["box"][0])]
             (min(on, key=lambda s: abs(s[-1]["box"][0] + s[-1]["box"][2] - l["box"][0] - l["box"][2])) if on else stacks.append([]) or stacks[-1]).append(l)
+        if boxes:
+            rows = []
+            for s in sorted(stacks, key=lambda s: s[-1]["box"][3] - s[0]["box"][1], reverse=True):      # the tallest box sets the row
+                top, end = s[0]["box"][1], s[-1]["box"][3]
+                on = next((r for r in rows if r[0][0]["box"][1] <= (top + end) / 2 <= r[0][-1]["box"][3]), None)
+                rows.append([s]) if on is None else on.append(s)
+            return [l for r in sorted(rows, key=lambda r: r[0][0]["box"][1]) for s in sorted(r, key=lambda s: s[0]["box"][0]) for l in s]
         if max(map(len, stacks)) <= 4:               # names, no running text
             out = []
             for s in stacks:                         # by the row their first lines stand in
@@ -1792,9 +1800,16 @@ class FrozenRunAdapter:
                                       words=_words(plines), table=table))
 
         # charts and images: not read, unless a local reading was confirmed by the page (extraction/chart_check.py)
+        found = visual["found"] if visual is not None and "found" in visual else {}
+        area = found["diagram"]["bbox"] if "diagram" in found else None
+
+        def drawn(box) -> bool:
+            """True for a figure that is, for the most part, the page's box-and-line diagram."""
+            shared = max(0.0, min(area[2], box[2]) - max(area[0], box[0])) * max(0.0, min(area[3], box[3]) - max(area[1], box[1])) if area else 0.0
+            return shared >= 0.5 * (box[2] - box[0]) * (box[3] - box[1]) > 0
         for c, cb in chart_boxes:
             lines = assigned[("chart", c["region"])] if ("chart", c["region"]) in assigned else []
-            text = "\n".join(l["text"] for l in (lines_in_order(lines, tiles=True) if c["label"] == "image" else sorted(lines, key=lambda l: (l["box"][1], l["box"][0]))))
+            text = "\n".join(l["text"] for l in (lines_in_order(lines, tiles=True, boxes=drawn(cb)) if c["label"] == "image" or drawn(cb) else sorted(lines, key=lambda l: (l["box"][1], l["box"][0]))))
             crop_rel = c["crop"].replace("\\", "/") if c["crop"] else None
             crop_sha = None
             if crop_rel:
