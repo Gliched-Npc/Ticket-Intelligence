@@ -555,8 +555,7 @@ def chart_chunk(ticket_id, part_id, part_sha, doc, page, block, heading_chain=No
                      "heading_chain": hc})
 
 
-VISUAL_NOTE = ("the words and numbers are as printed; which of them belong together is read from the colours, boxes and lines "
-               "drawn on the page, no model")
+VISUAL_NOTE = "as printed; what belongs together is read from the colours, boxes and lines drawn on the page, no model"
 _PERIOD = r"(?:19|20)\d\d(?:\s?[-/\u2013]\s?\d{2,4})?"
 _AMOUNT = r"[£$€]?\s?\d[\d,]*(?:\.\d+)?(?:\s?(?:%|bn|m|k))?"
 _BRACKET_PERIOD = re.compile(rf"\(({_PERIOD})[\s:=]+({_AMOUNT})\)", re.I)
@@ -579,9 +578,11 @@ def two_periods(m: dict) -> list[str] | None:
     now = f"{now.pop()} = " if len(now) == 1 else ""
     units = {u for t in m["says"] for u in re.findall(r"\((?:in\s)?([£$€]\s?(?:bn|m|k|'?000s?)|%)\)", t, re.I)}
     unit = f" ({units.pop()})" if len(units) == 1 else ""
-    return [f"In this figure the number in brackets is the value of {before}, not a minus: it prints \"{said[0].group(0)}\"."] + [
-        f"{i['name']}{' (' + i['key'] + ', by the colour key)' if i['key'] else ''}: {now}{x.group(1)}, {before} = {x.group(2)}"
-        + unit * (not re.search(r"[£$€%]|bn$|m$", x.group(1))) for i, x in zip(m["items"], split)]
+    keys = list(dict.fromkeys(i["key"] for i in m["items"] if i["key"]))
+    return [f"{i['name']}{' (' + i['key'] + ')' if i['key'] else ''}: {now}{x.group(1)}, {before} = {x.group(2)}"
+            + unit * (not re.search(r"[£$€%]|bn$|m$", x.group(1))) for i, x in zip(m["items"], split)] + [
+        f"By the colour key of the figure: {', '.join(keys)}."] * bool(keys) + [
+        f"In this figure the number in brackets is the value of {before}, not a minus: it prints \"{said[0].group(0)}\"."]
 
 
 def _shared(a, b) -> float:
@@ -799,11 +800,13 @@ def visual_chunks(ticket_id, part_id, part_sha, doc, page, on_page: list[Chunk])
         lines = [f"{i['name']}{' (' + i['key'] + ', by the colour key)' if i['key'] else ''}: {i['value']} ({i['how']}{says})"
                  for i in m["items"]] + [f"Value without a sure name, {where}: {x}{says}" for x, where in m["unsure"] if x not in given] + [
                  f"Words whose value is not certain, {where}: {t}" for t, where in (m["loose"] if "loose" in m else [])]
-        lines = two_periods(m) or lines
+        dated = two_periods(m)
+        lines = dated or lines
         if given and not m["items"] and all(x in given for x, _ in m["unsure"]):
             lines = []                   # every value has its name in the rows below: no word here waits for one
         for i, part in enumerate(_parts(lines) if lines else []):
-            add("values", i, [f"Values of a figure on {ref} ({VISUAL_NOTE})."] + part, m["bbox"])
+            about = [f"Values of a figure on {ref} ({VISUAL_NOTE})."]
+            add("values", i, part + about if dated else about + part, m["bbox"])        # values first: search finds them better
     for i, r in enumerate(v["kpis"] if "kpis" in v else []):
         lines = [f"Values under their periods on {ref} ({G.KPI_NOTE}).",
                  f"{r['label']}: " + ", ".join(f"{p} = {x}" for p, x in r["values"])]

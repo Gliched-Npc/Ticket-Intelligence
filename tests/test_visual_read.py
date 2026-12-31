@@ -146,9 +146,10 @@ def _bubbles(*more, says=("Ferry assets (£m)", "(2030-31 £9.0m)")):
 
 def test_a_number_in_brackets_gets_the_period_the_figure_gives_it():
     assert C.two_periods(_bubbles()) == [
-        'In this figure the number in brackets is the value of 2030-31, not a minus: it prints "(2030-31 £9.0m)".',
-        "Boats (Fixed, by the colour key): 2031-32 = 4.0, 2030-31 = 5.5 (£m)", "Piers (Fixed, by the colour key): 2031-32 = 3.0, 2030-31 = 0.0 (£m)",
-        "Cash (Current, by the colour key): 2031-32 = 1.0, 2030-31 = 3.5 (£m)", "Ferry assets in 2031-32: 2031-32 = £8.0m, 2030-31 = £9.0m"]
+        "Boats (Fixed): 2031-32 = 4.0, 2030-31 = 5.5 (£m)", "Piers (Fixed): 2031-32 = 3.0, 2030-31 = 0.0 (£m)",
+        "Cash (Current): 2031-32 = 1.0, 2030-31 = 3.5 (£m)", "Ferry assets in 2031-32: 2031-32 = £8.0m, 2030-31 = £9.0m",
+        "By the colour key of the figure: Fixed, Current.",
+        'In this figure the number in brackets is the value of 2030-31, not a minus: it prints "(2030-31 £9.0m)".']
 
 
 def test_a_bracket_without_a_sure_period_is_left_as_printed():
