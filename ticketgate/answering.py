@@ -151,6 +151,38 @@ def named_figures(text: str, chunks: dict, ids: list[str]) -> list[str]:
     return out
 
 
+_PAGE_REF = re.compile(
+    r"\b(?:(?P<end>first|last|final)\s+(?:physical\s+)?(?:pdf\s+)?page\b"
+    r"|(?P<printed>printed\s+)?(?:pages\s+(?:numbers?\s+|nos?\.?\s*)?|pp\.\s*)(?P<many>\d+(?:(?:\s*(?:,|and|&|to|[-\u2013])\s*)+\d+)*)"
+    r"|(?P<printed1>printed\s+)?(?:page\s+(?:number\s+|no\.?\s*)?|p\.\s*)(?P<one>\d+))", re.I)
+MAX_NAMED_PAGES = 10     # shortcut: a question naming more pages gets none of them; raise it if such questions are missed
+
+
+def named_pages(text: str, chunks: dict, ids: list[str]) -> list[str]:
+    """The stored text of the pages the text names ("the final page", "pages 4-6"), top of the page first.
+    Search ranks by words and a chunk does not say which page it is on. A page number is the physical one
+    unless the text says "printed page 4"; a table comes whole, without its rows."""
+    physical, printed, last = set(), set(), False
+    for m in _PAGE_REF.finditer(text):
+        if m["end"]:
+            if m["end"].lower() == "first":
+                physical.add(1)
+            else:
+                last = True
+            continue
+        found = printed if m["printed"] or m["printed1"] else physical
+        for a, b in re.findall(r"(\d+)(?:\s*(?:to|[-\u2013])\s*(\d+))?", m["many"] or m["one"], re.I):
+            found.update(range(int(a), min(int(b or a), int(a) + MAX_NAMED_PAGES) + 1))
+    if not (physical or printed or last) or len(physical) + len(printed) > MAX_NAMED_PAGES:
+        return []
+    out = [c for cid, c in chunks.items() if cid not in ids and c["page_physical"] is not None
+           and (c["page_physical"] in physical or last and c["page_physical"] == A.page_count(c)
+                or c["page_printed"] in {str(n) for n in printed})
+           and not (c["kind"] == "table_row" and "table_chunk_id" in c["meta"] and c["meta"]["table_chunk_id"] in chunks)]
+    out.sort(key=lambda c: (c["part_id"], c["page_physical"], c["bbox"][1] if c["bbox"] else 0, c["chunk_id"]))
+    return [c["chunk_id"] for c in out]
+
+
 def _accepts_kw(fn, name: str) -> bool:
     try:
         params = inspect.signature(fn).parameters
@@ -295,7 +327,7 @@ def run(*, conn, user_id: str, ticket_id: str, retriever, client: L.LLMClient,
     retrieval_mode: "question+asks" (default) also searches with each
     deliverable ask of a question that has two or more, adds each ask's best
     hits (merge_ranked) and the footnotes of retrieved tables
-    (footnotes_for); "question" searches with the whole question only
+    (footnotes_for) and the text of pages the question names (named_pages); "question" searches with the whole question only
     (as before task 7, for replaying older runs).
     quality_issues: the ticket's document issues (Task 8, ticketgate.quality):
     listed on their evidence chunks in the prompt as known source issues, and
@@ -416,14 +448,15 @@ def run(*, conn, user_id: str, ticket_id: str, retriever, client: L.LLMClient,
             ids = merge_ranked(lists, evidence_k)
         notes = footnotes_for(ids, chunks) if retrieval_mode == "question+asks" else []
         figs = named_figures(q["quote"], chunks, ids + notes) if retrieval_mode == "question+asks" else []
-        ids = figs + ids + notes          # a figure the question names comes first
+        pages = named_pages(q["quote"], chunks, figs + ids + notes) if retrieval_mode == "question+asks" else []
+        ids = pages + figs + ids + notes          # a page or figure the question names comes first
         # rows by their own name: the question's words, then the other names the first call gave for the item
         rows = [*F.named_rows([q["quote"]], names), *F.named_rows(q["names"] if "names" in q else [], names)] \
             if retrieval_mode == "question+asks" else []
         rows = [c for c in dict.fromkeys(rows) if c not in ids]
         ids = ids + rows
         ranked[q["qid"]] = ids
-        retrieval[q["qid"]] = {"mode": retrieval_mode, "evidence": ids, "asks": ask_recs, "footnotes_added": notes, "named_figures_added": figs,
+        retrieval[q["qid"]] = {"mode": retrieval_mode, "evidence": ids, "asks": ask_recs, "footnotes_added": notes, "named_figures_added": figs, "named_pages_added": pages,
                                "named_rows_added": rows, "top_weak": r["top_weak"], "weak_reason": r["weak_reason"] if "weak_reason" in r else None,
                                "rounds": len(r["rounds"]),
                                "rerank": r["rerank"], "timings_ms": r["timings_ms"],

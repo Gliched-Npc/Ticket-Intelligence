@@ -1523,3 +1523,11 @@ Finance, all five checked by eye: 18 (0.4% / 0.2%), 109 (Capital 29,296,261 / 29
 233 (2024-25 totals leave out 13.6). The four other loaded reports: the two new checks raise nothing.
 Merged into `docling-tables`; both stored finance copies were checked again (`scripts/validate_document.py --reread`): the five pages show in the app.
 Exact places need the frozen OCR lines; a report read from its own text layer gets the box of the block or table.
+
+### A question that names a page gets that page's text (31 December)
+Q8 ("the email on the final page") abstained after the reload. The address was stored right on page 254 but never sent to the model: search ranks by words
+and nothing told it which page is the final one. It had passed narrowly before; the new section line ("Trust Statement > ...") tipped it out.
+Now "the first / last / final page", "page 183", "pages 4-6" and "printed page 253" add the stored text of those pages, first in the evidence
+(`answering.named_pages`, recorded as `named_pages_added`). A page number is the physical one unless the question says "printed page". More than 10 pages
+named: none are added. A question that names no page is unchanged.
+Not done: the ticket's own emails still take places in the search result before they are dropped.

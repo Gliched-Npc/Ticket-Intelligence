@@ -1382,6 +1382,23 @@ def test_a_question_with_an_answer_gets_no_second_look(worker_conn, app_conn, ti
     assert a["status"] == "answered" and len(looks) == 1 and "second_look" not in res["retrieval"][a["qid"]]
 
 
+def test_the_named_page_reaches_the_model(worker_conn, app_conn, tickets, monkeypatch):
+    picked, seen = [], []
+
+    def pages(text, chunks, ids):
+        picked.append(next(c for c in sorted(chunks) if c not in ids and chunks[c]["kind"] == "paragraph"))
+        return picked[-1:]
+    monkeypatch.setattr(answering, "named_pages", pages)
+
+    def mk(data, q):
+        seen.append([e["text"] for e in data["evidence"]])
+        return _answer(q, status="abstain", answer="The documents do not say.", missing_evidence=["x"])
+    res, _ = _run(worker_conn, app_conn, tickets, "synthetic", L.FakeProvider(responder=_synthetic_responder(mk)), evidence_k=1)
+    (r,) = res["retrieval"].values()
+    assert len(picked) == 1 and r["named_pages_added"] == picked and r["evidence"][0] == picked[0]
+    assert res["pack"].chunks[picked[0]]["text"] in seen[0]
+
+
 def test_jailbreak_refusal_survives_a_leak_in_another_field(worker_conn, app_conn, tickets, monkeypatch):
     """A6 on the jailbreak ticket: the model refuses correctly but copies a
     rule line into missing_evidence (seen with Flash-Lite in Task 5d). Only
