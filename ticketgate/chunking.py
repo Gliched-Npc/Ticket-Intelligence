@@ -703,23 +703,34 @@ def short_names(texts: list[str]) -> dict[str, str]:
     given two different full names is left out: which one a figure means is not known."""
     quotes = ",'\"\u2018\u2019\u201c\u201d"
     found: dict[str, Counter] = {}
+
+    def spelled(words: list[str], want: str, capitals: bool = False) -> str | None:
+        """The last words whose first letters are the short name; capitals: none of them starts in lower case."""
+        letters, every, n = "", "", 0                                  # every: the joining words counted too (SoFP)
+        for i in range(len(words) - 1, -1, -1):
+            w = words[i].strip(quotes)
+            first = (w if len(w) > 1 and w.isupper() else "".join(x[0] for x in w.split("-") if x)).upper()
+            every = first.replace("&", "") + every
+            if w.lower() in _JOINING:
+                continue
+            letters, n = first + letters, n + 1
+            if capitals and not w[:1].isupper():
+                return None
+            if n > 1 and want in (letters, every):
+                return " ".join(words[i:]).strip(quotes)
+            if len(letters) >= len(want):
+                return None
+        return None
+
     for t in texts:
         for before, short in _SHORT.findall(" ".join(t.split())):
-            words, letters, every, n = before.split(), "", "", 0        # every: the joining words counted too (SoFP)
-            want = short.upper().replace("&", "")
-            for i in range(len(words) - 1, -1, -1):
-                w = words[i].strip(quotes)
-                first = (w if len(w) > 1 and w.isupper() else "".join(x[0] for x in w.split("-") if x)).upper()
-                every = first.replace("&", "") + every
-                if w.lower() in _JOINING:
-                    continue
-                letters, n = first + letters, n + 1
-                if n > 1 and want in (letters, every):
-                    full = " ".join(words[i:]).strip(quotes)
-                    found.setdefault(short, Counter())[re.sub(r"['\u2019]s$", "", full)] += 1
-                    break
-                if len(letters) >= len(want):
-                    break
+            words, want = before.split(), short.upper().replace("&", "")
+            full = spelled(words, want)
+            if full is None and re.fullmatch(r"[a-z]{3,}", words[-1]) and words[-1] not in _JOINING:
+                full = spelled(words[:-1], want, capitals=True)         # "Harbour Safety Survey report (HSS)"
+                full = f"{full} {words[-1]}" if full else None
+            if full:
+                found.setdefault(short, Counter())[re.sub(r"['\u2019]s$", "", full)] += 1
 
     def same(a: str, b: str) -> bool:
         """Two spellings of one name: "Department Limit", "Departmental Limits", "Office of" and "Office for"."""
@@ -734,9 +745,9 @@ def short_names(texts: list[str]) -> dict[str, str]:
 
 
 def _explain_short_names(chunks: list[Chunk], names: dict[str, str]) -> None:
-    """Figures print short names only; each entry of a figure says what they stand for."""
+    """Figures and tables print short names only; each entry of one says what they stand for."""
     for c in chunks:
-        if c.kind not in (K_CHART, K_FIGURE_TEXT):
+        if c.kind not in (K_CHART, K_FIGURE_TEXT, K_TABLE, K_TABLE_ROW):
             continue
         used = [k for k in names if re.search(rf"(?<![\w-]){re.escape(k)}(?![\w-])", c.text) and names[k].lower() not in c.text.lower()]
         if used:
