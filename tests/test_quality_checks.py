@@ -353,6 +353,13 @@ def test_section_names_and_heading_lines_are_note_targets():
     assert [i["details"]["target"] for i in Q.reference_issues([under, opens, listed, refs])] == ["16"]
 
 
+def test_a_note_heading_that_starts_with_an_abbreviation_is_a_target():
+    under = chunk("paragraph", "Gizmos are lent.", meta={"heading_chain": ["11. Gizmo loans"]})
+    abbr = chunk("paragraph", "Terms are agreed.", meta={"heading_chain": ["15. UN Gizmo settlement"]})
+    refs = chunk("paragraph", "See Note 11, Note 15 and Note 16.")
+    assert [i["details"]["target"] for i in Q.reference_issues([under, abbr, refs])] == ["16"]
+
+
 def test_a_total_over_unread_values_gets_one_warning_without_a_sum():
     t = table([("Gizmo staff", ["100", "90"]), ("Gizmo rent", ["50", "50"]), ("Total gizmo costs", ["190", "170"])],
               status={"text_layer": "FAIL"})

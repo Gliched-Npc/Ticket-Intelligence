@@ -1225,7 +1225,7 @@ _TARGET = re.compile(r"^\W{0,3}(note|figure|fig\.|table|chart|annex|appendix)\s+
 # a caption run into other text by the reader: 'Table 2: Expenditure ...' (a colon or dash after the number)
 _INLINE_CAPTION = re.compile(r"\b(figure|fig\.|table|chart|annex|appendix)\s+(\d{1,3}(?:\.\d{1,2})?[a-z]?|[A-Z])"
                              r"\s*(?::|[–—]\s*[A-Z])", re.I)
-_NUMBERED_HEADING = re.compile(r"^\W{0,3}(\d{1,3}(?:\.\d{1,2})?)[.)]?\s*[A-Z][a-z]")
+_NUMBERED_HEADING = re.compile(r"^\W{0,3}(\d{1,3}(?:\.\d{1,2})?)[.)]?\s*(?:[A-Z][a-z]|[A-Z]{2,}\s+[A-Z][a-z])")      # '15. EU Gizmo loans' too
 _REF_KIND = {"fig.": "figure"}
 
 
