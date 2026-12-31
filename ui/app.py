@@ -110,9 +110,9 @@ def status_badge(status) -> None:
 
 def delivery_badge(delivery) -> None:
     if delivery == "database":
-        st.badge("From database", icon=":material/database:", color="blue")
+        st.badge("Database: exact table value", icon=":material/database:", color="blue")
     else:
-        st.badge("From documents (RAG)", icon=":material/manage_search:", color="gray")
+        st.badge("Database: stored text (RAG)", icon=":material/manage_search:", color="gray")
 
 
 def _count(d, key) -> int:
@@ -459,8 +459,8 @@ def _answer_card(a: dict, run_dir: str, tmap: dict, texts: dict) -> None:
                                 f":material/calculate: Calculations ({len(a['calculations'])})",
                                 f":material/rule: Checks and flags ({n_checks})"])
     with ev:
-        st.caption("Delivered from the database (a stored table cell, checked against it; no model)"
-                   if a["delivery"] == "database" else "Delivered by RAG (retrieved passages, model answer, then checked)")
+        st.caption("Database: exact table value (copied from the stored table cell, then checked against it)"
+                   if a["delivery"] == "database" else "Database: stored text (RAG): the closest stored passages, answered by the model, then checked")
         st.caption("Claims and verbatim quotes")
         if a["claims"] is None:
             st.text("no claim list in this pack (written before claims were recorded)")
@@ -561,13 +561,14 @@ def page_run_view() -> None:
         st.metric(":material/check_circle: Answered", _count(sc, "answered"), border=True)
         st.metric(":material/error: Partly", _count(sc, "partly"), border=True)
         st.metric(":material/do_not_disturb_on: Abstained", _count(sc, "abstain"), border=True)
-        st.metric(":material/database: From database", _count(dc, "database"), border=True)
+        st.metric(":material/database: Exact table values", _count(dc, "database"), border=True)
         st.metric(":material/report: Document issues", "not run" if q is None else len(q["issues"]), border=True)
     with st.expander(":material/info: Run details", expanded=False):
         st.text(f"Generated {v['generated_at']}; model {m['provider']} / {m['model']}"
                 f"{' (fallback)' if m['fallback'] else ''}{' (replayed)' if m['replayed'] else ''}; "
                 f"schema {v['schema_status']}; status counts {v['status_counts']}; "
-                f"delivered from {v['delivery_counts'] or 'rag (pack written before delivery was recorded)'}")
+                + (f"exact table value {_count(dc, 'database')}, stored text (RAG) {_count(dc, 'rag')}" if dc
+                   else "stored text (RAG) (pack written before delivery was recorded)"))
     tabs = st.tabs([":material/question_answer: Answers", ":material/report: Document issues",
                     ":material/mail: Email thread", ":material/folder_open: Documents and conservation",
                     ":material/smart_toy: Model calls and disclosure", ":material/timer: Stages and timings",
