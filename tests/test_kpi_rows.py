@@ -242,9 +242,10 @@ def _sections(*heads):
     for i, (text, h, p) in enumerate(heads):
         y += 100
         for kind, t, high in ((D.KIND_HEADING, text, h), (D.KIND_PARAGRAPH, f"Text number {i} stands here.", 20)):
-            pages.setdefault(p, []).append(D.Block(
-                block_id=f"p{p:04d}-b{len(pages.get(p, [])):03d}", kind=kind, label="paragraph_title" if kind == D.KIND_HEADING else "text",
-                bbox=[100, y, 600, y + high * (t.count("\n") + 1)], order=len(pages.get(p, [])), text=t, text_norm=D.clean_text(t), provenance=D.PROV_OCR, words=t.split()))
+            here = pages.setdefault(p, [])
+            here.append(D.Block(
+                block_id=f"p{p:04d}-b{len(here):03d}", kind=kind, label="paragraph_title" if kind == D.KIND_HEADING else "text",
+                bbox=[100, y, 600, y + high * (t.count("\n") + 1)], order=len(here), text=t, text_norm=D.clean_text(t), provenance=D.PROV_OCR, words=t.split()))
             y += 80
     doc = D.Document("k", "s", "a", "v", len(pages), [D.Page(physical=p, printed=None, printed_source=None, route="SCANNED", route_reason=None,
                                                              coord_space="x", size=[1275, 1650], blocks=bs) for p, bs in pages.items()], {})
