@@ -616,6 +616,56 @@ def misread(lines: list[str], doc: D.Document, page: D.Page) -> list[tuple[str, 
     return list(out.items())
 
 
+_SHORT = re.compile(r"([^.;:()]{3,120})\(([A-Z][A-Za-z&]{0,7}[A-Z])s?\)")
+_JOINING = {"of", "for", "and", "the", "in", "on", "to", "&"}
+
+
+def short_names(texts: list[str]) -> dict[str, str]:
+    """Short name -> full name, where the document itself writes "Full Name (FN)" and the first letters fit. A short name
+    given two different full names is left out: which one a figure means is not known."""
+    quotes = ",'\"\u2018\u2019\u201c\u201d"
+    found: dict[str, Counter] = {}
+    for t in texts:
+        for before, short in _SHORT.findall(" ".join(t.split())):
+            words, letters, every, n = before.split(), "", "", 0        # every: the joining words counted too (SoFP)
+            want = short.upper().replace("&", "")
+            for i in range(len(words) - 1, -1, -1):
+                w = words[i].strip(quotes)
+                first = (w if len(w) > 1 and w.isupper() else "".join(x[0] for x in w.split("-") if x)).upper()
+                every = first.replace("&", "") + every
+                if w.lower() in _JOINING:
+                    continue
+                letters, n = first + letters, n + 1
+                if n > 1 and want in (letters, every):
+                    full = " ".join(words[i:]).strip(quotes)
+                    found.setdefault(short, Counter())[re.sub(r"['\u2019]s$", "", full)] += 1
+                    break
+                if len(letters) >= len(want):
+                    break
+
+    def same(a: str, b: str) -> bool:
+        """Two spellings of one name: "Department Limit", "Departmental Limits", "Office of" and "Office for"."""
+        x, y = ([w for w in t.lower().split() if w not in _JOINING] for t in (a, b))
+        return len(x) == len(y) and all(p.startswith(q) or q.startswith(p) for p, q in zip(x, y))
+    out = {}
+    for short, fulls in found.items():
+        full = fulls.most_common(1)[0][0]
+        if all(same(full, f) for f in fulls):
+            out[short] = full
+    return out
+
+
+def _explain_short_names(chunks: list[Chunk], names: dict[str, str]) -> None:
+    """Figures print short names only; each entry of a figure says what they stand for."""
+    for c in chunks:
+        if c.kind not in (K_CHART, K_FIGURE_TEXT):
+            continue
+        used = [k for k in names if re.search(rf"(?<![\w-]){re.escape(k)}(?![\w-])", c.text) and names[k].lower() not in c.text.lower()]
+        if used:
+            c.text += "\nShort names, written out elsewhere in this document: " + "; ".join(f"{k} = {names[k]}" for k in used)
+            c.text_norm, c.text_sha256, c.text_search = D.clean_text(c.text), D.sha256_text(c.text), D.search_norm(c.text)
+
+
 def _figure_part(page: D.Page, raw: str, bbox) -> str:
     """The line that names the row of big values (G.kpi_rows) a block of only its periods or values was read from; "" for any other."""
     words = raw.split()
@@ -1060,6 +1110,7 @@ def document_chunks(ticket_id: str, part_id: str, part_sha: str, doc: D.Document
     for page in doc.pages:
         chunks.extend(visual_chunks(ticket_id, part_id, part_sha, doc, page, [
             c for c in chunks if c.page_physical == page.physical]))
+    _explain_short_names(chunks, short_names([b.text for _, b in doc.blocks() if b.text]))
     for c in chunks:
         if c.page_physical in furniture:
             c.meta["page_furniture"] = furniture[c.page_physical]
