@@ -353,6 +353,13 @@ def test_section_names_and_heading_lines_are_note_targets():
     assert [i["details"]["target"] for i in Q.reference_issues([under, opens, listed, refs])] == ["16"]
 
 
+def test_a_note_heading_that_starts_with_an_abbreviation_is_a_target():
+    under = chunk("paragraph", "Gizmos are lent.", meta={"heading_chain": ["11. Gizmo loans"]})
+    abbr = chunk("paragraph", "Terms are agreed.", meta={"heading_chain": ["15. UN Gizmo settlement"]})
+    refs = chunk("paragraph", "See Note 11, Note 15 and Note 16.")
+    assert [i["details"]["target"] for i in Q.reference_issues([under, abbr, refs])] == ["16"]
+
+
 def test_a_total_over_unread_values_gets_one_warning_without_a_sum():
     t = table([("Gizmo staff", ["100", "90"]), ("Gizmo rent", ["50", "50"]), ("Total gizmo costs", ["190", "170"])],
               status={"text_layer": "FAIL"})
@@ -366,3 +373,35 @@ def test_group_and_other_tables_are_not_compared():
         return table([("Gizmo rent", ["500", "400"])], title="Gizmo costs") + table([("Gizmo rent", ["700", "600"])], title=title)
     assert "conflict" in types(two("Gizmo costs"), lambda c: Q.conflicts(Q.facts(c)))
     assert "conflict" not in types(two("Group gizmo costs"), lambda c: Q.conflicts(Q.facts(c)))
+
+
+# --- a table's own misprints: across the row, and per kind of row ----------------------------------
+
+ACROSS = ("Used Voted", "Used Other", "Used Total", "Plan Voted", "Plan Other", "Plan Total")
+
+
+def test_a_total_column_that_is_off_in_one_row_points_at_that_row_not_at_the_total_below():
+    rows = [("Gizmos", ["300", "20", "320", "310", "20", "330"]), ("Widgets", ["500", "-", "600", "510", "-", "510"]),
+            ("Total items", ["800", "20", "820", "820", "20", "840"])]
+    (i,) = Q.arithmetic_issues(table(rows, cols=ACROSS, status={"stage1": "FAIL", "stage2": "FAIL"}))
+    assert "'Widgets' under 'Used Total' is 600 but the values in its row add up to 500" in i["summary"]
+    assert [e["raw"] for e in i["evidence"]] == ["600", "500"]
+
+
+def test_a_total_column_that_is_mostly_not_a_sum_is_left_alone():
+    rows = [("Gizmos", ["300", "20", "999", "310", "20", "330"]), ("Widgets", ["500", "5", "600", "510", "5", "515"])]
+    assert Q.across_checks(Q._reading_of(table(rows, cols=ACROSS)[1:])) == []
+
+
+KINDS = [("1 / Gizmos / Payables", ["(10)"]), ("1 / Gizmos / Provision", ["(400)"]), ("2 / Widgets / Payables", ["(5)"]),
+         ("2 / Widgets / Provision", ["(300)"]), ("Payables (Note 9)", ["(15)"]), ("Provisions (Note 19)", ["(690)"]),
+         ("Total", ["(715)"])]
+
+
+def test_a_sum_per_kind_that_is_off_is_named_and_the_right_total_is_not_blamed():
+    (i,) = Q.arithmetic_issues(table(KINDS, cols=("2031",), status={"stage1": "FAIL"}))
+    assert "'Provisions (Note 19)' under '2031' is (690) but the 'Provision' rows above add up to -700" in i["summary"]
+    right = [*KINDS[:5], ("Provisions (Note 19)", ["(700)"]), KINDS[6]]
+    assert Q.arithmetic_issues(table(right, cols=("2031",), status={"stage1": "FAIL"})) == []
+    # the total does not confirm the items: which number is off is not known, so no kind is blamed
+    assert Q.kind_checks(Q._reading_of(table([*KINDS[:6], ("Total", ["(705)"])], cols=("2031",))[1:])) == []

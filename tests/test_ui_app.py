@@ -203,6 +203,7 @@ def test_inside_page_shows_page_extraction_chunks_and_embedding_inert(env, monke
               {"id": MSG_CHUNK, "kind": "paragraph", "tokens": 5, "bbox": None, "text": "second"}]
     tbl = {"title": "Title " + PAYLOAD, "unit": None, "columns": [None, "2024", "2024"], "rows": [["Total", "1", None]]}
     page = {"build": RUN, "n_pdfs": 2, "n_chunks": 2, "kinds": {"table_row": 1, "paragraph": 1}, "n_pages": 1, "chunks": chunks,
+            "marks": [{"text": "mark " + PAYLOAD, "boxes": [[1, 1, 3, 3]]}], "marked_pages": [1],
             "image": base64.b64encode(png_bytes()).decode(),
             "page": {"size": [8, 8], "route": "SCANNED", "printed": None,
                      "blocks": [{"kind": "paragraph", "text": "block " + PAYLOAD, "table": None},
@@ -221,7 +222,8 @@ def test_inside_page_shows_page_extraction_chunks_and_embedding_inert(env, monke
     at.sidebar.radio[0].set_value("Inside").run()
     assert not at.exception
     r = rendered(at)
-    for where in ("chunk ", "block ", "Title ", "near "):
+    assert any("contradicts itself on PDF page 1." in w for w in r["warning"])
+    for where in ("chunk ", "block ", "Title ", "near ", "mark "):
         assert where + PAYLOAD in "\n".join(r["text"]), where
     assert "html" not in r and not any("<script" in v for k, vals in r.items() if k not in ("text", "dataframe") for v in vals)
     assert sum("image" in t.lower() for t in element_types(at)) >= 2          # the page and the embedding
