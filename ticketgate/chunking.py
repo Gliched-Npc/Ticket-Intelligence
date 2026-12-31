@@ -393,7 +393,7 @@ def table_chunks(ticket_id, part_id, part_sha, doc: D.Document, page: D.Page,
         if _under(r) != group:
             group = _under(r)
             lines.append(f"Under the heading {group}:" if group else "Under no heading:")
-        lines.append(f"{_named(r)}: " + " | ".join(_row_values(prim, r) + _signs(r)))
+        lines.append(f"{_named(r)}: " + " | ".join(_row_values(prim, r) + _signs(r) + _colours_say(page, block, r, prim)))
         if alt is not None:
             j = match[i]
             if i in recut:
@@ -443,9 +443,7 @@ def table_chunks(ticket_id, part_id, part_sha, doc: D.Document, page: D.Page,
         rl += about + _signs(r)
         for c, cell in enumerate(r.cells):
             rl.append(f"{_col_name(prim, c)}: {_cell_text(cell)}")
-        mr = _matrix_row(page, block, r, prim)
-        says = matrix_says(page.visual["colour_matrix"], mr) if mr is not None else None
-        if says:
+        for says in _colours_say(page, block, r, prim):
             short = long_names(doc, says)
             rl.append(f"{says} (read from the colours of the cells and the colour key" + "".join(f"; {x}" for x in short) + ")")
         dashes = [_col_name(prim, c) for c, cell in enumerate(r.cells) if cell.raw and "dash_empty" in cell.kinds]
@@ -505,7 +503,7 @@ def joined_chunks(ticket_id, part_id, part_sha, doc: D.Document, chunks: list[Ch
         for p, b in run:
             r = b.table.readings[b.table.primary]
             lines.append(f"On {_page_ref(p)}:")
-            lines += [f"{_named(x)}: " + " | ".join(_row_values(r, x) + _signs(x)) for x in r.rows]
+            lines += [f"{_named(x)}: " + " | ".join(_row_values(r, x) + _signs(x) + _colours_say(p, b, x, r)) for x in r.rows]
         checked = end.joined.startswith("total checked")
         out.append(_mk(ticket_id, part_id, part_sha, f"{first.block_id}:joined", kind=K_TABLE, text="\n".join(lines),
                        provenance=first.provenance, document_key=doc.document_key, page=page, bbox=first.bbox,
@@ -726,6 +724,13 @@ def _matrix_row(page: D.Page, block: D.Block, row: D.Row, reading: D.Reading) ->
                 and _label_tokens(" ".join(x["row"][:-len(raws)])) == _label_tokens(r.label)]
     hits = same(row)
     return hits[0] if len(hits) == 1 and sum(same(r) == hits for r in reading.rows) == 1 else None
+
+
+def _colours_say(page: D.Page, block: D.Block, row: D.Row, reading: D.Reading) -> list[str]:
+    """What the coloured cells of this table row say, as one more part of its line; empty when it has none."""
+    mr = _matrix_row(page, block, row, reading)
+    says = matrix_says(page.visual["colour_matrix"], mr) if mr is not None else None
+    return [says] if says else []
 
 
 def _labelled(header: str | None, label: str) -> str:

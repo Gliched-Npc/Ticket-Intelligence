@@ -41,6 +41,12 @@ def test_a_row_says_its_heading_and_that_its_total_is_off():
     assert "Under the heading Stores:\nSpares: 7 | 6" in next(c for c in got if c.kind == C.K_TABLE).text
 
 
+def test_the_whole_table_says_each_rows_period():
+    whole = next(c for c in _got() if c.kind == C.K_TABLE).text
+    assert "12 / Tugs: 5 | 4 | Expected use: 2031 to 2032 = HRB asset; blank (no colour): 2033 to 2040\n" in whole
+    assert "\nSpares: 7 | 6\n" in whole
+
+
 def test_a_short_name_with_two_meanings_is_not_spelled_out():
     page = _page(1, *(_b(i, D.KIND_PARAGRAPH, t, [50, 20 + 40 * i, 900, 44 + 40 * i]) for i, t in enumerate(
         ["Harbour Repair Board (HRB)", "Hull Rust Bureau (HRB)", "held at Fair Value Through Trade or Loss (FVTTL)", "Fair Value Through Trade and Loss (FVTTL)",
