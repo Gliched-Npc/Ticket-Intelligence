@@ -1457,3 +1457,11 @@ each month is one chunk with its year, its events and what their signs mean, plu
 Finance: 34 of 34 signs right by eye. Over all 254 pages only page 17 changed (12 chunks more).
 The extraction code changed, so finance shows this only after a new reading. The stored data is NOT rebuilt yet: the user decides.
 Open: the same signs on pages 22, 36 and 48 are not linked; the reader looks for signs only on time lines.
+### Page 18, stored with its meaning (31 December)
+Five general fixes, one commit each: a row of big values is stored with its section, explanation, text beside it and source; loose words of a figure
+are dropped when every value has its name; blocks of only periods or values name their figure; a clearly larger heading on the same page is kept above;
+an icon takes the heading beside it (`frozen-run/7`). Compared over all 254 pages: 138 chunks changed, 1 dropped, 3,404 facts the same.
+Search by meaning only: "Which KPIs measure SO1 Growth, and their values?" finds the values at 24 and 15 (was 1,153 and 725).
+Sixth fix, after reading every piece alone as for page 183: the explanation, name and source of a figure say which figure they belong to.
+The stored data is NOT rebuilt yet: the user decides. Open: page 21 has no explanation (its text is inside a picture region), page 23 has a
+section named only "KPI:" and two results without a source; page 20 icon section.
