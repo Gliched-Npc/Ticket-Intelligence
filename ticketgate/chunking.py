@@ -295,6 +295,10 @@ def table_chunks(ticket_id, part_id, part_sha, doc: D.Document, page: D.Page,
         rl += about
         for c, cell in enumerate(r.cells):
             rl.append(f"{_col_name(prim, c)}: {_cell_text(cell)}")
+        mr = _matrix_row(page, block, r, prim)
+        says = matrix_says(page.visual["colour_matrix"], mr) if mr is not None else None
+        if says:
+            rl.append(f"{says} (read from the colours of the cells and the colour key)")
         alt_vals = None
         if alt is not None:
             j = match[i]
@@ -516,6 +520,50 @@ def chart_chunk(ticket_id, part_id, part_sha, doc, page, block, heading_chain=No
                      "heading_chain": hc})
 
 
+def _spans(cols: list[dict], picked: set[str]) -> str:
+    """The picked columns in order, neighbours together: "2025 to 2028, 2031". A column an arrow leads to counts from its first year."""
+    out, run = [], []
+    for c in [*cols, None]:
+        if c is not None and c["name"] in picked:
+            run.append(c)
+        elif run:
+            a, z = run[0]["since"] if "since" in run[0] else run[0]["name"], run[-1]["name"]
+            out.append(a if a == z else f"{a} to {z}")
+            run = []
+    return ", ".join(out)
+
+
+def matrix_says(m: dict, row: dict) -> str | None:
+    """What the coloured cells of one row say, blank columns included; None when not all columns are known."""
+    if "columns" not in m:
+        return None
+    got = [(_spans(m["columns"], {c for c, t in row["cells"] if t == meaning}), meaning) for meaning in dict.fromkeys(t for _, t in row["cells"])]
+    blank = _spans(m["columns"], {c["name"] for c in m["columns"]} - {c for c, _ in row["cells"]})
+    return f"{m['over'] or 'Coloured columns'}: " + "; ".join(f"{cols} = {meaning}" for cols, meaning in got) + (
+        f"; blank (no colour): {blank}" if blank else "; no blank columns")
+
+
+def _matrix_row(page: D.Page, block: D.Block, row: D.Row, reading: D.Reading) -> dict | None:
+    """The row of the page's colour reading that is this table row: the same names and the same printed values, once."""
+    m = page.visual["colour_matrix"] if page.visual and "colour_matrix" in page.visual else None
+    b = m["bbox"] if m and block.bbox else None
+    if b is None or _shared(b, block.bbox) < 0.5 * (b[2] - b[0]) * (b[3] - b[1]):
+        return None
+
+    def same(r: D.Row) -> list[dict]:
+        raws = [D.clean_text(c.raw) for c in r.cells if c.raw]
+        return [x for x in m["rows"] if raws and [D.clean_text(t) for t in x["row"][-len(raws):]] == raws
+                and _label_tokens(" ".join(x["row"][:-len(raws)])) == _label_tokens(r.label)]
+    hits = same(row)
+    return hits[0] if len(hits) == 1 and sum(same(r) == hits for r in reading.rows) == 1 else None
+
+
+def _labelled(header: str | None, label: str) -> str:
+    """'Berth: 12; Place: North quay' when the names of a row stand under as many headings as it has parts, else the label."""
+    names, parts = [x.split(" / ") for x in (header or "", label)]
+    return "; ".join(f"{n}: {p}" for n, p in zip(names, parts)) if len(names) == len(parts) > 1 else label
+
+
 VISUAL_NOTE = "read from the colours, boxes and lines drawn on the page, no model; approximate"
 
 
@@ -697,6 +745,16 @@ def visual_chunks(ticket_id, part_id, part_sha, doc, page, on_page: list[Chunk])
         key = "Colour key: " + "; ".join(f"{k['colour']} = {k['meaning']}" for k in m["key"])
         for i, r in enumerate(m["rows"]):
             lines = [f"Coloured table row on {ref} ({VISUAL_NOTE}).", "Row: " + " | ".join(r["row"])]
+            for b in page.blocks:
+                rd = b.table.readings[b.table.primary] if b.table is not None else None
+                x = next((x for x in rd.rows if _matrix_row(page, b, x, rd) is r), None) if rd else None
+                if x is not None:
+                    lines[0:0] = [f"Table: {b.table.title}"] if b.table.title else []
+                    lines.append(f"{_labelled(rd.label_header, x.label)}; " + "; ".join(
+                        f"{_col_name(rd, k)}: {_cell_text(c)}" for k, c in enumerate(x.cells)))
+            says = matrix_says(m, r)
+            if says:
+                lines.append(says)
             for meaning in dict.fromkeys(t for _, t in r["cells"]):
                 cols = [c for c, t in r["cells"] if t == meaning]
                 lines.append(f"{meaning}: first {cols[0]}, last {cols[-1]}; coloured columns: " + ", ".join(cols))

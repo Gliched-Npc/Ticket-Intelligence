@@ -33,7 +33,7 @@ MANY_SEGMENTS = 40                  # a low-text page drawing more line segments
 FROZEN_VERSION = "frozen-run/8"   # 2: figure OCR lines kept with boxes (B1); no header promotion (B3); 3: visual.json;
                                   # 4: tables split at a repeated heading and joined over a page break; 5: row names from the print
                                   # 6: group headings by repeated names, column names carried to the next page; 7: icons take the heading beside them
-                                  # 8: a heading names the figure below it, not the one above
+                                  # 8: a heading names the figure below it, not the one above; all columns of a colour reading
 
 
 class AdapterError(Exception):
@@ -1680,6 +1680,11 @@ class FrozenRunAdapter:
         # one region around several charts of the page is none of its own
         chart_boxes = [(c, cb) for c, cb in chart_boxes if "local_read" in c and c["local_read"] and "checked" in c["local_read"] and c["local_read"]["checked"]
                        or sum(o is not c and _box_overlap(ob, cb) >= 0.9 * _area(ob) and _area(ob) < 0.7 * _area(cb) for o, ob in chart_boxes) < 2]
+        if page.visual and "colour_matrix" in page.visual:
+            from ticketgate import row_names as N
+            whole = N.matrix_columns(page.visual["colour_matrix"], all_lines)
+            if whole:
+                page.visual = dict(page.visual, colour_matrix={**page.visual["colour_matrix"], **whole})
         kpis = G.kpi_rows(all_lines, [tb for _, tb in table_boxes])
         if kpis:
             page.visual = dict(page.visual or {}, kpis=kpis)
@@ -2058,7 +2063,7 @@ class FrozenRunAdapter:
                 u, raw = D.title_unit(t["title"])
                 if u is not None:
                     unit = {"unit": u, "raw": raw, "source": "title (derived)"}
-        return D.TableData(table_key=f"p{phys:04d}-t{t['table_id']}", title=t["title"],
+        return D.TableData(table_key=f"p{phys:04d}-t{t['table_id']}", title=t["title"] or (named["title"] if named else None),
                            unit=unit["unit"], unit_raw=unit["raw"], unit_source=unit["source"],
                            readings=readings, selected=selected, primary=primary,
                            alternate=others[0] if others else None, quality_class=q,
