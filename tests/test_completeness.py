@@ -167,10 +167,10 @@ PORT = _table(["2031", "2030"], [
 Q_KIND = "Do the reserves for 2031 add up to the printed total?"
 
 
-def _kind(question, rows, answer, calc=False):
+def _kind(question, rows, answer, calc=False, claimed=None):
     cells = {c["meta"]["row_label"]: c["meta"]["cells"][0]["raw"] for c in PORT[1:]}
     claims = [_claim("t1", f"{r} is {cells[r]}", next(ln for ln in PORT[0]["text"].splitlines() if ln.startswith(r + ":")), cells[r], r, "2031")
-              for r in rows]
+              for r in claimed or rows]
     calcs = [{"description": "Sum", "operation": "sum", "operands": [{"role": "item", "value": cells[r], "chunk": "C1", "unit": ""} for r in rows],
               "result": "", "unit": ""}] if calc else []
     return _verify(PORT, question, answer, claims, calcs)
@@ -197,6 +197,12 @@ def test_a_row_of_the_same_kind_left_out_of_a_sum_is_said(question, calc):
 def test_a_sum_of_all_or_of_chosen_rows_is_not_flagged(question, rows, answer):
     out, hits = _kind(question, rows, answer, calc=True)
     assert not hits, out["flags"]
+
+
+def test_rows_given_only_in_the_calculation_count_too():
+    out, hits = _kind(Q_KIND, [TUG, CRANE], "No: they come to (900), not (985).", calc=True, claimed=["Reserves (Note 4)"])
+    assert len(hits) == 1 and f"'{COURT}' ((80))" in hits[0] and out["status"] == "partly", out["flags"]
+    assert not _kind(Q_KIND, [TUG, CRANE, COURT], "No: they come to (980), not (985).", calc=True, claimed=["Reserves (Note 4)"])[1]
 
 
 def test_an_empty_row_of_the_same_kind_is_not_missed():

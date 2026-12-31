@@ -11,6 +11,7 @@ items; a question for one item, or for some of them ("the largest", "above 100")
 from __future__ import annotations
 
 import re
+from decimal import Decimal
 
 from ticketgate import docmodel as D
 from ticketgate import verify as V
@@ -329,11 +330,18 @@ def _total_problems(asks: list[dict], answer: str, question: str, ctx) -> list[t
 
 # --- rows of one kind ---------------------------------------------------------------------------
 
-def _kind_problems(asks: list[dict], answer: str, question: str, ctx, sums: list[set[float]]) -> list[tuple[str, str]]:
+def _kind_problems(asks: list[dict], answer: str, question: str, ctx, sums: list[list[dict]]) -> list[tuple[str, str]]:
     """Rows of one kind may stand anywhere in a table: their names share a part. An answer that adds up or lists those the
-    question asks for has to have them all. sums: the amounts of each sum the answer calculates, without their signs.
+    question asks for has to have them all. sums: the operands of each sum the answer calculates; an
+    amount that stands in one cell only of the table it cites is a row the answer gives, also without a claim.
     shortcut: only names of several parts ("a / b / kind") say the kind; use the group headings when a table needs it."""
-    out = []
+    out, summed = [], []                              # summed: (table, column, row) of the amounts of the sums
+    operands = [(o["chunk"], abs(Decimal(o["parsed"]))) for s in sums for o in s if o["parsed"] is not None]
+    for label, size in operands:
+        cited = ctx.chunk_of(label)
+        cells = [(D.table_id(r), c["column"], r) for r in (ctx.table_rows(cited) if cited is not None else [])
+                 for c in V._cells(r) if (v := V.parse_operand(c["raw"] or "")) is not None and abs(v) == size]
+        summed += cells if len(cells) == 1 else []
     for k in asks:
         text = f"{k['quote']} ; {k['ask']} ; {question}"
         listed = _PARTS.search(text) or _ALL.search(text)
@@ -342,18 +350,20 @@ def _kind_problems(asks: list[dict], answer: str, question: str, ctx, sums: list
             if r["verified"] and "cell" in r and "column" in r["cell"]:
                 row = ctx.pack.chunks[r["cell"]["chunk_id"]]
                 by_column.setdefault((D.table_id(row), r["cell"]["column"]), {})[row["chunk_id"]] = row
+        for tid, column, row in summed:
+            by_column.setdefault((tid, column), {})[row["chunk_id"]] = row
         for (tid, column), given in by_column.items():
             if tid not in ctx.rows_by_table:
                 continue
 
             def amount(row: dict) -> tuple[str | None, float | None]:
-                return next(((c["raw"], V.parse_operand(c["raw"] or "")) for c in row["meta"]["cells"] if c["column"] == column), (None, None))
+                return next(((c["raw"], V.parse_operand(c["raw"] or "")) for c in V._cells(row) if c["column"] == column), (None, None))
 
             def parts(row: dict) -> list[str]:
                 return [p for p in (row["meta"]["row_label"] or "").split(" / ") if p.strip()]
             given = [r for r in given.values() if len(parts(r)) > 1]
             if not listed:
-                given = [r for r in given if (v := amount(r)[1]) is not None and any(float(abs(v)) in s for s in sums)]
+                given = [r for r in given if (v := amount(r)[1]) is not None and abs(v) in {size for _, size in operands}]
             kind = set.intersection(*(set(parts(r)) for r in given)) if len(given) > 1 else set()
             asked = _words(text)
             if not any(_words(p) and _words(p) <= asked for p in kind) or _SOME.search(text) or _HEDGE.search(answer):
@@ -474,7 +484,7 @@ def _blank(text: str, sets: list) -> str:
     return t
 
 
-def list_problems(asks: list[dict], answer: str, question: str, ctx, sums: list[set[float]] = ()) -> list[tuple[str, str]]:
+def list_problems(asks: list[dict], answer: str, question: str, ctx, sums: list[list[dict]] = ()) -> list[tuple[str, str]]:
     """(ask_id, what is wrong) for every list in the answer that is not the list the evidence holds.
     asks: the checked asks (verify.check_asks); sums: see _kind_problems."""
     asks = [k for k in asks if k["kind"] != "constraint"]
