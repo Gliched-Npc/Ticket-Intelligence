@@ -1555,6 +1555,16 @@ def test_b4_a_page_claim_is_checked_against_the_cited_chunks_page_metadata():
     assert any("a page claim must give the page as its value" in f for f in a["flags"]), a["flags"]
 
 
+def test_printed_values_of_a_figure_give_no_approximate_warning():
+    for flags, warned in ((["geometry_grouped"], False), (["geometry_grouped", "approximate"], True)):
+        ch = _chunk("c1", "Values of a figure on page 3.\nBoats: £4.0m", kind="figure_text")
+        ch["quality_flags"], ch["meta"]["mode"] = flags, "values"
+        pack, prompt = _pack([ch])
+        cl = _claim("C1", "Boats: £4.0m", text="Boats were £4.0m.", value="£4.0m")
+        (a,) = _verify(pack, prompt, _ans(answer="Boats were £4.0m.", citations=["C1"], asks=_asks(cl)))
+        assert any("approximate" in x for x in a["flags"]) == warned, a["flags"]
+
+
 def test_b1_figure_text_evidence_is_flagged_as_approximate():
     ch = _chunk("c1", "Figure text, geometry-grouped, page 3 (printed 3), region r1 (approximate).\n40%: fuel saved",
                 kind="figure_text")

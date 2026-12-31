@@ -751,10 +751,12 @@ def visual_chunks(ticket_id, part_id, part_sha, doc, page, on_page: list[Chunk])
         odd = misread(lines, doc, page)
         if odd:
             lines = lines + ["Possibly misread: " + "; ".join(f"'{w}' (elsewhere in this document: '{o}')" for w, o in odd)]
+        # printed values with a sure name are no estimates
+        sure = what in ("values", "named") and not odd and not any(x.startswith("Value without a sure name") for x in lines)
         out.append(_mk(ticket_id, part_id, part_sha, f"p{page.physical:04d}:visual:{what}{n}", kind=K_FIGURE_TEXT,
                        text="\n".join(lead + lines), provenance=D.PROV_OCR, document_key=doc.document_key, page=page,
                        bbox=[float(x) for x in bbox], quality_class=None,
-                       flags=["geometry_grouped", "approximate"] + ["possibly_misread"] * bool(odd),
+                       flags=["geometry_grouped"] + ["approximate"] * (not sure) + ["possibly_misread"] * bool(odd),
                        meta={"label": "visual reading", "note": note, "mode": what,
                              "heading_chain": hc, **more,
                              **({"source_chunk_id": src.chunk_id} if src is not None else {})}))

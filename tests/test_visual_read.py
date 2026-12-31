@@ -163,12 +163,14 @@ def test_named_values_are_stored_with_what_the_figure_says(tmp_path):
     got, _ = _build(tmp_path, _values([{"name": "Eye clinic", "value": "12 (15)", "how": "printed together", "key": "Overnight"},
                                        {"name": "Births", "value": "44 (40)", "how": "in one shape", "key": None}]))
     says = 'the figure says: "Patients (thousands), last year in brackets"'
+    assert "approximate" not in got[0].quality_flags                  # printed, with a sure name
     assert len(got) == 1 and got[0].text.split("\n")[1:] == [        # and no nearest-text pairing beside it
         f"Eye clinic (Overnight, by the colour key): 12 (15) (printed together; {says})", f"Births: 44 (40) (in one shape; {says})"]
 
 
 def test_values_without_a_sure_name_are_said_with_their_place(tmp_path):
     got, _ = _build(tmp_path, _values([], [["44", "upper left of the page"]]))
+    assert "approximate" in got[0].quality_flags
     text = "\n".join(c.text for c in got)
     assert "Value without a sure name, upper left of the page: 44; the figure says:" in text
 
