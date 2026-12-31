@@ -552,6 +552,19 @@ def misread(lines: list[str], doc: D.Document, page: D.Page) -> list[tuple[str, 
     return list(out.items())
 
 
+def _figure_part(page: D.Page, raw: str, bbox) -> str:
+    """The line that names the row of big values (G.kpi_rows) a block of only its periods or values was read from; "" for any other."""
+    words = raw.split()
+    for r in page.visual["kpis"] if page.visual and "kpis" in page.visual and bbox else []:
+        periods, values = ({w for pair in r["values"] for w in pair[k].split()} for k in (0, 1))
+        if _shared(bbox, r["bbox"]) < 0.9 * (bbox[2] - bbox[0]) * (bbox[3] - bbox[1]) or not set(words) & (periods | values) \
+                or not set(words) <= periods | values | set(r["label"].split()):
+            continue
+        return f"Part of a figure ({G.KPI_NOTE}): {r['label']}" + (
+            ": " + ", ".join(f"{p} = {x}" for p, x in r["values"]) if set(words) & values else "") + "\n"
+    return ""
+
+
 def _about_figure(page: D.Page, row: dict) -> list[str]:
     """What the page prints around a row of big values (G.kpi_rows), by position: the text that explains the measure, beside a
     title above the row that has its name; the text at the right of the row that repeats one of its values; the source below."""
@@ -926,7 +939,7 @@ def document_chunks(ticket_id: str, part_id: str, part_sha: str, doc: D.Document
                         max(x[2] for x in boxes), max(x[3] for x in boxes)] if boxes else None
             chunks.append(_mk(ticket_id, part_id, part_sha,
                               f"{b.block_id}:" + ("list" if n_list > 1 else "para"), kind=K_PARAGRAPH,
-                              text=prefix + raw, provenance=b.provenance, document_key=doc.document_key,
+                              text=prefix + _figure_part(page, raw, bbox) + raw, provenance=b.provenance, document_key=doc.document_key,
                               page=page, bbox=bbox, flags=flags, meta=meta))
             continue
         if b.kind == D.KIND_TABLE:
