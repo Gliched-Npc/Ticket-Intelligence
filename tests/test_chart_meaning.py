@@ -84,3 +84,20 @@ def test_an_answer_warns_only_about_figure_text_that_is_approximate(flags, warne
     cl = _claim("C1", "HO: £59m (red block)", text="HO got £59m.", value="£59m")
     (a,) = _verify(pack, prompt, _ans(answer="HO got £59m.", citations=["C1"], asks=_asks(cl)))
     assert any("approximate" in f for f in a["flags"]) == warned, a["flags"]
+
+
+def _list_page(x_item, intro="There are two types:"):
+    return _chunks(_page(1, [_b(1, D.KIND_PARAGRAPH, intro, (163, 100, 800, 120)),
+                             _b(2, D.KIND_PARAGRAPH, "Planned: set aside early.", (x_item, 140, 900, 160)),
+                             _b(3, D.KIND_PARAGRAPH, "Demand-led: hard to predict.", (x_item, 180, 900, 200)),
+                             _b(4, D.KIND_PARAGRAPH, "Most of it was planned.", (160, 220, 900, 240))]))
+
+
+def test_an_indented_list_whose_bullets_were_not_read_stays_with_its_opening_sentence():
+    got = [c.meta["raw_text"] for c in _list_page(192)]
+    assert got == ["There are two types:\nPlanned: set aside early.\nDemand-led: hard to predict.", "Most of it was planned."]
+
+
+@pytest.mark.parametrize("x, intro", [(163, "There are two types:"), (700, "There are two types:"), (192, "There are two types.")])
+def test_text_that_is_no_indented_list_stays_apart(x, intro):
+    assert len(_list_page(x, intro)) == 4

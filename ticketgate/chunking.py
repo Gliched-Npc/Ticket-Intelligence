@@ -997,7 +997,8 @@ def document_chunks(ticket_id: str, part_id: str, part_sha: str, doc: D.Document
 
     def list_tail(i: int, page: D.Page, b: D.Block) -> int:
         """B3: a paragraph that introduces a list (ends with ':') or is itself
-        a list item keeps the list items that follow it on the same page."""
+        a list item keeps the list items that follow it on the same page. Bullets are often drawings that no reader
+        gives as text: after a ':' the paragraphs below that all start at the same place, a little further right, count too."""
         last = b.text.strip().splitlines()[-1] if b.text.strip() else ""
         if not (last.rstrip().endswith(":") or _LIST_MARK.match(last)):
             return i
@@ -1005,6 +1006,13 @@ def document_chunks(ticket_id: str, part_id: str, part_sha: str, doc: D.Document
         while j < len(items) and items[j][0].physical == page.physical \
                 and items[j][1].kind == D.KIND_PARAGRAPH and _LIST_MARK.match(items[j][1].text):
             j += 1
+        if j == i + 1 and last.rstrip().endswith(":") and b.bbox and page.size:
+            def indented(o: D.Block) -> bool:
+                return bool(o.bbox) and 0.015 * page.size[0] <= o.bbox[0] - b.bbox[0] <= 0.08 * page.size[0] and o.bbox[1] >= b.bbox[3] - 5
+            while j < len(items) and items[j][0].physical == page.physical and items[j][1].kind == D.KIND_PARAGRAPH \
+                    and indented(items[j][1]) and (j == i + 1 or abs(items[j][1].bbox[0] - items[i + 1][1].bbox[0]) <= 0.005 * page.size[0]
+                                                   and items[j][1].bbox[1] >= items[j - 1][1].bbox[3] - 5):
+                j += 1
         return j - 1
 
     i = 0
