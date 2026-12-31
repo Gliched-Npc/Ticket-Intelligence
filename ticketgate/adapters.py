@@ -30,7 +30,7 @@ from ticketgate import side_names as SN
 
 NATIVE_VERSION = "native-text/10"   # 2: XY-cut reading order, embedded figures; 3: sideways pages read as displayed
 MANY_SEGMENTS = 40                  # a low-text page drawing more line segments than this gets a note
-FROZEN_VERSION = "frozen-run/7"   # 2: figure OCR lines kept with boxes (B1); no header promotion (B3); 3: visual.json;
+FROZEN_VERSION = "frozen-run/8"   # 2: figure OCR lines kept with boxes (B1); no header promotion (B3); 3: visual.json;
                                   # 4: tables split at a repeated heading and joined over a page break; 5: row names from the print
                                   # 6: group headings by repeated names, column names carried to the next page; 7: icons take the heading beside them
 
@@ -1813,8 +1813,9 @@ class FrozenRunAdapter:
         reading_order(blocks, size[0])
         blocks = _large_lines(blocks, *([l for (what, _), ls in assigned.items() if what in w for l in ls] for w in (("region", "none"), ("chart",))), size[1])
         blocks = _whole_headings(blocks)
-        _attach_captions(blocks, size)
         page.blocks = blocks
+        _text_on_a_picture(page)
+        _attach_captions(blocks, size)
         if not blocks:
             page.blank = True
             page.notes.append("no OCR or text-layer text, no table and no chart region on this page")
@@ -2401,6 +2402,92 @@ def _choose_part_reading(t: D.TableData, n: int, of: int) -> None:
             t.flags.append(f"{less.name} left out columns; every value it read is in {full.name}, whose totals add up")
             return
     t.flags.append("the columns of this table could not be told with certainty: values may be missing or under the wrong heading")
+
+
+def _words_by_line(words: list[str], lines: list[dict]) -> list[list[str]] | None:
+    """The words of a block, as the reader cut them, given back to its lines; None when they do not fit."""
+    left, out = list(words), []
+    for l in lines:
+        want = "".join(l["text"].split())
+        for i in range(len(left)):
+            j, got = i, ""
+            while j < len(left) and len(got) < len(want):
+                got, j = got + "".join(left[j].split()), j + 1
+            if got == want:
+                out.append(left[i:j])
+                del left[i:j]
+                break
+        else:
+            return None
+    return None if left else out
+
+
+def _text_on_a_picture(page: D.Page) -> None:
+    """A page that is one picture with a large title at its top opens a part of the report: the title becomes a heading, and
+    text printed level under it becomes headings and paragraphs. Lines printed at a slant (a photographed page) stay with the picture."""
+    if not page.size or any(b.kind in (D.KIND_HEADING, D.KIND_PARAGRAPH, D.KIND_TABLE) for b in page.blocks):
+        return
+    pics = [b for b in page.blocks if b.kind == D.KIND_CHART and b.bbox]
+    if len(pics) != 1 or pics[0].label != "image" or page.visual or "checked" in pics[0].chart or _area(pics[0].bbox) < 0.5 * page.size[0] * page.size[1]:
+        return
+    pic = pics[0]
+    lines = [l for l in pic.chart["ocr_lines"] if l["text"].strip() != str(page.printed)]
+    high = lambda l: l["box"][3] - l["box"][1]
+    if not lines:
+        return
+    title, rest = lines[0], lines[1:]
+    given = _words_by_line(pic.words, pic.chart["ocr_lines"])
+    if given is None:
+        return
+    words = lambda ls: [w for l, ws in zip(pic.chart["ocr_lines"], given) if l in ls for w in ws]
+    if high(title) < 0.025 * page.size[1] or title["box"][1] > 0.3 * page.size[1] or not re.match(r"[A-Z0-9]", title["text"]) \
+            or len(re.findall(r"[^\W\d_]", title["text"])) < 3 or len(title["text"].split()) > 12 or any(high(l) > 0.8 * high(title) and l["box"][1] < title["box"][3] + high(title) for l in rest):
+        return
+    level = all(b["box"][1] >= a["box"][3] - 0.4 * min(high(a), high(b)) for a, b in zip(rest, rest[1:]))
+    if not level or not rest or statistics.median(len(l["text"].split()) for l in rest) < 4:
+        rest = []
+    parts: list[list[dict]] = []         # one part per printed paragraph or point
+    if rest:
+        body = statistics.median(map(high, rest))
+        steps = sorted(b["box"][1] - a["box"][1] for a, b in zip(rest, rest[1:]))
+        step = steps[(len(steps) - 1) // 4] if steps else 0      # from line to line in a paragraph, also when most points are one line long
+        for a, l in zip([None] + rest, rest):
+            if a is None or l["box"][1] - a["box"][1] > 1.25 * step or abs(l["box"][0] - a["box"][0]) > 0.5 * body:
+                parts.append([])
+            parts[-1].append(l)
+    n = 0
+
+    def block(kind: str, label: str, group: list[list[dict]]) -> D.Block:
+        nonlocal n
+        n += 1
+        ls = [l for g in group for l in g]
+        text = "\n".join(" ".join(l["text"] for l in g) for g in group)
+        low = sum(l["score"] < 0.8 for l in ls)
+        return D.Block(block_id=f"{pic.block_id}-t{n}", kind=kind, label=label, order=0, text=text, text_norm=D.clean_text(text),
+                       bbox=[f(l["box"][i] for l in ls) for i, f in enumerate((min, min, max, max))],
+                       provenance=pic.provenance, words=words(ls), flags=[f"low_ocr_score_lines:{low}"] * bool(low))
+    left = lambda g: g[0]["box"][0]
+    out, i = [], 0
+    while i < len(parts):
+        g, j = parts[i], i + 1
+        while j < len(parts) and left(parts[j]) > left(g) + 0.5 * body:
+            j += 1
+        if j > i + 1 and len(g) == 1 and g[0]["text"][:1].isupper() and g[0]["text"].strip()[-1] not in ".,;:":
+            out += [block(D.KIND_HEADING, "paragraph_title", [g]), block(D.KIND_PARAGRAPH, "text", parts[i + 1:j])]      # a name with its points set in under it
+        else:
+            out.append(block(D.KIND_PARAGRAPH, "text", parts[i:j]))
+        i = j
+    head = block(D.KIND_HEADING, D.PART_TITLE, [[title]])
+    gone = [title] + rest
+    kept = [l for l in pic.chart["ocr_lines"] if l not in gone]
+    pic.words = words(kept)
+    pic.text = "\n".join(l["text"] for l in kept)
+    pic.text_norm = D.clean_text(pic.text)
+    pic.chart = dict(pic.chart, ocr_lines=kept, text_apart=True)
+    at = page.blocks.index(pic)
+    page.blocks[at:at + 1] = [head, pic] + out
+    for k, b in enumerate(page.blocks):
+        b.order = k
 
 
 def _attach_captions(blocks: list[D.Block], size: list[float]) -> None:

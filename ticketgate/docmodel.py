@@ -55,6 +55,7 @@ FLAG_RUNNING = "running_header_footer"
 # chunks, never chunk text and never a heading.
 FURNITURE_LABELS = ("header", "footer", "number")
 CHART_NOT_READ = "not read"
+PART_TITLE = "part_title"            # block label: the title of a picture page that opens a part of the report
 
 # Dash-like glyphs that cleaning maps to "-" (in text_norm only).
 _DASHES = "‐‑‒–—―−﹘﹣－"

@@ -413,6 +413,8 @@ def _no_data(page: D.Page, block: D.Block) -> str | None:
     """What a picture holds when it holds no data, so that nobody takes it for something missed; None when it may hold some."""
     lines = [ln.strip() for ln in block.text.split("\n") if re.search(r"[^\W_]", ln)]
     lines = [ln for ln in lines if ln != str(page.printed)]
+    if not lines and block.chart and "text_apart" in block.chart:
+        return "checked, no data: a picture behind the text of its page; that text is stored in entries of its own, what the picture shows is not described"
     if not lines:
         return "checked, no data: a picture with no words, numbers or scale in it"
     if len(lines) == 1 and block.label != "chart":
@@ -430,10 +432,11 @@ def chart_chunk(ticket_id, part_id, part_sha, doc, page, block, heading_chain=No
     can find it by caption, section or page."""
     ch = block.chart or {}
     nothing = _no_data(page, block)
+    apart = "checked" in ch or _stored_apart(page, block)
+    status = "its values are stored in a separate entry" if apart else nothing or D.CHART_NOT_READ
     hc = list(heading_chain or [])
     lines = ([("Section: " + " > ".join(hc))] if hc else []) + \
-        [f"Chart or image on {_page_ref(page)}, region {ch['region'] if 'region' in ch else '?'}: "
-             f"{'its values are stored in a separate entry' if 'checked' in ch or _stored_apart(page, block) else nothing or D.CHART_NOT_READ}.",
+        [f"Chart or image on {_page_ref(page)}, region {ch['region'] if 'region' in ch else '?'}: {status}.",
              f"Layout class: {block.label}."]
     if "caption" in ch and ch["caption"]:
         lines.append(f"Nearby caption: {ch['caption']}")
@@ -442,12 +445,12 @@ def chart_chunk(ticket_id, part_id, part_sha, doc, page, block, heading_chain=No
     read = [l for l in ch["ocr_lines"] if re.search(r"[^\W_]", l["text"])] if "ocr_lines" in ch else []
     if len(read) == 1 and block.label == "image" and read[0]["score"] < 0.7:       # windows of a house read as "64300"
         lines.append(f"Read in the picture with low certainty, probably no text at all: {' '.join(block.text.split())}")
-    elif block.text.strip():
+    elif block.text.strip() and not ("text_apart" in ch and block.text.strip() == str(page.printed)):
         lines.append("OCR text found inside the region (not interpreted, layout order not "
                      "guaranteed): " + " ".join(block.text.split()))
     return _mk(ticket_id, part_id, part_sha, f"{block.block_id}:chart", kind=K_CHART,
                text="\n".join(lines), provenance=block.provenance, document_key=doc.document_key,
-               page=page, bbox=block.bbox, quality_class=None, flags=[] if "checked" in ch or _stored_apart(page, block) else ["no_data"] if nothing else ["chart_not_read"],
+               page=page, bbox=block.bbox, quality_class=None, flags=[] if apart else ["no_data"] if nothing else ["chart_not_read"],
                meta={"block_id": block.block_id, "chart": {k: v for k, v in ch.items() if k != "ocr_lines"},
                      "heading_chain": hc})
 
@@ -839,8 +842,11 @@ def document_chunks(ticket_id: str, part_id: str, part_sha: str, doc: D.Document
     section_page = 0                     # 0 also for a heading over several lines: the space between them blurs its size
     pending_heading: tuple[D.Page, D.Block] | None = None
 
+    opened: tuple[str | None, str] | None = None    # the title of the last page that opens a part of the report, and doc_heading there
+
     def chain() -> list[str]:
-        return [h for h in (doc_heading, part[0] if part and section else None, section) if h]
+        tops = [doc_heading] if not opened else [doc_heading, opened[1]] if doc_heading == opened[0] else [opened[1], doc_heading]
+        return list(dict.fromkeys(h for h in (*tops, part[0] if part and section else None, section) if h))
 
     def flush_heading():
         nonlocal pending_heading
@@ -901,7 +907,11 @@ def document_chunks(ticket_id: str, part_id: str, part_sha: str, doc: D.Document
                 last_title = one_line if b.label == "table_title" else last_title
                 continue
             flush_heading()
-            if b.label in DOC_HEADING_LABELS:
+            if b.label == D.PART_TITLE:
+                if opened and doc_heading != opened[0]:
+                    doc_heading = None       # a title from inside the part that ends here
+                opened, section, section_height, section_page, part = (doc_heading, one_line), None, 0.0, 0, None
+            elif b.label in DOC_HEADING_LABELS:
                 doc_heading, section, doc_height, part = one_line, None, _line_height(b), None
             else:
                 # printed as large as the heading it would stand under: a part of its own, not a section of that one. The
