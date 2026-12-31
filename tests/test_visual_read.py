@@ -105,6 +105,39 @@ def test_diagram_is_stored_box_by_box_the_fullest_first(tmp_path):
     assert c.meta["source_chunk_id"] == chart.chunk_id and "Boat sold" in chart.text      # the words as read stay stored
 
 
+def _figure_page(texts, visual=None, caption=None):
+    """A page that is one figure, with its lines at (text, x, y)."""
+    from ticketgate import docmodel as D
+    lines = [{"text": t, "score": 0.99, "box": [x, y, x + 10.0 * len(t), y + 20.0]} for t, x, y in texts]
+    b = D.Block(block_id="c", kind=D.KIND_CHART, label="image", bbox=[0, 0, 600, 900], order=0, text="\n".join(t for t, *_ in texts),
+                text_norm="", provenance=D.PROV_OCR, chart={"status": D.CHART_NOT_READ, "region": 0, "caption": caption, "ocr_lines": lines})
+    return D.Page(physical=1, printed=None, printed_source=None, route="SCANNED", route_reason=None, coord_space="x",
+                  size=[600, 900], blocks=[b], visual=visual), b
+
+
+PORT = [("Figure 3: Port", 0, 10), ("Leaders", 200, 100), ("Board", 200, 200), ("Work", 200, 400),
+        ("Dock", 0, 500), ("Yard", 200, 501), ("Quay", 400, 500)]
+PORT_FOUND = {"diagram": {"links": [["Board", "Dock", "above", []]], "unclear": [], "no_link": ["Quay", "Yard"],
+                          "areas": {"Work": ["Dock", "Quay", "Yard"], "Leaders": ["Board"]}, "bbox": [0, 100, 600, 520]}}
+
+
+def test_boxes_and_titled_areas_are_said_in_the_order_of_the_page():
+    from ticketgate import docmodel as D
+    page, _ = _figure_page(PORT, PORT_FOUND)
+    text = C.visual_chunks("t", "p", "s", D.Document("k", "s", "a", "v", 1, [page], {}), page, [])[0].text.split("\n")
+    assert text[-4:] == [
+        'No link shown (no line found at the box): "Yard"; "Quay".',
+        'The titled areas stand one below the other, from the top down: "Leaders"; "Work".',
+        'Under the title "Leaders" stand: "Board".', 'Under the title "Work" stand: "Dock"; "Yard"; "Quay".']
+    assert PORT_FOUND["diagram"]["no_link"] == ["Quay", "Yard"]                   # the page's own reading is not changed
+
+
+def test_the_order_of_areas_side_by_side_is_not_said():
+    from ticketgate import docmodel as D
+    page, _ = _figure_page([(t, x, 100 if t == "Work" else y) for t, x, y in PORT], PORT_FOUND)
+    assert "from the top down" not in C.visual_chunks("t", "p", "s", D.Document("k", "s", "a", "v", 1, [page], {}), page, [])[0].text
+
+
 def test_the_meaning_of_box_colours_is_stored_and_older_runs_without_it_still_load():
     d = {"links": [["Ward", "Theatre", "above", []]], "unclear": [], "no_link": [], "areas": {}}
     old = C.diagram_lines(d, "page 1")

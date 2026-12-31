@@ -668,12 +668,37 @@ def diagram_lines(d: dict, ref: str) -> list[str]:
                    "not read as a link.")
     if d["no_link"]:
         out.append(f"No link shown (no line found at the box): {names((t, []) for t in d['no_link'])}.")
+    if "down" in d and d["down"]:
+        out.append(f"The titled areas stand one below the other, from the top down: {names((t, []) for t in d['areas'])}.")
     for t, boxes in d["areas"].items():
         out.append(f'Under the title "{t}" stand: {names((x, []) for x in boxes)}.')
     for says, boxes in (d["colours"] if "colours" in d else {}).items():          # older runs do not have it
         out.append((f'Boxes in the colour that the key names "{says}": ' if says else "Boxes in no single colour of the key: ")
                    + names((x, []) for x in boxes) + ".")
     return out
+
+
+def _as_printed(d: dict, page: D.Page) -> dict:
+    """A diagram with its lists of boxes in the order in which its figure is read, and its titled areas from the top down.
+    'down': no two titles stand side by side. A list with a name that is not found in the figure stays as it is."""
+    b = max((b for b in page.blocks if b.chart and b.bbox and _shared(b.bbox, d["bbox"]) > 0), key=lambda b: _shared(b.bbox, d["bbox"]), default=None)
+    if b is None or "ocr_lines" not in b.chart:
+        return d
+    texts = b.text.split("\n")
+
+    def in_order(boxes: list[str]) -> list[str]:
+        at = {}
+        for t in boxes:
+            name = t.split(" (the box ")[0]
+            at[t] = next((i for i in range(len(texts)) for n in range(1, len(name.split()) + 1) if " ".join(texts[i:i + n]) == name), None)
+        return boxes if None in at.values() else sorted(boxes, key=at.get)
+    spots = {t: [l["box"] for l in b.chart["ocr_lines"] if l["text"] == t] for t in d["areas"]}
+    areas, down = {t: in_order(x) for t, x in d["areas"].items()}, False
+    if spots and all(len(s) == 1 for s in spots.values()):
+        order = sorted(spots, key=lambda t: spots[t][0][1])
+        areas = {t: areas[t] for t in order}
+        down = len(order) > 1 and all(spots[a][0][3] <= spots[c][0][1] for a, c in zip(order, order[1:]))
+    return {**d, "no_link": in_order(d["no_link"]), "areas": areas, "down": down}
 
 
 def misread(lines: list[str], doc: D.Document, page: D.Page) -> list[tuple[str, str]]:
@@ -823,7 +848,7 @@ def visual_chunks(ticket_id, part_id, part_sha, doc, page, on_page: list[Chunk])
         add("label_areas", i, [f"Words of a picture on {ref}, by the coloured area they stand on ({VISUAL_NOTE})."] + [
             f"On the {a['colour']} area stand {len(a['labels'])}: " + "; ".join(f'"{t}"' for t in a["labels"]) + "." for a in g["areas"]], g["bbox"])
     if "diagram" in v:
-        for i, part in enumerate(_parts(diagram_lines(v["diagram"], ref))):
+        for i, part in enumerate(_parts(diagram_lines(_as_printed(v["diagram"], page), ref))):
             add("diagram", i, [f"Boxes and lines on {ref} ({VISUAL_NOTE}).", DIAGRAM_NOTE] + part, v["diagram"]["bbox"])
     for i, g in enumerate(v["named"] if "named" in v else []):
         add("named", i, [f"Values of a figure on {ref} ({VISUAL_NOTE}; {g['how']})."] + [
