@@ -21,7 +21,7 @@ import time
 
 import numpy as np
 import streamlit as st
-from PIL import Image, ImageDraw
+from PIL import Image, ImageChops, ImageDraw
 
 UI_DIR = os.path.dirname(os.path.abspath(__file__))
 if UI_DIR not in sys.path:
@@ -745,10 +745,18 @@ def fetch_inside(args: tuple, user: str, db: str) -> dict:
     return C.backend(list(args))
 
 
-def _boxed(png: str, size: list, chunks: list, picked: int) -> Image.Image:
-    """The page image with every chunk's box in grey and the picked one in red."""
+def _boxed(png: str, size: list, chunks: list, picked: int, marks: list) -> Image.Image:
+    """The page image with every chunk's box in grey, the picked one in red, and contradictions in yellow."""
     im = Image.open(io.BytesIO(base64.b64decode(png))).convert("RGB")
-    draw, k = ImageDraw.Draw(im), im.width / size[0]
+    k = im.width / size[0]
+    boxes = [[b[0] * k - 4, b[1] * k - 4, b[2] * k + 4, b[3] * k + 4] for m in marks for b in m["boxes"]]
+    pen = Image.new("RGB", im.size, "white")
+    for b in boxes:
+        ImageDraw.Draw(pen).rectangle(b, fill=(255, 230, 60))
+    im = ImageChops.multiply(im, pen)
+    draw = ImageDraw.Draw(im)
+    for b in boxes:                                  # the edge shows on dark print too
+        draw.rectangle(b, outline=(255, 140, 0), width=3)
     for i, c in sorted(enumerate(chunks), key=lambda x: x[0] == picked):
         if c["bbox"]:
             draw.rectangle([v * k for v in c["bbox"]], outline="red" if i == picked else "gray",
@@ -785,6 +793,11 @@ def page_inside() -> None:
         st.selectbox("PDF", range(d["n_pdfs"]), key=pdf_key, format_func=lambda i: f"PDF {i + 1} of {d['n_pdfs']}")
     st.text(f"{d['n_pages']} pages, {d['n_chunks']} chunks, one embedding each: "
             + ", ".join(f"{v} {k}" for k, v in sorted(d["kinds"].items(), key=lambda x: -x[1])))
+    if d["marked_pages"]:
+        st.warning("The report contradicts itself on PDF page " + ", ".join(str(int(p)) for p in d["marked_pages"])
+                   + ". The numbers are highlighted in yellow there.")
+    for m in d["marks"]:
+        st.text("Contradiction: " + m["text"])
     pdf, read, cut, emb = st.columns([3, 3, 3, 2])
     chunks, page = d["chunks"], d["page"]
     with cut:
@@ -807,8 +820,9 @@ def page_inside() -> None:
         elif d["image"] is None:
             st.warning("The page image could not be made; the stored text is still shown.")
         else:
-            st.image(_boxed(d["image"], page["size"], chunks, picked), width="stretch")
-            st.caption("Red: the picked chunk (for a table row, its whole table). Grey: the other chunks.")
+            st.image(_boxed(d["image"], page["size"], chunks, picked, d["marks"]), width="stretch")
+            st.caption("Red: the picked chunk (for a table row, its whole table). Grey: the other chunks."
+                       + " Yellow: numbers that contradict each other." * bool(d["marks"]))
     with read:
         st.subheader("2. Extracted")
         with st.container(height=820):

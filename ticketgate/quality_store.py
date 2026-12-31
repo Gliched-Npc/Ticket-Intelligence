@@ -157,18 +157,20 @@ def text_layer_reader(pdf_bytes_fn, dpi: dict, rotation_fn=None):
     return read
 
 
-def _line_box(lines, j) -> list | None:
-    """The OCR line inside the job's box that holds the stored value."""
-    if not lines:
-        return None
+def _line_box(lines, j) -> tuple[list | None, bool]:
+    """The OCR line inside the job's box that holds the stored value, and whether it is surely that one: the
+    only line with the value, or the only one beside its table row's name."""
     x0, y0, x1, y1 = j["bbox"]
     want = j["line"] or j["raw"]
-    for ln in lines:
-        b = ln["box"]
-        cx, cy = (b[0] + b[2]) / 2, (b[1] + b[3]) / 2
-        if x0 - 2 <= cx <= x1 + 2 and y0 - 2 <= cy <= y1 + 2 and Q._has_value(ln["text"], want):
-            return b
-    return None
+    inside = [ln for ln in lines or [] if x0 - 2 <= (ln["box"][0] + ln["box"][2]) / 2 <= x1 + 2
+              and y0 - 2 <= (ln["box"][1] + ln["box"][3]) / 2 <= y1 + 2]
+    hits = [ln["box"] for ln in inside if Q._has_value(ln["text"], want)]
+    if len(hits) > 1 and "label" in j and j["label"]:
+        name = Q.V.norm_label(j["label"])
+        rows = [ln["box"] for ln in inside if name and Q.V.norm_label(ln["text"]).startswith(name)]
+        beside = [b for b in hits if len(rows) == 1 and rows[0][1] <= (b[1] + b[3]) / 2 <= rows[0][3]]
+        hits = beside if len(beside) == 1 else hits
+    return (hits[0] if hits else None), len(hits) == 1
 
 
 def ocr_reader(pdf_bytes_fn, dpi: dict, worker, pages=None):
@@ -177,7 +179,7 @@ def ocr_reader(pdf_bytes_fn, dpi: dict, worker, pages=None):
     from ticketgate import reread as RR
 
     def read(jobs: list[dict]) -> dict:
-        out, wjobs, cache = {}, [], {}
+        out, wjobs, cache, sure = {}, [], {}, {}
         for j in jobs:
             if j["part_id"] not in cache:
                 cache[j["part_id"]] = pdf_bytes_fn(j["part_id"])
@@ -188,8 +190,10 @@ def ocr_reader(pdf_bytes_fn, dpi: dict, worker, pages=None):
             box = j["bbox"]
             rot = None
             if pages is not None:
-                lb = _line_box(pages.lines_for(j["part_id"], j["page"]), j)
+                lb, only = _line_box(pages.lines_for(j["part_id"], j["page"]), j)
                 box = lb if lb is not None else box
+                if only:
+                    sure[j["key"]] = [float(v) for v in lb]
                 rot = pages.orientation_for(j["part_id"], j["page"]) if hasattr(pages, "orientation_for") else None
             b64 = RR._render_pdf_crop_b64(data, int(j["page"]), box, PAD, dpi[j["document_id"]], READ_DPI, rot)
             if b64 is None:
@@ -201,6 +205,9 @@ def ocr_reader(pdf_bytes_fn, dpi: dict, worker, pages=None):
             for wj in wjobs:
                 r = res[wj["key"]] if wj["key"] in res else {"error": "no result"}
                 out[wj["key"]] = {"text": r["text"]} if "text" in r else {"error": r["error"] if "error" in r else "?"}
+        for key, box in sure.items():
+            if key in out:
+                out[key]["box"] = box
         return out
     return read
 

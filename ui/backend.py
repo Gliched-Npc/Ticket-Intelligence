@@ -84,7 +84,7 @@ def _page_table(t: dict) -> dict:
 
 def cmd_page(args) -> dict:
     """One PDF page as stored: its image, extracted blocks and chunks. Page 0: the email's chunks."""
-    from ticketgate import pack as P, ragstore as R
+    from ticketgate import pack as P, quality as Q, ragstore as R
     if not UUID_RE.match(args.ticket) or args.page < 0:
         return {"error": "bad arguments"}
     conn = connect(args, "worker")
@@ -108,7 +108,14 @@ def cmd_page(args) -> dict:
         out = {"build": rows[0]["build_id"] if rows else "", "n_chunks": len(rows), "kinds": kinds,
                "n_pdfs": len(docs), "n_pages": doc["document_pages"] if doc else 0, "page": None, "image": None,
                "chunks": [{"id": r["chunk_id"], "kind": r["kind"], "tokens": r["token_count"], "bbox": r["bbox"],
-                           "text": r["text_norm"][:MAX_TEXT]} for r in on_page]}
+                           "text": r["text_norm"][:MAX_TEXT]} for r in on_page],
+               "marks": [], "marked_pages": []}
+        if doc is not None:
+            issues = _document_issues(conn, args.user, args.ticket, out["build"])
+            out["marks"] = Q.marks(issues, doc["document_id"], args.page)
+            out["marked_pages"] = sorted({e["location"]["page_physical"] for i in Q.contradictions(issues)
+                                          for e in i["evidence"] if e["location"]["document_id"] == doc["document_id"]
+                                          and e["location"]["page_physical"]})
         if not args.page or doc is None:
             return out
         row = conn.execute(
