@@ -970,6 +970,39 @@ def shorten_read_figures(chunks: list[Chunk]) -> None:
         _reword(c, head + ("Other words in the picture, in no order: " + " ".join(left) if left else "That entry has all its words."))
 
 
+_NEXT_PAGE = re.compile(r"\b(tables?|figures?|charts?|graphs?)\b[^.]*\b(?:on the (?:following|next) pages?|overleaf)\b", re.I)
+_BY_NUMBER = re.compile(r"(figures?|tables?|charts?)\s+(\d+(?:\s*(?:,|&|and)\s*\d+)*)\s+(?:below\s+|overleaf\s+)?"
+                        r"(?:shows?|sets?\sout|gives?|presents?|illustrates?|summarises?|provides?)\b", re.I)
+_TITLE_LINE = re.compile(r"^(?:Figure|Chart|Table): (.+)$", re.M)
+
+
+def say_what_it_is_for(doc: D.Document, chunks: list[Chunk]) -> None:
+    """The sentence that tells what a table or figure is for, when it is printed apart from it: "The table on the following page
+    gives ..." goes to the first table (or figure) of the next page, "Figures 2 & 3 show ..." to the figures of that number
+    on the same page or the ones beside it."""
+    whole = [c for c in chunks if c.kind == K_TABLE or c.kind == K_FIGURE_TEXT and c.meta["mode"] in ("values", "named", "chart")]
+    by_page: dict[int, list[Chunk]] = {}
+    for c in whole:
+        by_page.setdefault(c.page_physical, []).append(c)
+    for page, b in doc.blocks():
+        if b.kind != D.KIND_PARAGRAPH or D.FLAG_RUNNING in b.flags:
+            continue
+        for said in split_sentences(" ".join(b.text.split())):
+            targets = []
+            if m := _BY_NUMBER.match(said):
+                name, numbers = m.group(1).lower().rstrip("s"), set(re.findall(r"\d+", m.group(2)))
+                for c in (c for p in (page.physical - 1, page.physical, page.physical + 1) if p in by_page for c in by_page[p]):
+                    title = _TITLE_LINE.search(c.text)
+                    n = re.match(rf"{name}\s*(\d+)\b", title.group(1), re.I) if title else None
+                    if n and n.group(1) in numbers:
+                        targets.append(c)
+            elif (m := _NEXT_PAGE.search(said)) and page.physical + 1 in by_page:
+                kind = K_TABLE if m.group(1).lower().startswith("table") else K_FIGURE_TEXT
+                targets = [c for c in by_page[page.physical + 1] if c.kind == kind][:1]
+            for c in targets:
+                _reword(c, c.text + f"\nWhat the text on {_page_ref(page)} says about it: \"{said}\"")
+
+
 def document_chunks(ticket_id: str, part_id: str, part_sha: str, doc: D.Document, embedder,
                     *, token_limit: int = DEFAULT_PROSE_TOKEN_LIMIT) -> tuple[list[Chunk], dict]:
     """Chunks for one document, plus a report of blocks not chunked and why."""
@@ -1136,6 +1169,7 @@ def document_chunks(ticket_id: str, part_id: str, part_sha: str, doc: D.Document
         chunks.extend(visual_chunks(ticket_id, part_id, part_sha, doc, page, [
             c for c in chunks if c.page_physical == page.physical]))
     shorten_read_figures(chunks)
+    say_what_it_is_for(doc, chunks)
     for c in chunks:
         if c.page_physical in furniture:
             c.meta["page_furniture"] = furniture[c.page_physical]
