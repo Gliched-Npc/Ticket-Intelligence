@@ -652,6 +652,8 @@ def visual_chunks(ticket_id, part_id, part_sha, doc, page, on_page: list[Chunk])
         lines = [f"{i['name']}{' (' + i['key'] + ', by the colour key)' if i['key'] else ''}: {i['value']} ({i['how']}{says})"
                  for i in m["items"]] + [f"Value without a sure name, {where}: {x}{says}" for x, where in m["unsure"] if x not in given] + [
                  f"Words whose value is not certain, {where}: {t}" for t, where in (m["loose"] if "loose" in m else [])]
+        if given and not m["items"] and all(x in given for x, _ in m["unsure"]):
+            lines = []                   # every value has its name in the rows below: no word here waits for one
         for i, part in enumerate(_parts(lines) if lines else []):
             add("values", i, [f"Values of a figure on {ref} ({VISUAL_NOTE})."] + part, m["bbox"])
     for i, r in enumerate(v["kpis"] if "kpis" in v else []):

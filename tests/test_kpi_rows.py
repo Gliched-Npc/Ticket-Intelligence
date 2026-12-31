@@ -216,3 +216,13 @@ def test_a_text_that_is_not_plainly_about_the_row_is_left_out():
     head = D.Block(block_id="p0001-b010", kind=D.KIND_HEADING, label="paragraph_title", bbox=[170, 500, 500, 530], order=10,
                    text="Goal 2: Cranes", text_norm="Goal 2: Cranes", provenance=D.PROV_OCR, words=["Goal", "2:", "Cranes"])
     assert "Source" not in _kpi(_page(head)).text                         # the source of the next section
+
+
+def test_words_wait_for_a_value_only_while_one_is_left():
+    def said(unsure):
+        v = {"values": {"items": [], "unsure": unsure, "says": [], "loose": [["dry summer", "middle right of the page"]], "bbox": [460, 360, 800, 420]}}
+        return [c.text for c in _page(visual=v) if c.kind == C.K_FIGURE_TEXT and c.meta["mode"] == "values"]
+    known = [["4.2%", "middle centre of the page"], ["-1.5%", "middle centre of the page"]]
+    assert said(known) == []
+    (left,) = said(known + [["9.9%", "middle right of the page"]])
+    assert "9.9%" in left and "dry summer" in left and "4.2%" not in left
