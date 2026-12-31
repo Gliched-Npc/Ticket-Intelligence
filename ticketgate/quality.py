@@ -1050,9 +1050,14 @@ def kind_checks(rd: D.Reading) -> list[dict]:
             if rd.rows[i].cells[c].value is not None and abs(made - val[i]) > max(1.0, 0.5 * len(m)):  # parts are rounded one by one
                 out.append({"row": i, "column": c, "stated": val[i], "sum": made, "total_row": total,
                             "parts": [(k, c) for k in m if val[k]],
-                            "of": f"the '{rd.rows[m[0]].label.split(' / ')[-1]}' rows above",
+                            "of": f"the {len(m)} '{rd.rows[m[0]].label.split(' / ')[-1]}' rows above it",
                             "confirmed": "the rows add up to the table's own total"})
     return out
+
+
+def _fmt_like(x: float, printed: str) -> str:
+    """A sum written the way the table writes its numbers: (10) and not -10 beside a number in brackets."""
+    return f"({_fmt(-x)})" if x < 0 and "(" in printed else _fmt(x)
 
 
 def _looks_like_misprint(x: dict, checks: list[dict]) -> bool:
@@ -1089,6 +1094,7 @@ def arithmetic_issues(chunks: list[dict]) -> list[dict]:
         failing = sorted(k for k, v in status.items() if v == "FAIL")
         passing = sorted(k for k, v in status.items() if v == "PASS")
         title = m["title"] or "untitled table"
+        named = f"{title}: " if m["title"] else ""
         if rows:
             rd = D.join_side_by_side(_reading_of(rows))
             # the re-sum only locates a failure the stored status reports; a sum of
@@ -1118,9 +1124,10 @@ def arithmetic_issues(chunks: list[dict]) -> list[dict]:
             for o in own:
                 r = rows[o["row"]]
                 label, col = r["meta"]["row_label"] or "total", r["meta"]["cells"][o["column"]]["column"]
+                raw = r["meta"]["cells"][o["column"]]["raw"]
                 out.append(issue(
-                    "arithmetic", f"{where(_location(r))}: {title}: '{label}' under '{col}' is "
-                    f"{r['meta']['cells'][o['column']]['raw']} but {o['of']} add up to {_fmt(o['sum'])}",
+                    "arithmetic", f"{where(_location(r))}: {named}'{label}' under '{col}' is printed as {raw}, "
+                    f"but {o['of']} add up to {_fmt_like(o['sum'], raw)}",
                     [_cell_ev(rows[k], c, f"{rows[k]['meta']['row_label']} | {rows[k]['meta']['cells'][c]['column']}")
                      for k, c in [(o["row"], o["column"]), *o["parts"]]],
                     details={"stated": o["stated"], "sum": o["sum"], "confirmed": o["confirmed"],
@@ -1152,11 +1159,11 @@ def arithmetic_issues(chunks: list[dict]) -> list[dict]:
             r = rows[x["row"]]
             x["column"] = _printed_in(r, x["column"])
             label = r["meta"]["row_label"] or "total"
-            col = r["meta"]["cells"][x["column"]]["column"]
+            col, raw = r["meta"]["cells"][x["column"]]["column"], r["meta"]["cells"][x["column"]]["raw"]
             out.append(issue(
                 "arithmetic",
-                f"{where(_location(r))}: {title}: '{label}' under '{col}' is {r['meta']['cells'][x['column']]['raw']} "
-                f"but the rows above add up to {_fmt(x['sum'])} ({hint})",
+                f"{where(_location(r))}: {named}'{label}' under '{col}' is printed as {raw}, "
+                f"but the rows above add up to {_fmt_like(x['sum'], raw)}",
                 [_cell_ev(r, x["column"], f"{label} | {col}")],
                 details={"readings": status, "hint": hint, "stated": x["stated"], "sum": x["sum"],
                          "table_chunk_id": t["chunk_id"],
