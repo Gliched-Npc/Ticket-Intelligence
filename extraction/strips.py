@@ -198,8 +198,8 @@ def strip(img, bs, lines):
         events = [e for es in sure.values() for e in es]
         if not placed or open_ends > len(seen):      # the grid or the curves of a chart
             continue
-        return {"labels": [{"label": t, "events": [e["text"] for e in sorted(sure[t], key=lambda e: (e["y0"], e["x0"]))]}
-                           for t, *_ in labels if t in sure and sure[t]],
+        return {"labels": [{"label": t, "events": [e["text"] for e in es], "boxes": [V._box(e) for e in es]}
+                           for t, *_ in labels if t in sure and (es := sorted(sure[t], key=lambda e: (e["y0"], e["x0"])))],
                 "unclear": unclear, "bbox": V._extent(seen + [box])}
     return None
 
