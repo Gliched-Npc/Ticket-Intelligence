@@ -654,6 +654,47 @@ def _about_figure(page: D.Page, row: dict) -> list[str]:
     return out
 
 
+_MONTHS = ("january", "february", "march", "april", "may", "june", "july", "august", "september", "october", "november", "december")
+
+
+def month_years(labels: list[str], title: str) -> list[str]:
+    """The year of each month of a time line whose title or heading names two years ("2031-32"), when the months run once over a new year;
+    [] when the title and the order do not settle it."""
+    spans = [(int(a), int(a[:2] + b) if len(b) == 2 else int(b)) for a, b in re.findall(r"(?<!\d)(\d{4})\s?[-\u2013/]\s?(\d{4}|\d{2})(?!\d)", title)]
+    at = [next((i for i, m in enumerate(_MONTHS) if t.strip().lower() in (m, m[:3])), None) for t in labels]
+    if len(spans) != 1 or spans[0][1] != spans[0][0] + 1 or None in at:
+        return []
+    turns = [i for i in range(1, len(at)) if at[i] <= at[i - 1]]
+    if len(turns) != 1 or at[-1] >= at[0]:
+        return []
+    return [str(spans[0][i >= turns[0]]) for i in range(len(at))]
+
+
+def timeline_parts(m: dict, title: str) -> tuple[list[list[str]], list[list[str]]]:
+    """The lines of each label of a time line, then of each sign its events carry: every one says by itself what happened, when, and
+    what its signs mean. Only an event of a label has ': ' behind that label (completeness reads those lines)."""
+    flat = lambda t: t.replace(": ", " - ")
+    years = month_years([t["label"] for t in m["labels"]], title)
+    when = [f"{t['label']} {y}" for t, y in zip(m["labels"], years)] or [t["label"] for t in m["labels"]]
+    key = f"key on page {m['sign_key']}" if "sign_key" in m else ""
+    parts, by_sign = [], {}
+    for t, w in zip(m["labels"], when):
+        lines = [f"{t['label']} is {w}, by the heading and the order of the months."] * bool(years)
+        if not t["events"]:
+            lines.append(f"No event is shown for {w}.")
+        for e, signs in zip(t["events"], t["signs"] if key else [[]] * len(t["events"])):
+            lines.append(f"{t['label']}: {e}")
+            known = [flat(s) for s in signs if s]
+            if known:
+                lines.append(f"The signs beside this event mean {'; '.join(known)} ({key}).")
+            lines += ["A sign beside this event is not in the key."] * (None in signs) + ["No sign stands beside this event."] * bool(key and not signs)
+            for s in known:
+                by_sign.setdefault(s, []).append(f"{w} - {flat(e)}")
+        parts.append(lines)
+    total = sum(len(t["events"]) for t in m["labels"])
+    return parts, [[f"Events with the sign {s} ({key}), {len(es)} of the {total} events."] + es for s, es in by_sign.items()]
+
+
 def visual_chunks(ticket_id, part_id, part_sha, doc, page, on_page: list[Chunk]) -> list[Chunk]:
     """The meaning of colours, timeline lines, block charts and box-and-line diagrams as text. One chunk per row of a colour matrix.
     on_page: the page's other chunks. The chart chunk of the same region is named as the source, so the two are not taken
@@ -668,7 +709,7 @@ def visual_chunks(ticket_id, part_id, part_sha, doc, page, on_page: list[Chunk])
         block = next((b for b in page.blocks if src is not None and b.block_id == src.meta["block_id"]), None)
         title = _figure_title(page, block) if block is not None and what != "kpi" else ""
         # in a timeline a line with ': ' is an event of a label (completeness)
-        return [] if not title else [f"This timeline has the title {title.replace(': ', ' - ')}"] if what == "timeline" else [f"Figure: {title}"]
+        return [] if not title else [f"This timeline has the title {title.replace(': ', ' - ')}"] if what.startswith("timeline") else [f"Figure: {title}"]
 
     def add(what: str, n: int, lines: list[str], bbox, **more):
         src = max((c for c in charts if c.bbox and _shared(c.bbox, bbox) > 0),
@@ -712,9 +753,18 @@ def visual_chunks(ticket_id, part_id, part_sha, doc, page, on_page: list[Chunk])
                 f"{c}: {t or 'no text read'} ({meaning})" for c, t, meaning in r["cells"]] + extra + [key], m["bbox"])
     if "timeline" in v:
         m = v["timeline"]                # an unclear line has no ': ', so completeness does not take it for an event of a label
-        add("timeline", 0, [f"Timeline on {ref} ({VISUAL_NOTE})."] + [
-            f"{t['label']}: {e}" for t in m["labels"] for e in t["events"]] + [
-            f'Unclear when "{e}" is, its line meets the time line {where}.' for e, where in (m["unclear"] if "unclear" in m else [])], m["bbox"])
+        head = f"Timeline on {ref} ({VISUAL_NOTE})."
+        block = max((b for b in page.blocks if b.kind == D.KIND_CHART and b.bbox and _shared(b.bbox, m["bbox"]) > 0),
+                    key=lambda b: _shared(b.bbox, m["bbox"]), default=None)
+        title = _figure_title(page, block) if block is not None else ""
+        chain = next((c.meta["heading_chain"] for c in charts if block is not None and c.meta["block_id"] == block.block_id), [])
+        parts, by_sign = timeline_parts(m, title or (chain[-1] if chain else ""))
+        for i, lines in enumerate(parts):
+            add("timeline", i, [head] + lines, m["bbox"])
+        for i, lines in enumerate(by_sign):
+            add("timeline_signs", i, [head] + lines, m["bbox"])
+        if "unclear" in m and m["unclear"]:
+            add("timeline", len(parts), [head] + [f'Unclear when "{e}" is, its line meets the time line {where}.' for e, where in m["unclear"]], m["bbox"])
     if "blocks" in v:
         add("blocks", 0, [f"Block chart on {ref} ({VISUAL_NOTE})."] + [
             f"{b['name']}: {b['value']} ({b['colour']} block)" for b in v["blocks"]["items"]], v["blocks"]["bbox"])
