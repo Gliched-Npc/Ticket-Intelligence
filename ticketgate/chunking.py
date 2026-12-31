@@ -361,9 +361,60 @@ def joined_chunks(ticket_id, part_id, part_sha, doc: D.Document, chunks: list[Ch
     return out
 
 
+def _section_of(page: D.Page, block: D.Block, chain: list[str], titles: set[str], chains: dict[str, list[str]]) -> list[str]:
+    """The headings a chart stands under by its place on the page; chain: those in force where the page is read.
+    That order is wrong beside a heading: charts in a row to the right of the headings are read after the last one. Where the
+    chart's part of the page holds no text at all the page is laid out in rows, and the nearest heading above counts.
+    chains: the headings in force after each heading of the document read so far (by block id)."""
+    if not block.bbox or len(re.findall(r"[^\W_]{2,}", block.text)) < 3:       # an icon or a portrait may stand beside or above its heading
+        return chain
+    x0, y0, x1, y1 = block.bbox
+    beside = lambda b: min(b.bbox[2], x1) > max(b.bbox[0], x0)
+    figures = [b for b in page.blocks if b.kind == D.KIND_CHART and b.bbox]
+    heads = [b for b in page.blocks if b.bbox and (b.kind == D.KIND_HEADING and b.label not in CAPTION_LABELS or b.block_id in titles)]
+
+    def over_several(t: D.Block) -> bool:
+        """A chart title with two charts side by side under it, before the next heading: the heading of that row."""
+        end = min((h.bbox[1] for h in heads if h.bbox[1] >= t.bbox[3]), default=float("inf"))
+        row = [f for f in figures if t.bbox[3] - 5 <= f.bbox[1] < end]
+        return any(a.bbox[2] <= b.bbox[0] and min(a.bbox[3], b.bbox[3]) > max(a.bbox[1], b.bbox[1]) for a in row for b in row)
+    rows = [b for b in page.blocks if b.bbox and b.kind == D.KIND_HEADING and b.label in ("chart_title", "figure_title")
+            and not re.match(r"\W*(?:figure|fig|chart|graph|table)\b", b.text, re.I) and over_several(b)]
+    above = [b for b in heads + rows if b.bbox[3] <= y0 + 5]
+    mine = [b for b in above if beside(b)]
+    if not mine and not any(beside(b) for b in page.blocks if b.bbox and b.kind in (D.KIND_HEADING, D.KIND_PARAGRAPH, D.KIND_TABLE)
+                            and D.FLAG_RUNNING not in b.flags):
+        mine = above
+    if not mine:
+        return chain
+    near = max(mine, key=lambda b: b.bbox[3])
+    if near in rows:
+        before = max((b for b in heads if b.bbox[3] <= near.bbox[1]), key=lambda b: b.bbox[3], default=None)
+        base = chains[before.block_id] if before is not None and before.block_id in chains else chain
+        alike = before is not None and _line_height(near) >= 0.75 * _line_height(before)
+        return (base[:-1] if alike else base) + [" ".join(near.text.split())]
+    return chains[near.block_id] if near.block_id in chains else chain
+
+
+def _page_title(page: D.Page, block: D.Block, body: float) -> tuple[str, float] | None:
+    """(text, size) of the title in large print at the top of a picture that fills most of the page: such a page starts a part
+    of the document of its own, though the layout saw no heading on it. body: the size of the document's running text."""
+    if not page.size or not block.bbox or not body or not block.chart or "ocr_lines" not in block.chart:
+        return None
+    x0, y0, x1, y1 = block.bbox
+    if (x1 - x0) * (y1 - y0) < 0.6 * page.size[0] * page.size[1] or y0 > 0.2 * page.size[1] \
+            or any(b.kind == D.KIND_HEADING and b.bbox and b.bbox[1] < y0 for b in page.blocks):
+        return None
+    top = min((l for l in block.chart["ocr_lines"] if re.search(r"[^\W\d_]{3}", l["text"])), key=lambda l: l["box"][1], default=None)
+    if top is None:
+        return None
+    text, size = " ".join(top["text"].split()), top["box"][3] - top["box"][1]
+    return (text, size) if size >= 1.5 * body and _names_a_part(text) and top["box"][1] <= y0 + 0.2 * (y1 - y0) else None
+
+
 def _heading_above(page: D.Page, block: D.Block, chain: list[str]) -> list[str]:
     """The headings of a chart, the last one replaced by a short line printed right above it (or above the charts beside it)
-    that the layout took for plain text."""
+    that the layout took for plain text; the headings it did find are placed by _section_of."""
     if not block.bbox:
         return chain
     x0, y0, x1, _ = block.bbox
@@ -376,7 +427,7 @@ def _heading_above(page: D.Page, block: D.Block, chain: list[str]) -> list[str]:
         return chain
     near = max(over, key=lambda b: b.bbox[3])
     last = near.text.strip().split("\n")[-1].strip()
-    if near.kind == D.KIND_HEADING and "\n" in near.text.strip() or len(last.split()) > 8 or not last[:1].isupper() or last[-1:] in ".,;:?!" \
+    if near.kind == D.KIND_HEADING or len(last.split()) > 8 or not last[:1].isupper() or last[-1:] in ".,;:?!" \
             or last in chain or re.search(r"\d\s*$", last):
         return chain
     return chain[:-1] + [last]
@@ -396,6 +447,19 @@ def _own_title(block: D.Block) -> str:
         return ""                        # a name on an axis, or two names side by side
     more = abs(b[0] - a[0]) <= high and b[1] - a[3] <= 0.4 * high and worded(lines[1]["text"])
     return " ".join(lines[0]["text"].split() + (lines[1]["text"].split() if more else []))
+
+
+def _figure_title(page: D.Page, block: D.Block) -> str:
+    """The title of a figure: the one it prints itself, else the chart or figure title that is its caption; "" when it has none."""
+    ch = block.chart or {}
+    own = _own_title(block)
+    if own:
+        return own
+    first = min(ch["ocr_lines"], key=lambda l: l["box"][1], default=None) if "ocr_lines" in ch else None
+    if first is not None and re.match(r"(?:figure|fig\.?|chart|graph)\s*\d", first["text"], re.I):
+        return " ".join(first["text"].split())
+    label = next((b.label for b in page.blocks if "caption_block" in ch and b.block_id == ch["caption_block"]), "")
+    return " ".join(ch["caption"].split()) if label in ("chart_title", "figure_title") and len(ch["caption"].split()) <= 20 else ""
 
 
 def _stored_apart(page: D.Page, block: D.Block) -> bool:
@@ -596,13 +660,23 @@ def visual_chunks(ticket_id, part_id, part_sha, doc, page, on_page: list[Chunk])
     for two sources that disagree, and a question naming the figure finds both."""
     v = page.visual or {}
     charts = [c for c in on_page if c.kind == K_CHART]
-    head = next((" ".join(b.text.split()) for b in page.blocks if b.kind == D.KIND_HEADING), None)
-    top = [f"Section: {head}"] if head else []
     ref = _page_ref(page)
     out = []
 
+    def figure_name(src: Chunk | None, what: str) -> list[str]:
+        """The title printed in or at the figure a reading was taken from."""
+        block = next((b for b in page.blocks if src is not None and b.block_id == src.meta["block_id"]), None)
+        title = _figure_title(page, block) if block is not None and what != "kpi" else ""
+        # in a timeline a line with ': ' is an event of a label (completeness)
+        return [] if not title else [f"This timeline has the title {title.replace(': ', ' - ')}"] if what == "timeline" else [f"Figure: {title}"]
+
     def add(what: str, n: int, lines: list[str], bbox, **more):
-        lead, hc, note = top, [head] if head else [], VISUAL_NOTE
+        src = max((c for c in charts if c.bbox and _shared(c.bbox, bbox) > 0),
+                  key=lambda c: _shared(c.bbox, bbox), default=None)
+        around = src or max((c for c in on_page if c.kind == K_TABLE and c.bbox and _shared(c.bbox, bbox) > 0),
+                            key=lambda c: _shared(c.bbox, bbox), default=None)
+        hc, note = list(around.meta["heading_chain"]) if around is not None else [], VISUAL_NOTE
+        lead = (["Section: " + " > ".join(hc)] if hc else []) + figure_name(src, what)
         if what == "kpi":                # the page's first heading may stand below the row: the section of the text in it counts
             inside = max((c for c in on_page if c.bbox and c.kind in (K_PARAGRAPH, K_CHART) and _shared(c.bbox, bbox) > 0),
                          key=lambda c: _shared(c.bbox, bbox) / ((c.bbox[2] - c.bbox[0]) * (c.bbox[3] - c.bbox[1])), default=None)
@@ -611,8 +685,6 @@ def visual_chunks(ticket_id, part_id, part_sha, doc, page, on_page: list[Chunk])
         odd = misread(lines, doc, page)
         if odd:
             lines = lines + ["Possibly misread: " + "; ".join(f"'{w}' (elsewhere in this document: '{o}')" for w, o in odd)]
-        src = max((c for c in charts if c.bbox and _shared(c.bbox, bbox) > 0),
-                  key=lambda c: _shared(c.bbox, bbox), default=None)
         out.append(_mk(ticket_id, part_id, part_sha, f"p{page.physical:04d}:visual:{what}{n}", kind=K_FIGURE_TEXT,
                        text="\n".join(lead + lines), provenance=D.PROV_OCR, document_key=doc.document_key, page=page,
                        bbox=[float(x) for x in bbox], quality_class=None,
@@ -653,10 +725,7 @@ def visual_chunks(ticket_id, part_id, part_sha, doc, page, on_page: list[Chunk])
         for i, part in enumerate(_parts(diagram_lines(v["diagram"], ref))):
             add("diagram", i, [f"Boxes and lines on {ref} ({VISUAL_NOTE}).", DIAGRAM_NOTE] + part, v["diagram"]["bbox"])
     for i, g in enumerate(v["named"] if "named" in v else []):
-        src = max((c for c in charts if c.bbox and _shared(c.bbox, g["bbox"]) > 0), key=lambda c: _shared(c.bbox, g["bbox"]), default=None)
-        block = next((b for b in page.blocks if src is not None and b.block_id == src.meta["block_id"]), None)
-        top, title = (["Section: " + " > ".join(src.meta["heading_chain"])] if src.meta["heading_chain"] else [], _own_title(block)) if block else (top, "")
-        add("named", i, [f"Values of a figure on {ref} ({VISUAL_NOTE}; {g['how']})."] + [f"Figure: {title}"] * bool(title) + [
+        add("named", i, [f"Values of a figure on {ref} ({VISUAL_NOTE}; {g['how']})."] + [
             f"{n['name']}: {n['value']}" + f" (printed above it: {n['above']})" * bool(n["above"]) for n in g["items"]], g["bbox"])
     if "values" in v:
         m = v["values"]
@@ -838,6 +907,9 @@ def document_chunks(ticket_id: str, part_id: str, part_sha: str, doc: D.Document
     part: tuple[str, float, int] | None = None      # the larger heading on the same page that section stands under: text, size, page
     section_page = 0                     # 0 also for a heading over several lines: the space between them blurs its size
     pending_heading: tuple[D.Page, D.Block] | None = None
+    chains: dict[str, list[str]] = {}    # the headings in force after each heading
+    sizes = [_line_height(b) for _, b in doc.blocks() if b.kind == D.KIND_PARAGRAPH and b.label == "text" and b.bbox]
+    body_size = statistics.median(sizes) if sizes else 0.0
 
     def chain() -> list[str]:
         return [h for h in (doc_heading, part[0] if part and section else None, section) if h]
@@ -915,6 +987,7 @@ def document_chunks(ticket_id: str, part_id: str, part_sha: str, doc: D.Document
                     part = None          # smaller than the heading before it: it may stand under that one, so no parent is named
                 section, section_height, section_page = one_line, size, 0 if "\n" in b.text.strip() else page.physical
             pending_heading = (page, b)
+            chains[b.block_id] = chain()
             continue
         if b.kind == D.KIND_PARAGRAPH:
             if pending_heading is not None and pending_heading[0].physical != page.physical:
@@ -957,7 +1030,13 @@ def document_chunks(ticket_id: str, part_id: str, part_sha: str, doc: D.Document
             chunks.extend(table_chunks(ticket_id, part_id, part_sha, doc, page, b, chain()))
             continue
         if b.kind == D.KIND_CHART:
-            above = _heading_above(page, b, chain())
+            opening = _page_title(page, b, body_size)
+            if opening is not None:
+                flush_heading()
+                section, section_height, section_page, part = *opening, 0, None
+                if section_height >= doc_height > 0:
+                    doc_heading = None
+            above = _heading_above(page, b, _section_of(page, b, chain(), titles, chains))
             cc = chart_chunk(ticket_id, part_id, part_sha, doc, page, b, above)
             chunks.append(cc)
             fc = chart_values_chunk(ticket_id, part_id, part_sha, doc, page, b, cc, above)

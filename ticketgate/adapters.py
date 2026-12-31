@@ -28,11 +28,12 @@ from ticketgate import docmodel as D
 from ticketgate import figure_geometry as G
 from ticketgate import side_names as SN
 
-NATIVE_VERSION = "native-text/10"   # 2: XY-cut reading order, embedded figures; 3: sideways pages read as displayed
+NATIVE_VERSION = "native-text/11"   # 2: XY-cut reading order, embedded figures; 3: sideways pages read as displayed
 MANY_SEGMENTS = 40                  # a low-text page drawing more line segments than this gets a note
-FROZEN_VERSION = "frozen-run/7"   # 2: figure OCR lines kept with boxes (B1); no header promotion (B3); 3: visual.json;
+FROZEN_VERSION = "frozen-run/8"   # 2: figure OCR lines kept with boxes (B1); no header promotion (B3); 3: visual.json;
                                   # 4: tables split at a repeated heading and joined over a page break; 5: row names from the print
                                   # 6: group headings by repeated names, column names carried to the next page; 7: icons take the heading beside them
+                                  # 8: a heading names the figure below it, not the one above
 
 
 class AdapterError(Exception):
@@ -2406,8 +2407,25 @@ def _choose_part_reading(t: D.TableData, n: int, of: int) -> None:
 def _attach_captions(blocks: list[D.Block], size: list[float]) -> None:
     """Nearby caption text for chart blocks: the closest heading or paragraph
     block just above or below, overlapping horizontally. A picture without
-    words, such as an icon, belongs to a heading printed beside it, if any."""
+    words, such as an icon, belongs to a heading printed beside it, if any.
+    A section heading names what follows, never the chart above it (a picture with hardly a word, such as a portrait, may have
+    its name below); so does a chart title that stands
+    between two charts, unless the lower one has a title of its own below."""
     near = 0.08 * size[1]
+    titled = ("chart_title", "figure_title", "table_title")
+    figures = [b for b in blocks if b.kind == D.KIND_CHART and b.bbox]
+
+    def across(a, b) -> bool:
+        return min(a.bbox[2], b.bbox[2]) > max(a.bbox[0], b.bbox[0])
+
+    def names_the_next(o) -> bool:
+        if o.kind != D.KIND_HEADING or o.label == "doc_title":
+            return False
+        if o.label not in titled:
+            return True
+        after = min((f for f in figures if across(f, o) and 0 <= f.bbox[1] - o.bbox[3] <= near), key=lambda f: f.bbox[1], default=None)
+        return after is not None and not any(
+            t.label in titled and t.bbox and across(t, after) and 0 <= t.bbox[1] - after.bbox[3] <= near for t in blocks)
     for b in blocks:
         if b.kind != D.KIND_CHART or not b.bbox:
             continue
@@ -2424,7 +2442,7 @@ def _attach_captions(blocks: list[D.Block], size: list[float]) -> None:
                 continue
             if o.bbox[3] <= b.bbox[1]:
                 d = b.bbox[1] - o.bbox[3]
-            elif o.bbox[1] >= b.bbox[3]:
+            elif o.bbox[1] >= b.bbox[3] and not (len(re.findall(r"[^\W_]{2,}", b.text)) > 2 and names_the_next(o)):
                 d = o.bbox[1] - b.bbox[3]
             else:
                 continue
