@@ -478,3 +478,13 @@ def test_a_dash_read_as_the_chinese_one_is_a_dash_unless_the_table_is_chinese():
     line = lambda *w: [{"text": " ".join(w)}]
     assert A._table_words(line("Gizmos", "\u4e00", "31")) == ["Gizmos", "-", "31"]
     assert A._table_words(line("\u5229\u6da6", "\u4e00", "31")) == ["\u5229\u6da6", "\u4e00", "31"]
+
+
+def test_a_table_by_credit_rating_says_what_its_rows_are():
+    def said(*labels):
+        rows = [(x, "3", "4") for x in labels]
+        return ["Breakdown by credit rating" in c["text"] for c in _rows_and_tables(_doc(_page(rows)))]
+    assert all(said("AAA", "AA+", "A", "BBB and below", "Not rated"))
+    assert all(said("Aaa", "Aa1", "Baa2", "Caa or lower"))
+    for other in (("A", "B", "C", "D"), ("AAA", "Batteries", "B", "C"), ("Gizmos", "Widgets")):       # answers, battery sizes, things
+        assert not any(said(*other))

@@ -211,6 +211,17 @@ def _introduction(text: str) -> str | None:
     return intro if 0 < len(intro) <= NAME_CHARS else None
 
 
+# the scales of the rating agencies (S&P and Fitch; Moody's): the same letters in every report
+_RATING = re.compile(r"(?:AAA|AA|A|BBB|BB|B|CCC|CC|C|D)[+-]?|(?:Aaa|Aa|A|Baa|Ba|B|Caa|Ca|C)[1-3]?")
+
+
+def _rows_are_ratings(rows: list[D.Row]) -> bool:
+    """Whether a table is broken down by credit rating: the top grade and at least three more of the scale are row names."""
+    said = {m[0] for r in rows if (m := re.match(r"(\S+?)(?: (?:and|or) (?:below|lower|above|higher))?$", D.clean_text(r.label)))
+            and _RATING.fullmatch(m[1])}
+    return len(said) > 3 and bool(said & {"AAA", "Aaa"})
+
+
 def _total_line(t: D.TableData) -> tuple | None:
     """(name, first value) of the total a table ends with."""
     rows = t.readings[t.primary].rows
@@ -292,6 +303,8 @@ def table_chunks(ticket_id, part_id, part_sha, doc: D.Document, page: D.Page,
     # what is known of the column names besides the names themselves
     about = [f[0].upper() + f[1:] for f in flags if f.startswith("column names carried over")
              or f.startswith(("group headings ", "several columns are named")) and "not certain" in f]
+    if _rows_are_ratings(prim.rows):
+        about.append("Breakdown by credit rating: the rows are the credit rating grades, AAA is the highest")
     cols = [_col_name(prim, i) for i in range(len(prim.columns))]
     sel_txt = (f"selected reading: {t.selected}" + (f"; {D.TOTAL_OFF}" if D.TOTAL_OFF in flags else "") if t.selected else
                ("read the same two ways, but a printed total is not the sum of its rows; "
