@@ -434,6 +434,8 @@ def chart_chunk(ticket_id, part_id, part_sha, doc, page, block, heading_chain=No
     nothing = _no_data(page, block)
     apart = "checked" in ch or _stored_apart(page, block)
     status = "its values are stored in a separate entry" if apart else nothing or D.CHART_NOT_READ
+    if status != D.CHART_NOT_READ:
+        ch = dict(ch, status=status, source_status=status)       # the extraction said "not yet read" before the page was checked
     hc = list(heading_chain or [])
     lines = ([("Section: " + " > ".join(hc))] if hc else []) + \
         [f"Chart or image on {_page_ref(page)}, region {ch['region'] if 'region' in ch else '?'}: {status}.",

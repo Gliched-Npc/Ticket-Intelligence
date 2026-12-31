@@ -57,7 +57,7 @@ def test_each_named_part_is_one_entry_with_its_own_points():
 def test_the_picture_itself_says_one_thing_about_what_was_read():
     pic = next(c for c in _chunks(_page(TITLE, *TEXT, NUMBER)) if c.kind == "chart")
     assert "checked, no data: a picture behind the text" in pic.text and "accidents" not in pic.text
-    assert pic.quality_flags == ["no_data"]
+    assert "not yet read" not in str(pic.meta) and pic.meta["chart"]["status"].startswith("checked, no data") and pic.quality_flags == ["no_data"]
 
 
 def test_the_part_goes_on_until_the_next_one_opens():
