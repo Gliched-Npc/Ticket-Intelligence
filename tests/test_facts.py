@@ -315,3 +315,15 @@ FERRY = [("31 March 2031 Company", "(1,250)"), ("31 March 2031 Whole group", "(1
 def test_a_column_name_cut_short_in_the_other_reading_is_no_dispute(columns, values, disputed):
     _, row = _row("c1", "Total equity", FERRY, alt={"label": "Total equity", "columns": columns, "values": values})
     assert F._alternate_disagrees(row, row["meta"]["cells"][1]) is disputed
+
+
+@pytest.mark.parametrize("values, cells, flags, disputed", [
+    (["[no value read]"] * 2, ["2.59", "2.54"], ["every number checked against the print"], False),
+    (["[no value read]"] * 2, ["2.59", "2.54"], [], True),                                            # not checked against the print
+    (["[no value read]"] * 2, ["2.59", None], ["every number checked against the print"], True),      # it could stand in the wrong column
+    (["[no value read]", "2.45"], ["2.59", "2.54"], ["every number checked against the print"], True)])
+def test_a_reading_that_got_nothing_of_a_row_does_not_dispute_it(values, cells, flags, disputed):
+    cols = ["31 March 2031", "31 March 2030"]
+    _, row = _row("c1", "Average time", list(zip(cols, cells)), alt={"label": "Average time 2.59", "columns": cols, "values": values})
+    row["quality_flags"] = flags
+    assert F._alternate_disagrees(row, row["meta"]["cells"][0]) is disputed
