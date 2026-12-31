@@ -56,6 +56,15 @@ def test_the_boxes_of_a_diagram_are_read_one_by_one_row_by_row():
         "Figure 3: Port", "Dock", "Yard", *(l["text"] for l in long), *(l["text"] for l in deep)]
 
 
+def test_a_diagram_whose_boxes_are_already_whole_keeps_its_order():
+    lines = [line(t, x, y) for x, n in ((10, "One"), (300, "Two")) for t, y in (
+        (f"Stage {n}", 10), ("Goods that are", 80), ("still on time", 101), ("and in the yard", 122), ("or in the dock", 143),
+        ("at noon", 164), ("Half of the cost", 230), ("is set aside", 251))]
+    usual = [l["text"] for l in lines_in_order(lines, tiles=True)]
+    assert usual == [l["text"] for l in lines]                   # stage by stage, not the two names first
+    assert [l["text"] for l in lines_in_order(lines, tiles=True, boxes=True)] == usual
+
+
 def test_a_paragraph_found_twice_is_one_region():
     from ticketgate.adapters import _one_box_per_text
     def region(*box, label="text"):

@@ -30,10 +30,11 @@ from ticketgate import side_names as SN
 
 NATIVE_VERSION = "native-text/11"   # 2: XY-cut reading order, embedded figures; 3: sideways pages read as displayed
 MANY_SEGMENTS = 40                  # a low-text page drawing more line segments than this gets a note
-FROZEN_VERSION = "frozen-run/8"   # 2: figure OCR lines kept with boxes (B1); no header promotion (B3); 3: visual.json;
+FROZEN_VERSION = "frozen-run/9"   # 2: figure OCR lines kept with boxes (B1); no header promotion (B3); 3: visual.json;
                                   # 4: tables split at a repeated heading and joined over a page break; 5: row names from the print
                                   # 6: group headings by repeated names, column names carried to the next page; 7: icons take the heading beside them
                                   # 8: a heading names the figure below it, not the one above; all columns of a colour reading
+                                  # 9: the words of a diagram box by box
 
 
 class AdapterError(Exception):
@@ -311,6 +312,10 @@ def lines_in_order(lines: list[dict], tiles: bool = False, boxes: bool = False) 
         for l in lines:
             on = [s for s in stacks if -0.5 * high < l["box"][1] - s[-1]["box"][3] < 0.3 * high and min(l["box"][2], s[-1]["box"][2]) > max(l["box"][0], s[-1]["box"][0])]
             (min(on, key=lambda s: abs(s[-1]["box"][0] + s[-1]["box"][2] - l["box"][0] - l["box"][2])) if on else stacks.append([]) or stacks[-1]).append(l)
+        usual = [id(l) for l in lines_in_order(lines, tiles)] if boxes else []
+        at = {l: i for i, l in enumerate(usual)}
+        if boxes and all(id(l) in at for l in lines) and all(at[id(b)] == at[id(a)] + 1 for s in stacks for a, b in zip(s, s[1:])):
+            return lines_in_order(lines, tiles)      # that order keeps every box whole, and a column of boxes together
         if boxes:
             rows = []
             for s in sorted(stacks, key=lambda s: s[-1]["box"][3] - s[0]["box"][1], reverse=True):      # the tallest box sets the row
