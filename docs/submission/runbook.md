@@ -90,7 +90,8 @@ One command runs everything, from the raw email to the answer pack:
   A run that stops writes `stopped.json` with the stage and reason.
 - Profiles (`config/llm.json`): `testing` (Flash-Lite, then Ollama), `live`
   (Flash 3.6, then Flash-Lite, then Ollama), `live_alt` (Flash 3.8, then
-  Flash-Lite, then Ollama). `--no-fallback` uses only the first model and
+  Flash-Lite, then Ollama), `live_helium` (Helium, then Flash-Lite).
+  `--no-fallback` uses only the first model and
   stops if it fails.
 - `--provider fake` runs the whole chain with no network (deterministic
   answers, for testing the plumbing only).

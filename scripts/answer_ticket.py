@@ -3,7 +3,7 @@
 questions -> evidence -> one answering call -> Python verification -> pack.
 
     python -I scripts/answer_ticket.py --eml <file> --provider <fake|gemini|ollama>
-        [--profile testing|live|live_alt] --questions auto [--user U] [--reuse] [--force]
+        [--profile testing|live|live_alt|live_helium] --questions auto [--user U] [--reuse] [--force]
 
 Stages:
   1. gate        scripts/verify_input.py --persist (scan, intake, lanes). Only a
@@ -482,7 +482,7 @@ def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--eml", required=True)
     ap.add_argument("--provider", required=True, choices=["fake", "gemini", "ollama"])
-    ap.add_argument("--profile", default=None, help="gemini: testing (default) | live | live_alt")
+    ap.add_argument("--profile", default=None, help="gemini: testing (default) | live | live_alt | live_helium")
     ap.add_argument("--questions", default="auto", choices=["auto"])
     ap.add_argument("--user", default="answer-cli")
     ap.add_argument("--database", default=None)
@@ -523,8 +523,8 @@ def main() -> int:
         ap.error("--replay-only needs --reuse and excludes --force")
     profile = {"fake": "fake", "ollama": "ollama"}[args.provider] if args.provider != "gemini" else \
         (args.profile or "testing")
-    if args.provider == "gemini" and profile not in ("testing", "live", "live_alt"):
-        ap.error("--profile must be testing, live or live_alt for gemini")
+    if args.provider == "gemini" and profile not in ("testing", "live", "live_alt", "live_helium"):
+        ap.error("--profile must be testing, live, live_alt or live_helium for gemini")
 
     t_start = time.perf_counter()
     stage_s: dict[str, float] = {}

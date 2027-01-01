@@ -1537,3 +1537,7 @@ Q8 said "physical page 254, printed page 253", but the back page prints no numbe
 on the way to the answer. Such a number (no number found, numbered pages on one side only) is no longer given to the model, confirmed in a claim or listed in
 the sources. Finance: pages 2, 3 and 254. Pages 5, 8, 112 and 113 keep theirs: they do print it, white on red, where OCR missed it.
 A question can still ask for "printed page 253" and gets page 254. Nothing is reloaded: the source of the number was stored already.
+
+### Gemini Helium can be picked (1 January)
+Under Advanced (profile `live_helium`): Helium first, Flash-Lite if it fails. Nothing else uses it and the default stays Flash 3.6.
+Two tiny test calls answered right, in 31 and 35 seconds. 20 free calls a day. Three finance questions were answered with the right main figures, in about 8 minutes. Not tried on pictures, so chart reading goes to Flash-Lite.

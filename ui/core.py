@@ -45,7 +45,7 @@ DEV_PROVIDERS = ("fake",)
 DEV_EMBEDDERS = ("hash",)
 DEFAULTS_PATH = os.path.join(UI_DIR, "defaults.json")
 LLM_CONFIG = os.path.join(PROJECT_ROOT, "config", "llm.json")
-GEMINI_PROFILES = ("testing", "live", "live_alt")
+GEMINI_PROFILES = ("testing", "live", "live_alt", "live_helium")
 FREE_TIER_NOTE = "Free tier: about 20 calls a day on this model. Use Advanced to pick Flash-Lite for testing."
 GEMINI_KEY_MISSING = ("GEMINI_API_KEY is not set (environment or .env): Gemini cannot run, and nothing "
                       "falls back to another provider. Set the key, or pick another provider under Advanced.")

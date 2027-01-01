@@ -167,6 +167,13 @@ def test_gemini_models_come_from_config_and_ollama_is_labelled():
     assert C.provider_label("ollama") == "Ollama (small tickets only)"
 
 
+def test_helium_is_a_choice_and_no_other_run_uses_it():
+    cfg = C.load_json(C.LLM_CONFIG)
+    assert C.gemini_models()["gemini-helium"] == "live_helium"
+    assert C.load_defaults()["model"] != "gemini-helium"
+    assert [p for p, v in cfg["profiles"].items() if "gemini-helium" in v["chain"]] == ["live_helium"]
+
+
 def test_upload_dropdowns_have_no_dev_options_and_the_free_tier_note(env):
     at = goto(login(app()), "Upload")
     assert at.selectbox(key="w_up_provider").options == ["Gemini", "Ollama (small tickets only)"]

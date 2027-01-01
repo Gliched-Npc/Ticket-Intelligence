@@ -281,7 +281,7 @@ def cmd_ask(args) -> dict:
         return {"error": "bad arguments"}
     profile = {"fake": "fake", "ollama": "ollama", "gemini": "testing"}[args.provider]
     if args.provider == "gemini" and args.profile:
-        if args.profile not in ("testing", "live", "live_alt"):
+        if args.profile not in ("testing", "live", "live_alt", "live_helium"):
             return {"error": "bad arguments"}
         profile = args.profile
     conn = connect(args, "worker")
