@@ -1144,7 +1144,8 @@ def test_answer_is_answered_only_when_every_ask_is_supported():
     asks_ok = asks3[:2] + [{"ask_id": "A3", "status": "supported",
                             "claims": [_claim("C2", "staff numbers rose because two depots opened",
                                               text="Staff numbers rose because two depots opened.")]}]
-    (a,) = _verify(pack, prompt, _ans(answer=text, citations=["C1", "C2"], calculations=[calc], asks=asks_ok))
+    told = "The 2031 total is 900, down 20 from 920. Staff numbers rose because two depots opened."
+    (a,) = _verify(pack, prompt, _ans(answer=told, citations=["C1", "C2"], calculations=[calc], asks=asks_ok))
     assert a["status"] == "answered" and a["unsupported_asks"] == [], a["flags"]
 
 

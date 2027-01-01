@@ -1808,7 +1808,8 @@ def annotate_chunks(chunks: dict, issues: list[dict]) -> dict:
     for cid, iss in idx.items():
         if cid in out:
             c = out[cid]
-            out[cid] = dict(c, meta=dict(c["meta"], quality_issues=[issue_line(i) for i in iss]))
+            out[cid] = dict(c, meta=dict(c["meta"], quality_issues=[issue_line(i) for i in iss],
+                                           contradictions=[i["summary"] for i in contradictions(iss)]))
     return out
 
 

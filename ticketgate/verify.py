@@ -50,6 +50,7 @@ from ticketgate import completeness as CP
 from ticketgate import docmodel as D
 from ticketgate import ragstore as R
 from ticketgate import rowgroup as RG
+from ticketgate import told as T
 from ticketgate.lanes import FLAG_PREFIX as AMBER_FLAG_PREFIX
 
 FLAG_LOW_CONF = "low-confidence source reading"
@@ -74,6 +75,9 @@ FLAG_NO_CLAIM = "no claim could be verified against its quote: downgraded to abs
 FLAG_DASH = "a cell printed as a dash or left empty is stated as a number or zero"
 FLAG_CONFLICT = "source conflict reported"
 FLAG_LIST = "a list in the answer is not the list in the evidence"
+FLAG_GAP = "a discrepancy our own check found is not in the answer"
+FLAG_LEFT_OUT = "the answer text says nothing on this part"
+FLAG_OWNER = "the answer does not say whose figure this is"
 FLAG_UNREPORTED_CONFLICT = "possible source conflict not reported by the model"
 WITHHELD = "[withheld: it contained internal system details]"
 KIND_CHART_READING = "chart_reading"
@@ -2618,6 +2622,18 @@ def verify_answers(obj: dict, pack: A.Pack, prompt: str, *, reduced: set, fallba
             k = next(k for k in a["asks"] if k["ask_id"] == aid)
             if k["status"] == "supported":
                 k["status"] = "partly"
+        # 3e. what the text tells the reader: discrepancies, parts it skips, whose figure it gives
+        gap_notes, says_none, owners, skipped = [], False, [], []
+        if a["status"] != "abstain":
+            gap_ask, gap_notes, says_none = T.gaps(a["asks"], a["answer"], pack.chunks.values(),
+                                                   [c for c in cited_chunks.values() if c is not None])
+            skipped = T.left_out(a["asks"], a["answer"], q["quote"])
+            owners = T.unnamed_owner(a["asks"], a["answer"], q["quote"], ctx.chunk_of, pack.chunks)
+            flags += [f"{FLAG_GAP}: {gap_ask}: {x}" for x in gap_notes] + [f"{FLAG_LEFT_OUT}: {x}" for x in skipped]
+            flags += [f"{FLAG_OWNER}: {n} is from a section about {who} (page {page})" for n, who, page in owners]
+            for k in a["asks"]:
+                if k["status"] == "supported" and (k["ask_id"] in skipped or gap_notes and k["ask_id"] == gap_ask):
+                    k["status"] = "partly"
         a["conflicts"], conf_flags, _ = check_conflicts(a, ctx)
         flags += conf_flags
         unreported = unreported_conflicts(a, ctx)
@@ -2851,7 +2867,8 @@ def verify_answers(obj: dict, pack: A.Pack, prompt: str, *, reduced: set, fallba
         a["repair_candidates"] = repair_cands
         a["problems"] = _dedup_strs([rc["detail"] for rc in repair_cands])
         # the final text lists the asks the evidence does not support (A2)
-        a["unsupported_asks"] = [{"ask_id": k["ask_id"], "ask": k["ask"], "status": k["status"]}
+        a["unsupported_asks"] = [{"ask_id": k["ask_id"], "ask": k["ask"], "status": k["status"],
+                                  **({"left_out": True} if k["ask_id"] in skipped else {})}
                                  for k in a["asks"] if k["status"] != "supported"]
         if a["answer"] and a["status"] != "abstain":
             for end, size in reversed(sizes):        # "£3,922" -> "£3,922 thousand"; answer_model_text stays as written
@@ -2864,9 +2881,18 @@ def verify_answers(obj: dict, pack: A.Pack, prompt: str, *, reduced: set, fallba
             a["answer"] = "Careful about plus and minus: " + "; ".join(_dedup_strs(
                 [f'"{row}" is printed as {raw}, which is a minus amount' for _, raw, row in no_minus]
                 + [f"{x} is written as a minus below, but the source prints it without one" for x in too_many])) + ".\n\n" + a["answer"]
+        if a["answer"] and a["status"] != "abstain":
+            if gap_notes:
+                a["answer"] += "\n\nAlso found by our own check of the tables used: " + "; ".join(gap_notes) + "."
+            elif says_none:
+                a["answer"] += "\n\nAbout discrepancies: none were found in the pages checked. This does not show that there are none."
+            if owners:
+                a["answer"] += "\n\nWhose figures: " + "; ".join(
+                    f"{n} is from a section about {who} (page {page}), which the text above does not say" for n, who, page in owners) + "."
         if a["answer"] and a["unsupported_asks"] and a["status"] != "abstain":
             a["answer"] += "\n\nNot supported by the cited evidence: " + "; ".join(
-                f"{k['ask_id']} {k['ask']}" + (" (only partly)" if k["status"] == "partly" else "")
+                f"{k['ask_id']} {k['ask']}" + (" (not dealt with in the text above)" if "left_out" in k else
+                                              " (only partly)" if k["status"] == "partly" else "")
                 for k in a["unsupported_asks"]) + "."
         if q["qid"] in reduced:
             flags.append(FLAG_REDUCED)
@@ -2972,6 +2998,15 @@ def _build_repair_candidates(a: dict, calcs: list[dict], dv: list[str], flags: l
         if f.startswith(FLAG_LIST):
             cands.append({"category": "incomplete_list", "ask_id": None, "citation": None, "detail": f,
                           "hint": "give every item of the stored list and no other, each with its claim"})
+        if f.startswith(FLAG_GAP):
+            cands.append({"category": "unreported_discrepancy", "ask_id": None, "citation": None, "detail": f,
+                          "hint": "give it in the answer with both amounts and the page, as a claim"})
+        if f.startswith(FLAG_LEFT_OUT):
+            cands.append({"category": "missing_ask", "ask_id": f.rsplit(": ", 1)[1], "citation": None, "detail": f,
+                          "hint": "say in the answer text what was found on this part"})
+        if f.startswith(FLAG_OWNER):
+            cands.append({"category": "unnamed_owner", "ask_id": None, "citation": None, "detail": f,
+                          "hint": "say whose figure it is; for the group give the figure of the group's own table"})
         if f.startswith(f"{WRONG_CURRENCY}: the answer states"):
             cands.append({"category": "wrong_currency", "ask_id": None, "citation": None, "detail": f,
                           "hint": "write the amount with the currency and size its source states"})
