@@ -759,6 +759,26 @@ def test_verify_repair_skips_leak_and_intentional_abstain():
     }) == []
 
 
+def test_a_correction_must_not_bring_a_wrong_amount_of_its_own():
+    V = answering.V
+
+    def a(answer, flags=(), unsupported=(), results=(), status="partly"):
+        return {"status": status, "model_status": status, "answer": answer, "flags": list(flags), "asks": [], "conflicts": [],
+                "numbers_unsupported": list(unsupported),
+                "calculations": [{"description": "c", "problems": [], "matches_model": ok, "model_result": "1", "python_result": "2"}
+                                 for ok in results], "repair_candidates": ["quote missing"] * 9 if not flags and not unsupported else []}
+    first = a("Beds rose to 420, a change of (35).")
+    sign = f"{V.WRONG_SIGN}: the answer states 35 but \"Change\" is printed as (35)"
+    owner = f"{V.FLAG_OWNER}: 420 is from a section about NTH (page 4)"
+    assert answering._takes_repair(first, a("Beds rose to 420."))
+    assert not answering._takes_repair(first, a("Beds rose to 430.", unsupported=["430"]))
+    assert not answering._takes_repair(first, a("Beds rose to 420, a change of 35.", [sign]))     # the minus is lost now
+    assert not answering._takes_repair(first, a("Beds rose to 420.", results=[False]))
+    assert answering._takes_repair(first, a("Beds rose to 420, a change of (35).", [owner]))      # said before, only seen now
+    assert answering._takes_repair(a("It is 430.", unsupported=["430", "9"]), a("It is 430.", unsupported=["430"]))
+    assert not answering._takes_repair(first, dict(a("", unsupported=["9"]), status="abstain", model_status="partly"))
+
+
 def test_lazy_worker_warm_initializes_once():
     import importlib.util
     import os

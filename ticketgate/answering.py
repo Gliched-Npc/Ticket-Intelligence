@@ -266,6 +266,30 @@ def _instructions_for(instructions: list[dict], qs: list[dict]) -> list[dict]:
             if "ALL" in k["applies_to"] or not k["applies_to"] or any(qid in qids for qid in k["applies_to"])]
 
 
+def _amounts(text: str) -> set[tuple]:
+    return {(n["value"], n["neg"]) for n in V.numbers_in(text) if n["value"] is not None}
+
+
+def _wrong_amounts(a: dict) -> set[tuple]:
+    """The amounts of the answer our checks doubt: in no source, or with a wrong sign, size, currency or owner."""
+    told = [f"{x}: the answer " for x in (V.WRONG_SIGN, V.ADDED_MINUS, V.WRONG_CURRENCY)] + [f"{V.FLAG_OWNER}: "]
+    said = [f[len(x):] for f in a["flags"] for x in told if f.startswith(x)] + list(a["numbers_unsupported"])
+    return {(n["value"], n["neg"]) for s in said for n in V.numbers_in(s)[:1] if n["value"] is not None}
+
+
+def _wrong_results(a: dict) -> int:
+    return sum(c["matches_model"] is False for c in a["calculations"]) + sum("(sign differs)" in f for f in a["flags"])
+
+
+def _takes_repair(old: dict, new: dict) -> bool:
+    """A corrected answer replaces the first one only when it has no more problems, no more wrong results and brings
+    no doubted amount of its own. One the first answer states too is not new: with better proof a check only sees it now."""
+    n = len(_actionable_verify_problems(new))
+    return n <= len(_actionable_verify_problems(old)) and _wrong_results(new) <= _wrong_results(old) \
+        and _wrong_amounts(new) <= _amounts(old["answer"]) | _wrong_amounts(old) \
+        and not (old["status"] != "abstain" and new["status"] == "abstain" and n > 0)
+
+
 def _actionable_verify_problems(a: dict) -> list[str]:
     if any(f.startswith(V.FLAG_LEAK) for f in a["flags"]):
         return []
@@ -700,9 +724,7 @@ def run(*, conn, user_id: str, ticket_id: str, retriever, client: L.LLMClient,
                     old = verified_by_qid[qid]
                     if any(f.startswith(V.FLAG_LEAK) for f in ra["flags"]):
                         continue
-                    old_n = len(_actionable_verify_problems(old))
-                    new_n = len(_actionable_verify_problems(ra))
-                    if new_n <= old_n and not (old["status"] != "abstain" and ra["status"] == "abstain" and new_n > 0):
+                    if _takes_repair(old, ra):
                         verified_by_qid[qid] = ra
                         pack.kept[qid] = list(repair_pack.kept[qid])
         except L.AllModelsFailed as exc:
