@@ -63,3 +63,14 @@ def test_a_sum_along_a_row_is_no_list_of_parts(text, along):
 
 def test_the_reader_is_not_told_that_the_document_says_it():
     assert "our own check" in QI.CLASS_TEXT["source_inconsistency"] and "itself states" not in QI.CLASS_TEXT["source_inconsistency"]
+
+
+@pytest.mark.parametrize("source, conflict", [
+    ("The amount relating to the QPA is a net asset of £118m. (2031: net asset of £117m).", False),
+    ("The amount relating to the pier is a net asset of £118m. (2031: net asset of £117m).", True),         # no other body named
+])
+def test_a_quote_that_leaves_out_the_owner_is_read_where_it_stands(source, conflict):
+    other = "The ferry scheme is a net asset of £5m (2031: net asset of £5m)."
+    quote = "(2031: net asset of £117m)."
+    a, _ = _run([_chunk("C1", source), _chunk("C2", other)], _claim("C1", quote, "In 2031 it was £117m.", "£117m", period="2031"))
+    assert bool([f for f in a["flags"] if f.startswith(V.FLAG_UNREPORTED_CONFLICT)]) is conflict, a["flags"]

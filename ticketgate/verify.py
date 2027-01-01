@@ -2327,6 +2327,9 @@ def unreported_conflicts(a: dict, ctx: _Ctx) -> list[str]:
             src_unit = unit_scale(_unit_of(src_ch)) if src_ch is not None else None
             q_raw = norm_quote(cl["quote"])
             q_masked = mask_non_quantities(q_raw)[0]
+            src_full = norm_quote(ctx.text_of(src_label) or "")
+            # a quote may leave out whose amount it is: read it where it stands, if it stands there once
+            said_in, said_at = (src_full, src_full.index(q_raw)) if q_raw and src_full.count(q_raw) == 1 else (q_raw, 0)
 
             # Path A: prose lead-words match (preserved & enhanced with masking + scale normalization)
             if _is_prose_item(src_ch):
@@ -2364,7 +2367,7 @@ def unreported_conflicts(a: dict, ctx: _Ctx) -> list[str]:
                                 continue
                             src_ctx = _window(q_raw, n["start"], n["end"])
                             other_ctx = _window(other_norm, m.start("v"), m.end("v"))
-                            if _not_comparable(src_ctx, other_ctx) or _bodies(_whole_sentence(q_raw, n["start"])) \
+                            if _not_comparable(src_ctx, other_ctx) or _bodies(_whole_sentence(said_in, said_at + n["start"])) \
                                     != _bodies(_whole_sentence(other_norm, m.start("v"))):
                                 continue
                             key = (src_label, n["value"], other_lab, o["value"])
@@ -2445,9 +2448,11 @@ def unreported_conflicts(a: dict, ctx: _Ctx) -> list[str]:
             src_col = (r["cell"]["column"] if "cell" in r and "column" in r["cell"] else cl["column_header"] or "") if in_table else ""
             src_said = _whole_sentence(q_raw, src_at[0]) if not in_table else ""
             src_bodies = _bodies(src_row, src_col, *_headings(src_ch)) if in_table else _bodies(src_said)
+            # the source names an owner the quote leaves out: what the amount may be compared with is not known
+            owner_left_out = not in_table and not src_bodies and _bodies(_whole_sentence(said_in, said_at + src_at[0]))
 
             def same_thing(name: str, col: str, bodies: set, other_table: bool) -> bool:
-                if not _same_name(src_name, name, not (in_table and other_table)) or bodies != src_bodies \
+                if owner_left_out or not _same_name(src_name, name, not (in_table and other_table)) or bodies != src_bodies \
                         or set(_PER.findall(f"{src_name} {src_col}".casefold())) != set(_PER.findall(f"{name} {col}".casefold())):
                     return False
                 if in_table and other_table:
