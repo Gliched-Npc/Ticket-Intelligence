@@ -13,6 +13,7 @@ import json
 import math
 import re
 import time
+from collections import Counter
 
 from ticketgate import answer as A
 from ticketgate import asked as K
@@ -71,6 +72,8 @@ def _restore(pack: A.Pack, meta: dict) -> str:
 
 
 ASK_EXTRA = 3        # best hits of each ask added after the whole question's evidence
+MANY_ASKS = 4        # a question with this many asks to search for is a broad one ...
+MANY_EXTRA = 5       # ... and gets this many hits per ask; with 3, evidence that came 4th was missed
 
 
 def merge_ranked(lists: list[list[str]], k: int, per_ask: int = ASK_EXTRA) -> list[str]:
@@ -84,6 +87,20 @@ def merge_ranked(lists: list[list[str]], k: int, per_ask: int = ASK_EXTRA) -> li
             if c not in out:
                 out.append(c)
     return out
+
+
+def whole_tables(hits: list[dict]) -> list[str]:
+    """The tables the search added whole because one of their rows was found. They stand last in its list, so a cut
+    at the best hits would always drop them."""
+    return [h["chunk_id"] for h in hits if "expanded" in h["scores"] and h["scores"]["expanded"] == "parent_table"]
+
+
+def other_tables(ids: list[str], chunks: dict) -> list[str]:
+    """The tables not in ids of each page that ids hold two or more pieces of: the tables of one page mostly belong to
+    one subject, and which of them ranks well changes with small changes in the wording of a question."""
+    def page(c): return c["part_id"], c["page_physical"]
+    found = Counter(page(chunks[c]) for c in ids if c in chunks and chunks[c]["page_physical"] is not None)
+    return [cid for cid, c in chunks.items() if c["kind"] == "table" and cid not in ids and found[page(c)] >= 2]
 
 
 def ask_queries(q: dict) -> list[tuple[dict, list[str]]]:
@@ -437,7 +454,7 @@ def run(*, conn, user_id: str, ticket_id: str, retriever, client: L.LLMClient,
     ranked, retrieval = {}, {}
     for qid, h in db_hits.items():
         ranked[qid] = [h["chunk_id"]]
-        retrieval[qid] = {"mode": "database", "evidence": [h["chunk_id"]], "asks": {}, "footnotes_added": [],
+        retrieval[qid] = {"mode": "database", "evidence": [h["chunk_id"]], "asks": {}, "tables_added": [], "footnotes_added": [],
                           "named_figures_added": [], "top_weak": False, "weak_reason": None, "rounds": 0,
                           "rerank": None, "timings_ms": {}, "round_log": [], "hits": [],
                           "database_cell": _database_cell(h)}
@@ -445,22 +462,26 @@ def run(*, conn, user_id: str, ticket_id: str, retriever, client: L.LLMClient,
     for q in rag_qs:
         r = _retrieve(retriever, q["quote"])
         ids = [h["chunk_id"] for h in r["hits"] if h["kind"] != "email_message"][:evidence_k]
-        ask_recs = {}
+        ask_recs, tables = {}, whole_tables(r["hits"])
         asks = ask_queries(q) if retrieval_mode == "question+asks" else []
         if asks:
-            lists = [ids]
+            lists, per_ask = [ids], MANY_EXTRA if len(asks) >= MANY_ASKS else ASK_EXTRA
             for k, queries in asks:
                 for i, query in enumerate(queries):
                     rk = _retrieve(retriever, query)
                     lk = [h["chunk_id"] for h in rk["hits"] if h["kind"] != "email_message"][:evidence_k]
                     lists.append(lk)
+                    tables += whole_tables(rk["hits"])
                     rec = {"query": query, "top_weak": rk["top_weak"],
                            "weak_reason": rk["weak_reason"] if "weak_reason" in rk else None, "hits": lk}
                     if i == 0:
                         ask_recs[k["ask_id"]] = rec
                     else:
                         ask_recs[k["ask_id"]]["own_words"] = rec
-            ids = merge_ranked(lists, evidence_k)
+            ids = merge_ranked(lists, evidence_k, per_ask)
+            tables += other_tables(list(dict.fromkeys(ids + tables)), chunks)
+        tables = [c for c in dict.fromkeys(tables) if c not in ids] if retrieval_mode == "question+asks" else []
+        ids = ids + tables
         notes = footnotes_for(ids, chunks) if retrieval_mode == "question+asks" else []
         figs = named_figures(q["quote"], chunks, ids + notes) if retrieval_mode == "question+asks" else []
         pages = named_pages(q["quote"], chunks, figs + ids + notes) if retrieval_mode == "question+asks" else []
@@ -471,7 +492,7 @@ def run(*, conn, user_id: str, ticket_id: str, retriever, client: L.LLMClient,
         rows = [c for c in dict.fromkeys(rows) if c not in ids]
         ids = ids + rows
         ranked[q["qid"]] = ids
-        retrieval[q["qid"]] = {"mode": retrieval_mode, "evidence": ids, "asks": ask_recs, "footnotes_added": notes, "named_figures_added": figs, "named_pages_added": pages,
+        retrieval[q["qid"]] = {"mode": retrieval_mode, "evidence": ids, "asks": ask_recs, "tables_added": tables, "footnotes_added": notes, "named_figures_added": figs, "named_pages_added": pages,
                                "named_rows_added": rows, "top_weak": r["top_weak"], "weak_reason": r["weak_reason"] if "weak_reason" in r else None,
                                "rounds": len(r["rounds"]),
                                "rerank": r["rerank"], "timings_ms": r["timings_ms"],
