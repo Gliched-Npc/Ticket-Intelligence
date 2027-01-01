@@ -29,6 +29,11 @@ _COMMON = frozenset("about above after also amount amounts annex been before bet
                     "where which with year years".split())
 
 
+# the differences that a note on a row of two tables gives
+_TWO_TABLES = "two tables that do not agree: "
+_DIFFERENCE = re.compile(r"' is (\S+) on .*? and (\S+) on ")
+
+
 def _numbers(text: str) -> set:
     from ticketgate import verify as V
     return {n["value"] for n in V.numbers_in(V.mask_non_quantities(V.norm_quote(text or ""))[0]) if n["value"] is not None}
@@ -39,8 +44,11 @@ def _stems(text: str) -> set[str]:
 
 
 def _two_amounts(note: str) -> set:
-    """The two amounts a note says do not agree: the first one it gives as printed or stated, and its last."""
+    """The amounts a note says do not agree: the first one it gives as printed or stated, and its last."""
     from ticketgate import verify as V
+    if _TWO_TABLES in note:                           # every one of them: two alone can stand in a sum of the answer
+        rest = note.split(_TWO_TABLES, 1)[1]
+        return _numbers(" ; ".join(x for pair in _DIFFERENCE.findall(rest) for x in pair) or rest.split(" a minus on ")[0])
     said = re.split(r"\b(?:printed|stated)\s+as\b", note, maxsplit=1)[-1]
     ns = [n["value"] for n in V.numbers_in(V.mask_non_quantities(V.norm_quote(said))[0]) if n["value"] is not None]
     return {ns[0], ns[-1]} if ns else set()

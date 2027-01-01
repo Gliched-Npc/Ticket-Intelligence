@@ -933,6 +933,73 @@ def conflicts(fs: list[dict], *, similar=None) -> list[dict]:
     return out
 
 
+def repeated_row_issues(chunks: list[dict]) -> list[dict]:
+    """A row that two tables print, where an amount of it differs, or has a minus in one of them only. The names, years
+    and columns have to match, the tables need the same title (one may say more), and the rows already share an amount:
+    the same words alone often stand for two things. An amount found in another row of the same column of the other
+    table is split up differently there and is no contradiction."""
+    marked = D.group_tables({c["chunk_id"]: c for c in chunks})
+    rows, columns = [], {}
+    for c in chunks:
+        m = c["meta"]
+        name = V._name_stems(m["row_label"]) if c["kind"] == "table_row" and "cells" in m else None
+        if not name:
+            continue
+        cells, t_unit = [], V.unit_scale(m["unit_raw"] if "unit_raw" in m else None)
+        for i, x in enumerate(m["cells"]):
+            if x["value"] is None or not x["raw"]:
+                continue
+            col, title = x["column"] or "", (m["title"] if "title" in m else None) or ""
+            unit = V._printed_unit(x["raw"], col, m["row_label"], c) or t_unit
+            value, factor = Decimal(str(x["value"])), unit[1] if unit else Decimal(1)
+            cell = {"i": i, "raw": x["raw"].strip(), "column": col, "base": abs(value) * factor, "minus": value < 0,
+                    "quantum": Decimal(1).scaleb(-_places(x["raw"])) * factor, "dim": unit[0] if unit else None,
+                    "periods": {p for _, _, p in periods_in(col)} or {p for _, _, p in periods_in(title)},
+                    "scope": set(re.findall(r"[a-z]{3,}", col.casefold())) - {"total"} - set(_MONTHS),
+                    "telling": len(re.sub(r"\D", "", x["raw"]).strip("0")) >= 3}     # 10 or 5.0 is shared by chance
+            cells.append(cell)
+            columns.setdefault((m["table_chunk_id"], col), []).append((c["chunk_id"], cell["base"]))
+        rows.append((c, name, cells, title_of(c), V._bodies(m["row_label"], *V._headings(c)), D.covers_group(c, marked)))
+
+    def elsewhere(x: dict, other: dict, y: dict) -> bool:
+        return any(cid != other["chunk_id"] and v == x["base"] for cid, v in columns[(other["meta"]["table_chunk_id"], y["column"])])
+
+    rows.sort(key=lambda r: r[0]["page_physical"] or 0)
+    out = []
+    for n, (a, name_a, cells_a, title_a, *about_a) in enumerate(rows):
+        for b, name_b, cells_b, title_b, *about_b in rows[n + 1:]:
+            ka, kb = a["meta"]["table_key"], b["meta"]["table_key"]
+            if len(name_a & name_b) < 0.75 * len(name_a | name_b) or about_a != about_b \
+                    or a["part_id"] == b["part_id"] and ka[:10] == kb[:10] \
+                    or not (title_a and title_b and (title_a <= title_b or title_b <= title_a)):
+                continue
+            shared = [(x, y) for x in cells_a for y in cells_b if x["telling"] and x["base"] == y["base"] and x["dim"] == y["dim"]]
+            pairs = [(x, y) for x in cells_a for y in cells_b
+                     if x["dim"] == y["dim"] and x["periods"] and x["periods"] == y["periods"]]
+            differ = [(x, y) for x, y in pairs if shared and x["scope"] == y["scope"]
+                      and abs(x["base"] - y["base"]) > max(x["quantum"], y["quantum"]) / 2
+                      and not elsewhere(x, b, y) and not elsewhere(y, a, x)]
+            # all amounts the other way round is a way of showing them; one of several is not
+            steady = any(x["minus"] == y["minus"] for x, y in shared)
+            signs = [(x, y) for x, y in pairs if steady and (x, y) in shared and x["minus"] != y["minus"]]
+            if not differ and not signs:
+                continue
+            pa, pb = where(_location(a)), where(_location(b))
+            said = [f"'{x['column']}' is {x['raw']} on {pa} and {y['raw']} on {pb}" for x, y in differ]
+            for minus, page, other in ((True, pa, pb), (False, pb, pa)):
+                if got := [(x if minus else y)["raw"] for x, y in signs if x["minus"] is minus]:
+                    said.append(f"{' and '.join(dict.fromkeys(got))} {'has' if len(set(got)) == 1 else 'have'} a minus on {page}, not on {other}")
+            out.append(issue("conflict", f"'{a['meta']['row_label']}' is printed in two tables that do not agree: " + "; ".join(said),
+                             [_cell_ev(r, cell["i"], f"{r['meta']['row_label']} | {cell['column']}")
+                              for x, y in [*differ, *signs] for r, cell in ((a, x), (b, y))],
+                             details={"two_tables": True}))
+    return out
+
+
+def title_of(c: dict) -> set[str]:
+    return V._name_stems(c["meta"]["title"] if "title" in c["meta"] else None)
+
+
 # ---------------------------------------------------------------------------
 # Step 3: arithmetic, calculations, units, dates, references, missing
 # ---------------------------------------------------------------------------
@@ -1574,7 +1641,7 @@ def validate(chunks: list[dict], chart_readings: list[tuple[dict, dict]] | None 
     # a table joined over pages holds the rows of its parts again: they are checked there
     chunks = [c for c in chunks if "joined_from" not in c["meta"]]
     fs = facts(chunks, chart_readings)
-    iss = (conflicts(fs, similar=similar) + calculation_issues(fs) + unit_issues(fs)
+    iss = (conflicts(fs, similar=similar) + repeated_row_issues(chunks) + calculation_issues(fs) + unit_issues(fs)
            + arithmetic_issues(chunks) + date_issues(chunks) + reference_issues(chunks)
            + missing_issues(chunks, chart_readings) + coverage_issues(chunks))
     uniq: dict = {}
@@ -1631,13 +1698,22 @@ def _has_value(text: str, raw: str) -> bool | None:
     return any(g["value"] == w["value"] for g in got)
 
 
-def _spot_outcome(readings: list[dict], raw: str) -> str:
-    """same / differs / uncertain for one spot from its readers' texts."""
+def _same_sign(text: str, raw: str) -> bool:
+    """Is the amount printed with a minus or brackets in the text as it is in raw?"""
+    size = re.search(r"\d[\d,.]*", raw)[0]
+    found = re.findall(rf"([(\-−–])?\s?[£$€]?(?<![\d,.]){re.escape(size)}(?![\d,.]*\d)", text)
+    return any(bool(f) == bool(re.match(r"\s*[(\-−–]", raw)) for f in found)
+
+
+def _spot_outcome(readings: list[dict], raw: str, signed: bool = False) -> str:
+    """same / differs / uncertain for one spot from its readers' texts. signed: its minus has to be the same too."""
     verdicts = []
     for r in readings:
         if "error" in r and r["error"]:
             continue
         v = _has_value(r["text"], raw)
+        if v and signed:
+            v = _same_sign(r["text"], raw)
         if v is not None:
             verdicts.append(v)
     if not verdicts:
@@ -1671,7 +1747,7 @@ def classify(issues: list[dict], results: dict) -> dict:
         for k, e in enumerate(i["evidence"]):
             key = f"{i['key']}:{k}"
             rs = results[key] if key in results else []
-            out = _spot_outcome(rs, e["raw"]) if e["raw"] else "uncertain"
+            out = _spot_outcome(rs, e["raw"], "two_tables" in i["details"]) if e["raw"] else "uncertain"
             spots.append(out)
             i["readings"].append({"spot": k, "stored": e["raw"], "outcome": out,
                                   "reads": [dict(r) for r in rs] or [{"reader": None, "error": "not re-read"}]})
@@ -1792,7 +1868,7 @@ def chunk_index(issues: list[dict], chunks: dict) -> dict:
     for i in issues:
         ids = set(i["chunk_ids"])
         tables = {table_of[x] for x in ids if x in table_of}
-        if i["type"] in ("arithmetic", "missing", "ambiguous"):
+        if i["type"] in ("arithmetic", "missing", "ambiguous") or "two_tables" in i["details"]:
             ids |= {cid for cid, t in table_of.items() if t in tables}
         for cid in ids:
             out.setdefault(cid, []).append(i)
