@@ -86,6 +86,22 @@ def merge_ranked(lists: list[list[str]], k: int, per_ask: int = ASK_EXTRA) -> li
     return out
 
 
+def ask_queries(q: dict) -> list[tuple[dict, list[str]]]:
+    """What to search for each deliverable ask of a question with two or more: the ask written out in full, then its
+    own words, which alone can lose the topic. Nothing for an ask that only says how to present the answer (search "")."""
+    whole = q["quote"].strip()
+    asks = [k for k in (q["asks"] if "asks" in q else [])
+            if k["kind"] == "deliverable" and k["quote"].strip() and k["quote"].strip() != whole]
+    if len(asks) < 2:
+        return []
+    out = []
+    for k in asks:
+        full = k["search"] if "search" in k else None
+        if full != "":
+            out.append((k, [x for x in dict.fromkeys([full, k["quote"]]) if x and x.strip() != whole]))
+    return out
+
+
 _SUPERSCRIPT = {"¹": "1", "²": "2", "³": "3", "⁴": "4", "⁵": "5", "⁶": "6", "⁷": "7", "⁸": "8", "⁹": "9", "⁰": "0"}
 _FOOTNOTE_START = re.compile(r"^\s*(\d{1,3})\s+[A-Z]")
 
@@ -414,13 +430,8 @@ def run(*, conn, user_id: str, ticket_id: str, retriever, client: L.LLMClient,
         for q in rag_qs:
             if q["quote"] not in batch_q:
                 batch_q.append(q["quote"])
-            if retrieval_mode == "question+asks" and "asks" in q:
-                asks = [k for k in q["asks"] if k["kind"] == "deliverable" and k["quote"].strip()
-                        and k["quote"].strip() != q["quote"].strip()]
-                if len(asks) >= 2:
-                    for k in asks:
-                        if k["quote"] not in batch_q:
-                            batch_q.append(k["quote"])
+            if retrieval_mode == "question+asks":
+                batch_q += [x for x in dict.fromkeys(x for _, xs in ask_queries(q) for x in xs) if x not in batch_q]
         if batch_q:
             retriever.embed_texts(batch_q)
     ranked, retrieval = {}, {}
@@ -435,16 +446,20 @@ def run(*, conn, user_id: str, ticket_id: str, retriever, client: L.LLMClient,
         r = _retrieve(retriever, q["quote"])
         ids = [h["chunk_id"] for h in r["hits"] if h["kind"] != "email_message"][:evidence_k]
         ask_recs = {}
-        asks = [k for k in q["asks"] if k["kind"] == "deliverable" and k["quote"].strip()
-                and k["quote"].strip() != q["quote"].strip()] if "asks" in q else []
-        if retrieval_mode == "question+asks" and len(asks) >= 2:
+        asks = ask_queries(q) if retrieval_mode == "question+asks" else []
+        if asks:
             lists = [ids]
-            for k in asks:
-                rk = _retrieve(retriever, k["quote"])
-                lk = [h["chunk_id"] for h in rk["hits"] if h["kind"] != "email_message"][:evidence_k]
-                lists.append(lk)
-                ask_recs[k["ask_id"]] = {"query": k["quote"], "top_weak": rk["top_weak"],
-                                         "weak_reason": rk["weak_reason"] if "weak_reason" in rk else None, "hits": lk}
+            for k, queries in asks:
+                for i, query in enumerate(queries):
+                    rk = _retrieve(retriever, query)
+                    lk = [h["chunk_id"] for h in rk["hits"] if h["kind"] != "email_message"][:evidence_k]
+                    lists.append(lk)
+                    rec = {"query": query, "top_weak": rk["top_weak"],
+                           "weak_reason": rk["weak_reason"] if "weak_reason" in rk else None, "hits": lk}
+                    if i == 0:
+                        ask_recs[k["ask_id"]] = rec
+                    else:
+                        ask_recs[k["ask_id"]]["own_words"] = rec
             ids = merge_ranked(lists, evidence_k)
         notes = footnotes_for(ids, chunks) if retrieval_mode == "question+asks" else []
         figs = named_figures(q["quote"], chunks, ids + notes) if retrieval_mode == "question+asks" else []
@@ -876,8 +891,8 @@ def _parse_extract(text: str, thread, unlisted: bool = False):
         obj = A.parse_json(text)
     except (json.JSONDecodeError, ValueError) as exc:
         return A.Extraction(A.typed_questions([], thread), [], []), f"output is not JSON ({exc})"
-    # the other row names only help the search: missing or malformed ones are no reason to ask again
-    errs = [e for e in A.schema_errors(obj, A.EXTRACT_SCHEMA) if ".names" not in e]
+    # the other row names and the full wording of an ask only help the search: missing or malformed ones are no reason to ask again
+    errs = [e for e in A.schema_errors(obj, A.EXTRACT_SCHEMA) if ".names" not in e and ".search" not in e]
     ext = A.validate_extraction(obj, thread)
     if errs:
         ext.problems = errs[:20] + ext.problems

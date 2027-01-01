@@ -367,3 +367,26 @@ def test_a_conflict_is_confirmed_only_when_both_values_are_named_alike():
     hits = [f for f in out["flags"] if f.startswith(V.FLAG_UNREPORTED_CONFLICT)]
     assert hits and not any(h.endswith(V.CONFIRMED_CONFLICT) for h in hits), out["flags"]
     assert out["status"] == "answered"
+
+
+def test_each_part_is_searched_in_full_and_presentation_parts_are_not():
+    from ticketgate import answering
+    whole = "Compare the fleet costs of Alder Trust for 2031; identify any gaps and give page references."
+    asks = [{"ask_id": "A1", "quote": "Compare the fleet costs of Alder Trust for 2031", "ask": "compare",
+             "search": "Compare the fleet costs  of Alder Trust for 2031", "kind": "deliverable"},
+            {"ask_id": "A2", "quote": "identify any gaps", "ask": "identify gaps",
+             "search": "What gaps are there in the fleet costs of Alder Trust for 2031?", "kind": "deliverable"},
+            {"ask_id": "A3", "quote": "give page references", "ask": "give pages", "search": "", "kind": "deliverable"}]
+    got, errs = A.validate_asks(asks, whole)
+    assert not errs and [k["ask_id"] for k in got] == ["A1", "A2", "A3"]          # every part is still answered
+    queries = {k["ask_id"]: xs for k, xs in answering.ask_queries({"quote": whole, "asks": got})}
+    assert queries == {"A1": ["Compare the fleet costs of Alder Trust for 2031"],
+                       "A2": ["What gaps are there in the fleet costs of Alder Trust for 2031?", "identify any gaps"]}
+    # a reply without the full wording: the part's own words, as before
+    got, errs = A.validate_asks([{x: v for x, v in k.items() if x != "search"} for k in asks], whole)
+    assert not errs and [xs for _, xs in answering.ask_queries({"quote": whole, "asks": got})] == [[k["quote"]] for k in asks]
+
+
+def test_a_part_split_by_python_keeps_the_full_wording():
+    k = {"ask_id": "A1", "quote": "State the cost; explain the change", "ask": "x", "search": "Alder Trust cost 2031", "kind": "deliverable"}
+    assert [x["search"] for x in A.split_compound_asks([k])] == ["Alder Trust cost 2031"] * 2

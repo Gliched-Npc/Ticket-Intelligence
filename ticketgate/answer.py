@@ -58,8 +58,9 @@ EXTRACT_SCHEMA = {
                         "ask_id": {"type": "string"},
                         "quote": {"type": "string"},
                         "ask": {"type": "string"},
+                        "search": {"type": "string"},
                         "kind": {"type": "string", "enum": ["deliverable", "constraint"]}},
-                    "required": ["ask_id", "quote", "ask", "kind"]}}},
+                    "required": ["ask_id", "quote", "ask", "search", "kind"]}}},
             "required": ["qid", "message", "position", "quote", "names", "asks"]}},
         "instructions": {"type": "array", "items": {
             "type": "object",
@@ -173,7 +174,7 @@ SYSTEM_EXTRACT = (
     "actions. Output only one JSON object that matches the given schema, with no other text.")
 
 RULES_EXTRACT = """Rules:
-1. questions: every question or numbered request in the thread that asks for something to be answered. quote = the exact text copied character for character from that message's text (no edits, no added or dropped words). message = the message id (M1, M2, ...). position = 1, 2, ... in order of appearance within that message. qid = the label the text itself gives the question (for example a number or code written before it); if it has none, Q followed by its order in the whole thread. asks = the question split into its explicit asks, one per separate thing it asks for (for example: report a value, calculate a change, explain a note, state a date); a question that asks for one thing has one ask. A compound question whose clauses each ask for something (for example "What is X, and which Y?", "State X; explain Y", or two questions in one sentence) gives one deliverable ask per clause, never one ask for both; but words joined by "and" inside one name or measure (for example "assets and liabilities", "income and expenditure") are one ask. ask_id = A1, A2, ... in order; quote = the exact words of the question that make that ask, copied character for character; ask = a short restatement of that ask; kind = "deliverable" when the ask asks for something to be produced (report, give, identify, state, calculate, reconcile, compare, explain, distinguish, define, summarise), "constraint" when it only says how the answer must be given and asks for nothing new (for example: keep signs correct, preserve the unit, do not treat a value as exact, use a stated basis). Every question has at least one deliverable ask. names = up to 4 other names under which a financial statement or table might print the item the question asks for, as a row name: wording common in accounts, including the wording of a cash flow statement, balance sheet or note where it differs from the question; names only, no years, no organisation names, no numbers; an empty list when the question is not about an item in a table.
+1. questions: every question or numbered request in the thread that asks for something to be answered. quote = the exact text copied character for character from that message's text (no edits, no added or dropped words). message = the message id (M1, M2, ...). position = 1, 2, ... in order of appearance within that message. qid = the label the text itself gives the question (for example a number or code written before it); if it has none, Q followed by its order in the whole thread. asks = the question split into its explicit asks, one per separate thing it asks for (for example: report a value, calculate a change, explain a note, state a date); a question that asks for one thing has one ask. A compound question whose clauses each ask for something (for example "What is X, and which Y?", "State X; explain Y", or two questions in one sentence) gives one deliverable ask per clause, never one ask for both; but words joined by "and" inside one name or measure (for example "assets and liabilities", "income and expenditure") are one ask. ask_id = A1, A2, ... in order; quote = the exact words of the question that make that ask, copied character for character; ask = a short restatement of that ask; search = that ask written out as one full question that can be understood without the rest: repeat from the whole question the topic, the organisation and every year or date it gives (both years when it compares two), and replace words such as "it", "its" or "these" by what they stand for; add nothing the question does not say; "" when the ask has no subject of its own to look up and only says how the answer is to be presented or sourced (for example: give page references, show the workings); kind = "deliverable" when the ask asks for something to be produced (report, give, identify, state, calculate, reconcile, compare, explain, distinguish, define, summarise), "constraint" when it only says how the answer must be given and asks for nothing new (for example: keep signs correct, preserve the unit, do not treat a value as exact, use a stated basis). Every question has at least one deliverable ask. names = up to 4 other names under which a financial statement or table might print the item the question asks for, as a row name: wording common in accounts, including the wording of a cash flow statement, balance sheet or note where it differs from the question; names only, no years, no organisation names, no numbers; an empty list when the question is not about an item in a table.
 2. instructions: every instruction, condition, constraint or deadline that affects how any question must be answered (scope, period, basis, units, format, sourcing, what may or may not be claimed). kind = instruction | condition | deadline | constraint. quote = exact text from the message. applies_to = the qids it governs, or ["ALL"].
 3. amends: for an instruction that changes, replaces, withdraws or confirms an instruction in another message, list that earlier instruction (its message id and exact quote) and the relation. Only when the text itself says so; never decide by message date or order alone.
 4. Quoted earlier messages are separate messages with their own ids; attribute each quote to the message that contains it.
@@ -235,7 +236,15 @@ def prompt_extract(thread: list[dict]) -> str:
     data = {"messages": [{"id": m["id"], "from": m["from"], "date_as_written": m["date_as_written"],
                           "position_in_thread": m["position"], "source": m["source"], "text": m["text"]}
                          for m in thread]}
-    return "TASK: extract\n" + RULES_EXTRACT + "\n\n" + _data_block(data)
+    typed = typed_message(thread)
+    rule = TYPED_RULE.format(id=typed["id"]) if typed is not None and K.pointer(typed["text"]) is None else ""
+    return "TASK: extract\n" + RULES_EXTRACT + rule + "\n\n" + _data_block(data)
+
+
+# without it the model often lists only the email's own numbered questions
+TYPED_RULE = ("\n6. {id} is what the user typed just now. List it as the first item of questions: one question whose quote is the "
+              "whole text of {id}, split into its asks as rule 1 says, qid = Q and a number one higher than the highest question number in the other messages. Then list the "
+              "questions of the other messages.")
 
 
 # ---------------------------------------------------------------------------
@@ -532,8 +541,8 @@ def validate_asks(asks, question_quote: str) -> tuple[list[dict], list[str]]:
     else:
         seen = set()
         ask_schema = EXTRACT_SCHEMA["properties"]["questions"]["items"]["properties"]["asks"]["items"]
-        core = {"type": "object", "required": [x for x in ask_schema["required"] if x != "kind"],
-                "properties": {x: v for x, v in ask_schema["properties"].items() if x != "kind"}}
+        core = {"type": "object", "required": [x for x in ask_schema["required"] if x not in ("kind", "search")],
+                "properties": {x: v for x, v in ask_schema["properties"].items() if x not in ("kind", "search")}}
         for k in asks:
             e = _schema_errors(k, core)          # kind is read below: missing or unknown = deliverable
             if e:
@@ -549,7 +558,12 @@ def validate_asks(asks, question_quote: str) -> tuple[list[dict], list[str]]:
     if errs:
         return whole_question_ask(question_quote), errs
     return [{"ask_id": k["ask_id"].strip(), "quote": k["quote"].strip(), "ask": k["ask"].strip(),
-             "kind": _ask_kind(k)} for k in asks], []
+             "kind": _ask_kind(k), **_search_text(k)} for k in asks], []
+
+
+def _search_text(k: dict) -> dict:
+    """The ask written out in full, only used to search; left out when the model gave none."""
+    return {"search": norm_ws(k["search"])} if "search" in k and isinstance(k["search"], str) else {}
 
 
 # Where one deliverable ask holds two clauses that each ask for something: after a
@@ -595,7 +609,7 @@ def split_compound_asks(asks: list[dict]) -> list[dict]:
             out.append(k)
             continue
         changed = True
-        out += [{"ask_id": "", "quote": p, "ask": p, "kind": "deliverable"} for p in parts]
+        out += [{"ask_id": "", "quote": p, "ask": p, "kind": "deliverable", **_search_text(k)} for p in parts]
     if not changed:
         return asks
     return [dict(k, ask_id=f"A{i}") for i, k in enumerate(out, 1)]
