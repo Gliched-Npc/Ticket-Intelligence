@@ -381,6 +381,33 @@ def _cell_readings(chunk: dict, value: Decimal) -> list[dict]:
 
 # --- calculations (rule 4) ------------------------------------------------------
 
+def _printed_columns(chunk: dict) -> list[set]:
+    """The signed amounts of each column of a whole table's text ('label: 1,279 | (928)' on a line)."""
+    columns: list[set] = []
+    for line in (chunk["text"] or "").split("\n") if chunk["kind"] == "table" else []:
+        first, *rest = line.split(" | ")
+        for i, cell in enumerate([first.rpartition(": ")[2], *rest]):
+            columns += [set()] if i == len(columns) else []
+            ns = [n for n in numbers_in(cell) if n["value"] is not None]
+            if len(ns) == 1:
+                columns[i].add((-ns[0]["value"] if ns[0]["neg"] else ns[0]["value"]).normalize())
+    return columns
+
+
+def _sign_changes_nothing(rec: dict, flipped: list[Decimal], result: Decimal, chunks: list[dict]) -> bool:
+    """The operands that are given with the other sign than printed leave the result right: a ratio or percentage
+    with every sign turned, or a sum or difference with one turned ('assets 1,279 less obligations 928') whose
+    result the report prints in the same column as both operands. Never for a change between two columns."""
+    if rec["operation"] in ("ratio", "percentage_change"):
+        return len(flipped) == len(rec["operands"])
+    digits = len(re.sub(r"\D", "", str(result.normalize())).strip("0"))
+    if len(flipped) != 1 or rec["conversions"] or digits < 3:          # a small number is printed again by chance
+        return False
+    vals = [Decimal(o["parsed"]).normalize() for o in rec["operands"]]
+    vals[vals.index(flipped[0])] *= -1
+    return abs(result) not in map(abs, vals) and any({*vals, result.normalize()} <= col for c in chunks for col in _printed_columns(c))
+
+
 def compute_spec(calc: dict, cites: list[str], cited_chunks: dict, amounts: dict | None = None) -> dict:
     """One canonical calculation. Returns a record with problems, the exact
     result, the rendered text and the unit used. amounts: label -> _Ctx.amounts."""
@@ -399,6 +426,7 @@ def compute_spec(calc: dict, cites: list[str], cited_chunks: dict, amounts: dict
     elif sorted(got) != sorted(roles):
         rec["problems"].append(f"{op} needs exactly the roles {list(roles)}, got {got}")
     vals: dict[str, list] = {}
+    flipped = {}                             # operands given with the other sign than printed: place -> (value, problem)
     scales, money = [], []                   # money: the currencies the evidence gives each operand
     for o in calc["operands"]:
         v = parse_operand(o["value"])
@@ -419,6 +447,7 @@ def compute_spec(calc: dict, cites: list[str], cited_chunks: dict, amounts: dict
                     }
                     if v.normalize() not in signed_vals:
                         rec["problems"].append(f"operand {o['value']!r} sign does not match {o['chunk']}")
+                        flipped[len(rec["operands"])] = (v.normalize(), rec["problems"][-1])
             cu = _unit_of(ch)
             mu = o["unit"].strip() if o["unit"] else ""
             if cu:
@@ -505,6 +534,9 @@ def compute_spec(calc: dict, cites: list[str], cited_chunks: dict, amounts: dict
     except (ValueError, InvalidOperation, KeyError) as exc:
         rec["problems"].append(f"not computed: {exc}")
         return rec
+    if flipped and _sign_changes_nothing(rec, [v for v, _ in flipped.values()], r,
+                                         [cited_chunks[o["chunk"]] for o in rec["operands"] if o["chunk"] in cites]):
+        rec["problems"] = [p for p in rec["problems"] if p not in {t for _, t in flipped.values()}]
     rec["python_result_exact"] = str(r)
     rec["python_result"] = fmt(r, places)
     rec["unit"] = unit

@@ -257,6 +257,26 @@ def test_compute_spec_catches_flipped_operand_sign():
     assert good["problems"] == [] and good["matches_model"] is True
 
 
+def test_a_sign_written_out_as_less_is_no_problem_only_when_the_report_prints_the_result():
+    """A hospital's funds: what is held less what is owed, printed with the owed amount in brackets."""
+    text = "Columns: Fund | 2031 | 2030\nHeld: 2,640 | 2,105\nOwed: (1,815) | (1,390)\nNet: 825 | 715\nReserve: (340) | 512\nFee: 31 | (19)"
+    ch = {"C1": _chunk("c1", text, kind="table")}
+
+    def signs(op, *ops, result, chunks=ch):
+        return [p for p in V.compute_spec(_calc(op, *ops, result=result), ["C1"], chunks)["problems"] if "sign" in p]
+    assert signs("difference", _op("a", "2,640"), _op("b", "1,815"), result="825") == []
+    assert signs("difference", _op("a", "512"), _op("b", "340"), result="172")                 # a change between two years
+    assert signs("difference", _op("a", "31"), _op("b", "19"), result="12")
+    assert signs("sum", _op("item", "2,640"), _op("item", "1,815"), result="4,455")
+    assert signs("difference", _op("a", "1,815"), _op("b", "1,390"), result="425")             # both lost it
+    assert signs("difference", _op("a", "2,640"), _op("b", "1,390"), result="1,250")           # not printed
+    assert signs("difference", _op("a", "2,640"), _op("b", "1,815"), result="825",
+                 chunks={"C1": _chunk("c1", text)})                                            # no table: as strict as before
+    assert signs("percentage_change", _op("old", "1,390"), _op("new", "1,815"), result="30.58") == []
+    assert signs("percentage_change", _op("old", "340"), _op("new", "512"), result="50.59")    # one of them lost it
+    assert signs("ratio", _op("numerator", "1,815"), _op("denominator", "2,640"), result="0.69")
+
+
 def test_rule5_explicit_scaled_equivalents_and_negative_omitted_unit():
     ch = _table([("Total spend", ("28,873", "27,000"))], unit="£m")
     pack, prompt = _pack(ch)
