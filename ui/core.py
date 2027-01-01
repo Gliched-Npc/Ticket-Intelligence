@@ -968,7 +968,7 @@ def start_answer_job(sha: str, provider: str, embedder: str, model: str | None =
 
 
 def start_ask_job(ticket: str, question: str, provider: str, embedder: str, model: str | None = None,
-                  read_charts: bool = False) -> dict:
+                  read_charts: bool = False, fresh: bool = False) -> dict:
     if not UUID_RE.match(ticket):
         raise ValueError("bad ticket, provider or embedder")
     profile = _check_provider(provider, embedder, model)
@@ -981,6 +981,8 @@ def start_ask_job(ticket: str, question: str, provider: str, embedder: str, mode
         cmd += ["--profile", profile]
     if read_charts and provider == "gemini":
         cmd += ["--read-charts"]                 # chart images go to the Gemini vision model
+    if fresh:
+        cmd += ["--fresh"]                       # a new call even when the same one is stored
     if ui_database():
         cmd += ["--database", ui_database()]
     return _start("ask", cmd, {"ticket": ticket, "provider": provider, "embedder": embedder,

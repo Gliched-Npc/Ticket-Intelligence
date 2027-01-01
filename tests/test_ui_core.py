@@ -330,5 +330,7 @@ def test_a_long_question_is_passed_on_whole(roots, monkeypatch):
     q = "Q1. What is the total? " + "Please use the restated figures. " * 100
     C.start_ask_job("3c18607a-df4b-40b9-89f5-c71be47c76ed", q, "fake", "hash")
     assert sent[0][sent[0].index("--question") + 1] == q.strip()
+    C.start_ask_job("3c18607a-df4b-40b9-89f5-c71be47c76ed", q, "fake", "hash", fresh=True)
+    assert ["--fresh" in cmd for cmd in sent] == [False, True]           # a stored reply is only passed over when asked to
     with pytest.raises(ValueError, match="empty"):
         C.start_ask_job("3c18607a-df4b-40b9-89f5-c71be47c76ed", "  ", "fake", "hash")

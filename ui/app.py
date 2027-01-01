@@ -708,11 +708,14 @@ def page_ask() -> None:
     provider, model, embedder = _advanced("ask", "must match the ticket's build", with_charts=True)
     key_ok = _key_ok(provider)
     running = "ask_job" in st.session_state and C.job_returncode(st.session_state["ask_job"]) is None
+    fresh = st.checkbox("Ask again fresh", key="ask_fresh",
+                        help="For testing: always sends a new call to the model. Without it, a question asked before with "
+                             "the same evidence gets the stored reply, which costs no call.")
     if st.button("Ask", key="ask_go", type="primary", icon=":material/send:",
                  disabled=running or not q.strip() or not key_ok):
         try:
             st.session_state["ask_job"] = C.start_ask_job(ticket, q, provider, embedder, model=model,
-                                                           read_charts=bool(st.session_state["ask_read_charts"]))
+                                                           read_charts=bool(st.session_state["ask_read_charts"]), fresh=fresh)
             st.session_state["ask_result"] = None
         except (ValueError, OSError) as exc:     # OSError: longer than a Windows command line, about 32,000 characters
             st.error(C.scrub(str(exc)))

@@ -307,7 +307,7 @@ def cmd_ask(args) -> dict:
                           "header_date_raw": now.strftime("%a, %d %b %Y %H:%M:%S +0000"),
                           "source": "dashboard", "header_message_id": f"<{cid}@dashboard.invalid>",
                           "own_text": q}}
-        client = L.LLMClient(app, user_id=args.user, ticket_id=args.ticket, profile=profile, force=False)
+        client = L.LLMClient(app, user_id=args.user, ticket_id=args.ticket, profile=profile, force=args.fresh)
         released = False
 
         def release():
@@ -402,6 +402,7 @@ def main() -> int:
     ap.add_argument("--embedder", default="worker", choices=["worker", "hash"])
     ap.add_argument("--profile", default="")
     ap.add_argument("--read-charts", action="store_true")
+    ap.add_argument("--fresh", action="store_true")         # send even if the same call is stored
     ap.add_argument("--run", default="")
     ap.add_argument("--stage", default="")
     ap.add_argument("--reason", default="")
