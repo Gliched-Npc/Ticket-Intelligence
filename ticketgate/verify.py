@@ -2181,6 +2181,54 @@ def _named_alike(src_ctx: str, other_ctx: str) -> bool:
     return len(_subject_words(src_ctx) & _subject_words(other_ctx)) >= 2
 
 
+_BRACKETED = re.compile(r"/?\s*\([^()]*\)")
+_MONTH_WORD = re.compile(r"\b(?:january|february|march|april|may|june|july|august|september|october|november|december)\b", re.I)
+_BODY = re.compile(r"\b[A-Z](?:&?[A-Z])+\b")
+
+
+def _name_stems(text: str) -> set[str]:
+    """The words of a measure's name without endings, dates and a bracketed opposite: 'Net benefit asset/(Liability)' is
+    'net benefit assets'."""
+    return {w[:5] for w in _subject_words(_MONTH_WORD.sub(" ", _BRACKETED.sub(" ", text or "")))}
+
+
+def _bodies(*texts) -> set[str]:
+    """The bodies and schemes named by their short names ('NRAM', 'B&B')."""
+    return {w for t in texts for w in _BODY.findall(t or "") if w not in _ACRONYM_SKIP}
+
+
+def _same_name(a: str, b: str, prose: bool) -> bool:
+    """Two printed names of one measure may differ a little; a sentence says more than the name, so there one name has
+    to be in the other."""
+    x, y = _name_stems(a), _name_stems(b)
+    if prose:
+        return min(len(x), len(y)) >= 2 and (x <= y or y <= x)
+    return bool(x | y) and len(x & y) >= 0.75 * len(x | y)
+
+
+def _clause_before(text: str, start: int, end: int) -> str:
+    """The words a number in a sentence belongs to: back to the number, sentence or line before it, else those after it."""
+    prev = [n["end"] for n in numbers_in(mask_non_quantities(text[:start])[0])]
+    lead = re.split(r"[.;!?](?=\s)|\n", text[max(prev, default=0):start])[-1]
+    if len(_name_stems(lead)) < 2 and (opened := text[:start].rfind("(")) > text[:start].rfind(")"):
+        return _clause_before(text, opened, opened)   # 'Profit in 2030 (900, 2031 950)': the name stands before the bracket
+    return lead if len(_name_stems(lead)) >= 2 else lead + " " + re.split(r"[.;!?](?=\s|$)|\n|\d", text[end:])[0]
+
+
+def _sentence_at(text: str, at: int) -> str:
+    """The sentence around a position; a line that goes on in small letters, a number or a bracket is the same sentence."""
+    line = r"\n(?!\s*[a-z(£$€\d])"
+    lead = re.split(rf"[.;!?](?=\s)|{line}", text[:at])[-1]
+    if lead.lstrip().startswith("(") and lead != text[:at]:       # a sentence in brackets goes with the one before it
+        lead = re.split(rf"[.;!?](?=\s)|{line}", text[:at - len(lead)].rstrip(" .\n"))[-1] + " " + lead
+    return lead + re.split(rf"[.;!?](?=\s|$)|{line}", text[at:])[0]
+
+
+def _headings(ch: dict | None) -> list[str]:
+    m = ch["meta"] if ch is not None else {}
+    return [str(x) for x in [*((m["heading_chain"] if "heading_chain" in m else None) or []), m["title"] if "title" in m else None] if x]
+
+
 def _confirmed(u1, u2, p1: set, p2: set) -> bool:
     """Same scope: both sides carry a known unit and name exactly the same period(s)."""
     return u1 is not None and u2 is not None and bool(p1) and p1 == p2
@@ -2282,7 +2330,8 @@ def unreported_conflicts(a: dict, ctx: _Ctx) -> list[str]:
                                 continue
                             src_ctx = _window(q_raw, n["start"], n["end"])
                             other_ctx = _window(other_norm, m.start("v"), m.end("v"))
-                            if _not_comparable(src_ctx, other_ctx):
+                            if _not_comparable(src_ctx, other_ctx) or _bodies(_sentence_at(q_raw, n["start"])) \
+                                    != _bodies(_sentence_at(other_norm, m.start("v"))):
                                 continue
                             key = (src_label, n["value"], other_lab, o["value"])
                             if key in seen:
@@ -2352,6 +2401,23 @@ def unreported_conflicts(a: dict, ctx: _Ctx) -> list[str]:
             # the row the value is from: the cited row's, or the checked cell's when a whole table is cited
             src_row = (src_ch["meta"]["row_label"] or "") if src_ch is not None and src_ch["kind"] == "table_row" else \
                 (r["cell"]["row_label"] or "") if "cell" in r else None
+            # what the value is: its name, column and body; a sentence names all three itself
+            in_table = src_row is not None
+            src_at = (q_hit[0]["start"], q_hit[0]["end"]) if q_hit else (len(q_raw), len(q_raw))
+            src_name = src_row if in_table else _clause_before(q_raw, *src_at)
+            if not in_table and len(_name_stems(src_name)) < 2:      # 'the figure was 900': the claim says which figure
+                src_name = next((_clause_before(cl["text"], n["start"], n["end"]) for n in numbers_in(cl["text"] or "")
+                                 if n["value"] == abs(c_val).normalize()), src_name)
+            src_col = (r["cell"]["column"] if "cell" in r and "column" in r["cell"] else cl["column_header"] or "") if in_table else ""
+            src_said = _sentence_at(q_raw, src_at[0]) if not in_table else ""
+            src_bodies = _bodies(src_row, src_col, *_headings(src_ch)) if in_table else _bodies(src_said)
+
+            def same_thing(name: str, col: str, bodies: set, other_table: bool) -> bool:
+                if not _same_name(src_name, name, not (in_table and other_table)) or bodies != src_bodies:
+                    return False
+                if in_table and other_table:
+                    return _name_stems(src_col) == _name_stems(col)
+                return _name_stems(src_col or col) <= _name_stems(f"{src_said} {name}")
             rows_shown = [ch for _, ch, _, _ in candidates if ch is not None and ch["kind"] == "table_row"]
 
             for other_lab, other_ch, other_txt, other_in_prompt in candidates:
@@ -2416,7 +2482,8 @@ def unreported_conflicts(a: dict, ctx: _Ctx) -> list[str]:
                         if not compat or eq:
                             continue
                         other_ctx = " ".join([r_lbl, cell["column"]] + [str(x) for x in heads])
-                        if _not_comparable(src_ctx, other_ctx):
+                        if _not_comparable(src_ctx, other_ctx) or not same_thing(
+                                r_lbl, cell["column"], _bodies(r_lbl, cell["column"], *_headings(other_ch)), True):
                             continue
                         key = (src_label, abs(c_val).normalize(), other_lab, abs(ov).normalize())
                         if key in seen:
@@ -2465,7 +2532,8 @@ def unreported_conflicts(a: dict, ctx: _Ctx) -> list[str]:
                             if not compat or eq:
                                 continue
                             o_ctx = _window(line, o["start"], o["end"])
-                            if _not_comparable(src_ctx, o_ctx + " " + hdr_ctx):
+                            if _not_comparable(src_ctx, o_ctx + " " + hdr_ctx) or not same_thing(
+                                    _clause_before(line, o["start"], o["end"]), "", _bodies(_sentence_at(line, o["start"]), hdr_ctx), False):
                                 continue
                             key = (src_label, abs(c_val).normalize(), other_lab, o["value"])
                             if key in seen:

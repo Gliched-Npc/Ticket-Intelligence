@@ -1,0 +1,52 @@
+"""A conflict needs the same name, year, unit and owner; a sum along a row is no list. A made-up harbour group."""
+
+from __future__ import annotations
+
+import pytest
+
+from test_claim_checks import _claim, _run, _table
+from ticketgate import completeness as C
+from ticketgate import quality as QI
+from ticketgate import verify as V
+
+
+def _hits(row, heading, columns=("2031 Total", "2030 Total"), unit="£m"):
+    a_rows = _table([("Net pension assets", ["350", "331"])], ["2031 Total", "2030 Total"], "£m", "Quay pensions")
+    b_rows = _table([(row, ["364", "340"])], list(columns), unit, heading, tid="T2")
+    claim = _claim("C1", "350", "Net pension assets were £350m in 2031.", "350", "Net pension assets", "2031 Total")
+    a, _ = _run([*a_rows, *b_rows], claim)
+    return [f for f in a["flags"] if f.startswith(V.FLAG_UNREPORTED_CONFLICT)]
+
+
+def test_the_same_measure_with_another_amount_is_a_conflict():
+    assert len(_hits("Net pension assets", "Quay pensions")) == 1
+    assert len(_hits("Net pension asset/(Liability)", "Quay pensions")) == 1      # the name differs a little
+
+
+@pytest.mark.parametrize("row, heading, columns, unit", [
+    ("Net pension liabilities paid", "Quay pensions", ("2031 Total", "2030 Total"), "£m"),     # two shared words are not enough
+    ("Net pension assets", "Quay pensions", ("2029 Total", "2028 Total"), "£m"),                # another year
+    ("Net pension assets", "Quay pensions", ("2031 Total", "2030 Total"), "%"),                 # another unit
+    ("Net pension assets", "QPA pensions", ("2031 Total", "2030 Total"), "£m"),                 # another body
+    ("Net pension assets", "Quay pensions", ("2031 Medical scheme", "2030 Medical scheme"), "£m"),  # a part, not the total
+])
+def test_another_name_year_unit_owner_or_column_is_no_conflict(row, heading, columns, unit):
+    assert _hits(row, heading, columns, unit) == []
+
+
+def test_the_owner_of_an_amount_in_brackets_stands_in_the_sentence_before():
+    text = "The amount relating\nto QPA is a net asset of £118m. (2030: net asset of £117m)."
+    assert V._bodies(V._sentence_at(text, text.index("£117"))) == {"QPA"}
+    assert V._name_stems(V._clause_before("Dock profit in 2030 (£900m, 2031 £950m)", 33, 38)) == {"dock", "profi"}
+
+
+@pytest.mark.parametrize("text, along", [
+    ("The total is 364 but its row values add up to 377.", True), ("The values in its row add up to 377.", True),
+    ("Adding across the row gives 377.", True), ("The rows below add up to 377.", False),
+    ("It is made up of cranes and docks.", False)])
+def test_a_sum_along_a_row_is_no_list_of_parts(text, along):
+    assert bool(C._ALONG_ROW.search(text)) is along
+
+
+def test_the_reader_is_not_told_that_the_document_says_it():
+    assert "our own check" in QI.CLASS_TEXT["source_inconsistency"] and "itself states" not in QI.CLASS_TEXT["source_inconsistency"]

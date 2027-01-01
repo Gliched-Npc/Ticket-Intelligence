@@ -33,6 +33,9 @@ _TOTAL = re.compile(r"\b(?:sub)?totals?\b", re.I)
 _VERBS_ONE = frozenset("is was has does makes sits stands comprises consists".split())
 _VERBS_MANY = frozenset("are were have do make sit stand comprise consist".split())
 _RELATION = re.compile(r"\b(?:above|below|beneath|under|beside|besides|next to|link\w*|connect\w*|report\w*|leads?)\b", re.I)
+# a sum along a row is no list of the rows below each other
+_ALONG_ROW = re.compile(r"\b(?:across|along)\b[^.;]*\brows?\b|\b(?:in|of) (?:its|the|that|this|each|their) rows?\b|\b(?:its|the|their|each) rows?(?:'s)? "
+                        r"(?:values?|amounts?|figures?|items?|columns?|adds?|sums?)\b", re.I)
 _SMALL = frozenset("a an and as at by for from in into is it its of on or that the this to was were with".split())
 
 
@@ -248,7 +251,7 @@ def _total_problems(asks: list[dict], answer: str, question: str, ctx) -> list[t
         about = [(k, ask_text(k)) for k in asks]
         about = [(k, x) for k, x in about if _PARTS.search(x) or _ALL.search(x)]
         given = {n for k, r, n in mine if any(k is x for x, _ in about)}
-        in_words = [s for s in sentences if _PARTS.search(s)]      # the answer itself says that these are the parts
+        in_words = [s for s in sentences if _PARTS.search(s) and not _ALONG_ROW.search(s)]      # the answer itself says that these are the parts
         for s in in_words:
             found = set().union(set(), *names_in(s, labels).values())
             given |= {n for _, _, n in mine if t.label(n) in found}

@@ -1747,7 +1747,7 @@ def run_reread(issues: list[dict], readers: list) -> dict:
 # Step 6: shown during answering
 # ---------------------------------------------------------------------------
 
-CLASS_TEXT = {"source_inconsistency": "the document itself states this",
+CLASS_TEXT = {"source_inconsistency": "printed like this in the document; found by our own check, the document does not say so",
               "extraction_error": "a reading error in our extraction, not in the document",
               "uncertain": "not confirmed by a second reading",
               "unchecked": "not read again"}
