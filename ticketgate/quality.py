@@ -1890,7 +1890,7 @@ def annotate_chunks(chunks: dict, issues: list[dict]) -> dict:
 
 
 def flag_answers(answers: list[dict], issues: list[dict], chunks: dict) -> int:
-    """Every answer that cites a chunk with an issue gets a flag per issue
+    """Every answer that cites a chunk with an issue gets a flag per issue not yet among its flags
     (never a downgrade: an answer can be right about what the document says)
     and the issue keys in a['document_issues']. Returns the number flagged."""
     idx = chunk_index(issues, chunks)
@@ -1905,7 +1905,8 @@ def flag_answers(answers: list[dict], issues: list[dict], chunks: dict) -> int:
                     hit.append(i)
         a["document_issues"] = [i["key"] for i in hit]
         for i in hit:
-            a["flags"].append("document issue: " + issue_line(i))
+            if not any(f.endswith(f": {i['summary']}") for f in a["flags"]):       # word for word there already
+                a["flags"].append("document issue: " + issue_line(i))
         n += bool(hit)
     return n
 

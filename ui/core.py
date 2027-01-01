@@ -573,7 +573,7 @@ def _answer_view(a: dict) -> dict:
             "more_detail": _more_detail(_f(a, "more_detail")),
             "citations": cites, "calculations": calcs, "claims": claims,
             "has_asks": "asks" in a, "conflicts": _f(a, "conflicts"),
-            "flags": _strs(_f(a, "flags", [])), "missing_evidence": _strs(missing),
+            "flags": sorted(_strs(_f(a, "flags", [])), key=lambda f: bool(_NOT_A_REASON.search(f))), "missing_evidence": _strs(missing),
             "numbers_unsupported": _strs(_f(a, "numbers_unsupported", [])),
             "numbers_rounded": _strs(_f(a, "numbers_rounded", [])),
             "low_confidence": [{k: s[k] for k in ("citation", "quality_class", "table", "row") if k in s}
@@ -581,6 +581,11 @@ def _answer_view(a: dict) -> dict:
             "instructions_applied": [{k: s[k] for k in ("message", "quote", "scope") if k in s}
                                      for s in _f(a, "instructions_applied", []) or [] if isinstance(s, dict)],
             "withheld": _f(a, "model_answer_withheld")}
+
+
+# flags that only tell about the sources or the run, never why an answer is not full: shown after the reasons
+_NOT_A_REASON = re.compile(r"^(?:document issue|source conflict reported|fallback model)\b|added to the citations$"
+                           r"|is a chart or image region|is figure text grouped")
 
 
 def _more_detail(d) -> dict | None:
