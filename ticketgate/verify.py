@@ -2216,6 +2216,8 @@ def _named_alike(src_ctx: str, other_ctx: str) -> bool:
 _BRACKETED = re.compile(r"/?\s*\([^()]*\)")
 _MONTH_WORD = re.compile(r"\b(?:january|february|march|april|may|june|july|august|september|october|november|december)\b", re.I)
 _BODY = re.compile(r"\b[A-Z](?:&?[A-Z])+\b")
+_WRAP = r"\n(?=\s*[a-z(£$€\d])"       # a line that goes on in small letters, a number or a bracket is the same sentence
+_PER = re.compile(r"\bper\s+(?!cent\b|annum\b|year\b)([a-z]{3,4})")     # 'per capita', 'per visitor': another measure
 
 
 def _name_stems(text: str) -> set[str]:
@@ -2248,8 +2250,8 @@ def _clause_before(text: str, start: int, end: int) -> str:
 
 
 def _sentence_at(text: str, at: int) -> str:
-    """The sentence around a position; a line that goes on in small letters, a number or a bracket is the same sentence."""
-    line = r"\n(?!\s*[a-z(£$€\d])"
+    """The sentence around a position, which may go on over several lines."""
+    line = _WRAP.replace("(?=", "(?!")
     lead = re.split(rf"[.;!?](?=\s)|{line}", text[:at])[-1]
     if lead.lstrip().startswith("(") and lead != text[:at]:       # a sentence in brackets goes with the one before it
         lead = re.split(rf"[.;!?](?=\s)|{line}", text[:at - len(lead)].rstrip(" .\n"))[-1] + " " + lead
@@ -2445,7 +2447,8 @@ def unreported_conflicts(a: dict, ctx: _Ctx) -> list[str]:
             src_bodies = _bodies(src_row, src_col, *_headings(src_ch)) if in_table else _bodies(src_said)
 
             def same_thing(name: str, col: str, bodies: set, other_table: bool) -> bool:
-                if not _same_name(src_name, name, not (in_table and other_table)) or bodies != src_bodies:
+                if not _same_name(src_name, name, not (in_table and other_table)) or bodies != src_bodies \
+                        or set(_PER.findall(f"{src_name} {src_col}".casefold())) != set(_PER.findall(f"{name} {col}".casefold())):
                     return False
                 if in_table and other_table:
                     return _name_stems(src_col) == _name_stems(col)
@@ -2535,8 +2538,12 @@ def unreported_conflicts(a: dict, ctx: _Ctx) -> list[str]:
                         hdr_ctx = str(other_ch["meta"]["chart"]["caption"])
                     hdr_periods = _period_tokens(hdr_ctx)
                     hdr_acros = _acronyms(hdr_ctx)
-                    for raw_line in other_txt.splitlines():
-                        line = norm_quote(raw_line)
+                    lines = [norm_quote(x) for x in other_txt.splitlines()]
+                    whole, at = "\n".join(lines), 0
+                    if other_ch["kind"] == "paragraph":      # its name and owner may stand on the line above
+                        whole = re.sub(_WRAP, " ", whole)
+                    for line, raw_line in zip(lines, other_txt.splitlines()):
+                        start, at = at, at + len(line) + 1
                         line_masked = mask_non_quantities(line)[0]
                         # a caption names the whole chart, not each value on it: the measure comes from the line
                         l_words = _subject_words(line_masked)
@@ -2565,7 +2572,8 @@ def unreported_conflicts(a: dict, ctx: _Ctx) -> list[str]:
                                 continue
                             o_ctx = _window(line, o["start"], o["end"])
                             if _not_comparable(src_ctx, o_ctx + " " + hdr_ctx) or not same_thing(
-                                    _clause_before(line, o["start"], o["end"]), "", _bodies(_sentence_at(line, o["start"]), hdr_ctx), False):
+                                    _clause_before(whole, start + o["start"], start + o["end"]), "",
+                                    _bodies(_sentence_at(whole, start + o["start"]), hdr_ctx), False):
                                 continue
                             key = (src_label, abs(c_val).normalize(), other_lab, o["value"])
                             if key in seen:

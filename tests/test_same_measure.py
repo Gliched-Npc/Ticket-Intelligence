@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import pytest
 
+from test_answering import _chunk
 from test_claim_checks import _claim, _run, _table
 from ticketgate import completeness as C
 from ticketgate import quality as QI
@@ -38,6 +39,18 @@ def test_the_owner_of_an_amount_in_brackets_stands_in_the_sentence_before():
     text = "The amount relating\nto QPA is a net asset of £118m. (2030: net asset of £117m)."
     assert V._bodies(V._sentence_at(text, text.index("£117"))) == {"QPA"}
     assert V._name_stems(V._clause_before("Dock profit in 2030 (£900m, 2031 £950m)", 33, 38)) == {"dock", "profi"}
+
+
+@pytest.mark.parametrize("other, conflict", [
+    ("In 2031 the scheme is a net\npension asset of £117m.", True),                               # the same thing, over two lines
+    ("The amount for the scheme of the QPA, recognised in\nfull, is a net pension asset of £117m in 2031.", False),  # its owner on the line above
+    ("In 2031 the scheme is a net pension asset per member of £117m.", False),
+    ("In 2031 the scheme is a net pension asset per year of £117m.", True),
+])
+def test_a_sentence_over_two_lines_keeps_its_owner_and_its_name(other, conflict):
+    quote = "In 2031 the scheme is a net pension asset of £350m."
+    a, _ = _run([_chunk("C1", quote), _chunk("C2", other)], _claim("C1", quote, quote, "£350m", period="2031"))
+    assert bool([f for f in a["flags"] if f.startswith(V.FLAG_UNREPORTED_CONFLICT)]) is conflict, a["flags"]
 
 
 @pytest.mark.parametrize("text, along", [
