@@ -37,7 +37,7 @@ def test_another_name_year_unit_owner_or_column_is_no_conflict(row, heading, col
 
 def test_the_owner_of_an_amount_in_brackets_stands_in_the_sentence_before():
     text = "The amount relating\nto QPA is a net asset of £118m. (2030: net asset of £117m)."
-    assert V._bodies(V._sentence_at(text, text.index("£117"))) == {"QPA"}
+    assert V._bodies(V._whole_sentence(text, text.index("£117"))) == {"QPA"}
     assert V._name_stems(V._clause_before("Dock profit in 2030 (£900m, 2031 £950m)", 33, 38)) == {"dock", "profi"}
 
 

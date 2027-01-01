@@ -1543,7 +1543,7 @@ def added_minus(answer: str, question: str, chunks: list[dict]) -> list[str]:
         for n in numbers_in(ch["text"]):
             if n["value"] is not None:
                 (minus if n["neg"] or _in_brackets(n, ch["text"]) else
-                 in_words if _MINUS_SAID.search(f"{label} {_sentence_at(ch['text'], n['start'])}") else plus).add(key(n))
+                 in_words if _MINUS_SAID.search(f"{label} {_whole_sentence(ch['text'], n['start'])}") else plus).add(key(n))
     said = [n for n in numbers_in(mask_non_quantities(answer)[0]) if n["value"] is not None]
     # a bare "(2)" is a list or note number
     bracketed = [n for n in said if _in_brackets(n, answer) and not re.fullmatch(r"\(\d{1,2}\)", n["raw"])]
@@ -2249,7 +2249,7 @@ def _clause_before(text: str, start: int, end: int) -> str:
     return lead if len(_name_stems(lead)) >= 2 else lead + " " + re.split(r"[.;!?](?=\s|$)|\n|\d", text[end:])[0]
 
 
-def _sentence_at(text: str, at: int) -> str:
+def _whole_sentence(text: str, at: int) -> str:
     """The sentence around a position, which may go on over several lines."""
     line = _WRAP.replace("(?=", "(?!")
     lead = re.split(rf"[.;!?](?=\s)|{line}", text[:at])[-1]
@@ -2364,8 +2364,8 @@ def unreported_conflicts(a: dict, ctx: _Ctx) -> list[str]:
                                 continue
                             src_ctx = _window(q_raw, n["start"], n["end"])
                             other_ctx = _window(other_norm, m.start("v"), m.end("v"))
-                            if _not_comparable(src_ctx, other_ctx) or _bodies(_sentence_at(q_raw, n["start"])) \
-                                    != _bodies(_sentence_at(other_norm, m.start("v"))):
+                            if _not_comparable(src_ctx, other_ctx) or _bodies(_whole_sentence(q_raw, n["start"])) \
+                                    != _bodies(_whole_sentence(other_norm, m.start("v"))):
                                 continue
                             key = (src_label, n["value"], other_lab, o["value"])
                             if key in seen:
@@ -2443,7 +2443,7 @@ def unreported_conflicts(a: dict, ctx: _Ctx) -> list[str]:
                 src_name = next((_clause_before(cl["text"], n["start"], n["end"]) for n in numbers_in(cl["text"] or "")
                                  if n["value"] == abs(c_val).normalize()), src_name)
             src_col = (r["cell"]["column"] if "cell" in r and "column" in r["cell"] else cl["column_header"] or "") if in_table else ""
-            src_said = _sentence_at(q_raw, src_at[0]) if not in_table else ""
+            src_said = _whole_sentence(q_raw, src_at[0]) if not in_table else ""
             src_bodies = _bodies(src_row, src_col, *_headings(src_ch)) if in_table else _bodies(src_said)
 
             def same_thing(name: str, col: str, bodies: set, other_table: bool) -> bool:
@@ -2573,7 +2573,7 @@ def unreported_conflicts(a: dict, ctx: _Ctx) -> list[str]:
                             o_ctx = _window(line, o["start"], o["end"])
                             if _not_comparable(src_ctx, o_ctx + " " + hdr_ctx) or not same_thing(
                                     _clause_before(whole, start + o["start"], start + o["end"]), "",
-                                    _bodies(_sentence_at(whole, start + o["start"]), hdr_ctx), False):
+                                    _bodies(_whole_sentence(whole, start + o["start"]), hdr_ctx), False):
                                 continue
                             key = (src_label, abs(c_val).normalize(), other_lab, o["value"])
                             if key in seen:

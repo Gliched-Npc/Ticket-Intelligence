@@ -58,3 +58,9 @@ def test_a_size_inside_the_brackets_is_still_a_minus():
     club = _table([("Assets less debts", ["(5,310)", "(4,900)"])], ["2031", "2030"], "£m", "Sports club accounts")
     a, _ = _run(club, _claim("C1", "(5,310)", "It reads (5,310).", "(5,310)", "Assets less debts", "2031"), "Net assets were (£5,310m).")
     assert not [f for f in a["flags"] if f.startswith((V.WRONG_SIGN, V.ADDED_MINUS))], a["flags"]
+
+
+def test_a_word_for_minus_on_the_line_above_still_counts():
+    source = {"text": "The port has a net liability for\nmedical benefits of £4.7m. It lends £30m.", "meta": {}}
+    assert V.added_minus("It owes (£4.7)m and (£9)m; it has £12m.", "", [source]) == []
+    assert V.added_minus("It lends -£30m.", "", [source]) != []

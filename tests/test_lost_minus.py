@@ -124,3 +124,10 @@ def test_a_plus_said_elsewhere_in_the_evidence_is_no_lost_minus():
     a, _ = _run(both, _claim("C1", "(80)", "It is (80).", "(80)", "Owed to the bank", "2031"), "The bank lent £80m.",
                 more=[_claim("C1", "80", "The bank lent 80.", "80", "Lent by the bank", "2031")])
     assert not _lost(a), a["flags"]
+
+
+def test_the_part_about_an_amount_is_found_in_its_own_sentence():
+    """A sentence in brackets is not joined to the one before it here, or the part is cut at the wrong place."""
+    text = "Quay made a profit of £118m. (2030: a loss of £117m)."
+    said = [n for n in V.numbers_in(V.mask_non_quantities(text)[0]) if n["value"] is not None]
+    assert [V._own_part(text, n, said) for n in (said[0], said[-1])] == ["Quay made a profit of £118m.", "£117m)."]
