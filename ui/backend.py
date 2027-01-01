@@ -275,7 +275,8 @@ def _document_issues(conn, user: str, ticket: str, build_id: str) -> list:
 
 def cmd_ask(args) -> dict:
     from ticketgate import answering, llm as L, pack as P, ragstore as R, retrieve as RT, runrecord
-    q = " ".join(args.question.split())
+    from ticketgate import asked
+    q = asked.typed_text(args.question)
     if not UUID_RE.match(args.ticket) or not q or args.provider not in ("fake", "gemini", "ollama"):
         return {"error": "bad arguments"}
     profile = {"fake": "fake", "ollama": "ollama", "gemini": "testing"}[args.provider]

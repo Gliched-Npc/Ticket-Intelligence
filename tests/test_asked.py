@@ -136,6 +136,29 @@ def test_a_typed_text_with_several_questions_loses_none():
     assert [k["quote"] for k in res["extraction"]["questions"][0]["asks"]] == [a, b]
 
 
+def test_numbered_lines_are_separate_questions_and_nothing_else_is():
+    a, b = "Report the fuel cost in 2031. Explain the change ?", "How many crew were employed?"
+    assert K.numbered_items(f"1.{a}\n2.{b}") == [(1, a), (2, b)]                        # no space after the dot
+    assert K.typed_text(f" 1) Report the fuel cost in 2031.\n  Explain the  change ?\n\n2) {b}") == f"1. {a}\n2. {b}"
+    for one in (f"1. {a} 2. {b}", f"Look at the crew:\n1. {a}\n2. {b}", f"Q10. {a}\n{b}", f"1. {a}\n{b}",
+                f"1. {a}\n2.5m was spent. Why?", f"{a}\n{b}", f"1. {a}\n2. Thanks"):
+        assert K.numbered_items(one) == [] and K.typed_text(one) == " ".join(one.split())
+
+
+def test_each_numbered_question_is_answered_on_its_own_whatever_the_model_lists():
+    a, b = "Report the fuel cost in 2031. Explain the change ?", "How many crew were employed?"
+    text = f"1. {a}\n2. {b}"
+    for reply in (_reply(*_email()), _reply(*_email(), _q("Q4", "M1", a), _q("Q5", "M1", b)),
+                  _reply(*_email(), _q("Q4", "M1", a)), _reply(*_email(), _q("Q4", "M1", text))):
+        res, seen = _run([text, HOSPITAL], [reply])
+        assert _quotes(res) == [a, b] and [x["question"]["quote"] for x in res["answers"]] == [a, b]
+        assert len({q["qid"] for q in res["extraction"]["questions"]} | {"Q1", "Q2", "Q3"}) == 5
+        assert [[q["text"] for q in d["questions"]] for p, d in seen if p == "answer"] in ([[a], [b]], [[a, b]])
+    # the email's scope reaches the one the model left out too
+    res, _ = _run([text, HOSPITAL], [_reply(*_email(), _q("Q4", "M1", a), instructions=[dict(SCOPE, applies_to=["Q1", "Q2", "Q3", "Q4"])])])
+    assert set(res["extraction"]["instructions"][0]["applies_to"]) >= {q["qid"] for q in res["extraction"]["questions"]}
+
+
 # --- a typed text that points at the email ------------------------------------------
 
 def test_typed_pointers_answer_the_emails_questions():

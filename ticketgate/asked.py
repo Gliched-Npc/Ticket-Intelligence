@@ -42,6 +42,27 @@ def numbered_requests(text: str) -> list[str]:
     return [s for s in items if _ASKS.search(s)]
 
 
+def numbered_items(text: str) -> list[tuple[int, str]]:
+    """The separate questions of a typed text whose lines are numbered from 1 ("1. ...", "2. ..."): each number and its
+    text on one line. Empty, so the text is one question, when something stands before the 1, there is no 2 or an item
+    asks nothing. A line without the next number goes on with the question before it."""
+    items: list[tuple[int, str]] = []
+    for line in filter(None, (" ".join(ln.split()) for ln in text.splitlines())):
+        m = _LABEL_START.match(line)
+        if m and not line[m.end()].isdigit() and int(m[1]) == len(items) + 1:       # '1.5m' is no label
+            items.append((int(m[1]), line[m.end():]))
+        elif items:
+            items[-1] = (items[-1][0], f"{items[-1][1]} {line}")
+        else:
+            return []
+    return items if len(items) > 1 and all(asking_sentences(x) for _, x in items) else []
+
+
+def typed_text(text: str) -> str:
+    """A typed text as it is kept: numbered questions on a line each, anything else on one line."""
+    return "\n".join(f"{n}. {x}" for n, x in numbered_items(text)) or " ".join(text.split())
+
+
 # --- a typed text that points at the email's questions -------------------------
 
 _ANSWER = (r"(?:answer|address|respond\s+to|reply\s+to|handle|deal\s+with|(?:go|work)\s+through|"

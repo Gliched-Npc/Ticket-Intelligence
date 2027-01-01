@@ -967,7 +967,7 @@ def start_ask_job(ticket: str, question: str, provider: str, embedder: str, mode
     if not UUID_RE.match(ticket):
         raise ValueError("bad ticket, provider or embedder")
     profile = _check_provider(provider, embedder, model)
-    q = " ".join(str(question).split())
+    q = "\n".join(filter(None, (" ".join(ln.split()) for ln in str(question).splitlines())))    # lines may be numbered questions
     if not q:
         raise ValueError("the question is empty")
     cmd = [PIPELINE_PY, "-I", BACKEND_SCRIPT, "ask", "--ticket", ticket, "--question", q,

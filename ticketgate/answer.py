@@ -240,7 +240,10 @@ def prompt_extract(thread: list[dict]) -> str:
                           "position_in_thread": m["position"], "source": m["source"], "text": m["text"]}
                          for m in thread]}
     typed = typed_message(thread)
-    rule = TYPED_RULE.format(id=typed["id"]) if typed is not None and K.pointer(typed["text"]) is None else ""
+    rule = ""
+    if typed is not None and K.pointer(typed["text"]) is None:
+        n = len(K.numbered_items(typed["text"]))
+        rule = TYPED_ITEMS_RULE.format(id=typed["id"], n=n) if n else TYPED_RULE.format(id=typed["id"])
     return "TASK: extract\n" + RULES_EXTRACT + rule + "\n\n" + _data_block(data)
 
 
@@ -248,6 +251,10 @@ def prompt_extract(thread: list[dict]) -> str:
 TYPED_RULE = ("\n6. {id} is what the user typed just now. List it as the first item of questions: one question whose quote is the "
               "whole text of {id}, split into its asks as rule 1 says, qid = Q and a number one higher than the highest question number in the other messages. Then list the "
               "questions of the other messages.")
+TYPED_ITEMS_RULE = ("\n6. {id} is what the user typed just now: {n} separate questions, one on each numbered line. List them as the "
+                    "first items of questions, in their order: one question for each line, whose quote is the whole text of the line "
+                    "without its number, split into its asks as rule 1 says, qid = Q and the numbers that follow the highest question "
+                    "number in the other messages. Then list the questions of the other messages.")
 
 
 # ---------------------------------------------------------------------------
@@ -327,11 +334,12 @@ def typed_questions(questions: list[dict], thread: list[dict], qid: str | None =
         return []
     own = [q for q in questions if q["message"] == m["id"]]
     points = K.pointer(m["text"])
+    items = [x for _, x in K.numbered_items(m["text"])] if points is None else []
     out = []
-    for text in [m["text"].strip()] if points is None else points[1]:
+    for text in items or ([m["text"].strip()] if points is None else points[1]):
         units = K.asking_sentences(text)
         mine = [q for q in own if norm_ws(q["quote"]) in norm_ws(text)]
-        if len(mine) > 1 and all(sum(norm_ws(u) in norm_ws(q["quote"]) for q in mine) == 1 for u in units) \
+        if not items and len(mine) > 1 and all(sum(norm_ws(u) in norm_ws(q["quote"]) for q in mine) == 1 for u in units) \
                 and all(any(norm_ws(u) in norm_ws(q["quote"]) for u in units) for q in mine):
             out += mine              # several questions, each whole: answered one by one
             continue
@@ -450,23 +458,24 @@ def validate_extraction(obj, thread: list[dict]) -> Extraction:
         names = [norm_ws(x) for x in names if isinstance(x, str) and x.strip() and len(x) <= 120][:MAX_NAMES]
         qs.append(dict(q, quote=q["quote"].strip(), names=names, asks=split, asks_source=source))
     typed = typed_message(thread)
-    linked = True                # did the model itself list the typed question, so that applies_to can name it
+    unlisted = []                # the typed questions the model did not list itself, so applies_to cannot name them
     if typed is not None:
         own = [q for q in qs if q["message"] == typed["id"]]
         lost = [d["item"]["qid"] for d in dropped if isinstance(d["item"], dict) and "message" in d["item"]
                 and d["item"]["message"] == typed["id"] and "qid" in d["item"] and isinstance(d["item"]["qid"], str)
                 and d["item"]["qid"].strip() and d["item"]["qid"] not in seen_q]
-        linked = bool(own or lost)
+        listed = {q["qid"] for q in own} | set(lost)
         others = [q for q in qs if q["message"] != typed["id"]]
         own = typed_questions(qs, thread, lost[0] if lost else None)
         qs = own + others
+        unlisted = [q["qid"] for q in own if q["qid"] not in listed]
         seen_q |= {q["qid"] for q in own}
     for k in obj["instructions"] if isinstance(obj["instructions"], list) else []:
         errs = _schema_errors(k, EXTRACT_SCHEMA["properties"]["instructions"]["items"])
         if not errs:
             k = dict(k, message=_message_of(k, ids), amends=[dict(a, message=_message_of(a, ids)) for a in k["amends"]])
-            if not linked and others and {q["qid"] for q in others} <= set(k["applies_to"]):
-                k["applies_to"] = k["applies_to"] + [q["qid"] for q in own]      # it governs every question
+            if unlisted and others and {q["qid"] for q in others} <= set(k["applies_to"]):
+                k["applies_to"] = k["applies_to"] + unlisted      # it governs every question
         if not errs:
             if k["message"] not in ids:
                 errs.append(f"message id {k['message']!r} does not exist")

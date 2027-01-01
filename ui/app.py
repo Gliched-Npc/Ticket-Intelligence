@@ -429,15 +429,16 @@ def _answers(v: dict, run_dir: str, ticket: str, only_message=None) -> None:
     tmap = texts["texts"] if "texts" in texts else {}
     if not answers:
         st.info("No answers here yet.")
-    for a in answers:
+    for n, a in enumerate(answers, 1):
+        typed = None if only_message is None else f"Question {n}" if len(answers) > 1 else "Question"
         with st.container(border=True):
-            _answer_card(a, run_dir, tmap, texts)
+            _answer_card(a, run_dir, tmap, texts, typed)
 
 
-def _answer_card(a: dict, run_dir: str, tmap: dict, texts: dict) -> None:
+def _answer_card(a: dict, run_dir: str, tmap: dict, texts: dict, name: str | None = None) -> None:
     """Question and answer first; evidence, calculations and checks one tab away."""
     with st.container(horizontal=True, vertical_alignment="center", gap="small"):
-        st.subheader(a["qid"] if isinstance(a["qid"], str) and QID_RE.match(a["qid"]) else "Question",
+        st.subheader(name or (a["qid"] if isinstance(a["qid"], str) and QID_RE.match(a["qid"]) else "Question"),
                      width="content")
         status_badge(a["status"])
         delivery_badge(a["delivery"])
@@ -702,7 +703,8 @@ def page_ask() -> None:
     if ticket is None:
         return
     q = st.text_area("Question", key="ask_q",
-                     help="Phrase your request as a question (ending with '?').")
+                     help="Phrase your request as a question (ending with '?'). For several questions, start each on a "
+                          "line of its own with 1., 2. and so on: each gets its own answer, so each has to make sense alone.")
     provider, model, embedder = _advanced("ask", "must match the ticket's build", with_charts=True)
     key_ok = _key_ok(provider)
     running = "ask_job" in st.session_state and C.job_returncode(st.session_state["ask_job"]) is None
