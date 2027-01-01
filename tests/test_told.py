@@ -64,6 +64,19 @@ def test_a_claim_told_in_other_words_is_told(answer, skipped):
     assert T.left_out([ask, other], answer, "why did they go") == skipped and T.left_out([ask], answer, "") == []
 
 
+@pytest.mark.parametrize("answer, skipped", [
+    ("The deadline is 8 May. Nothing is signed, so the office cannot conclude that the berth lease is approved.", []),
+    ("The deadline is 8 May.", ["A2"]),
+    ("The deadline is 8 May. The berth lease is for ten years.", ["A2"])])       # only words that the other part has too
+def test_a_part_answered_in_the_questions_own_words_is_told(answer, skipped):
+    def ask(n, quote, text):
+        return {"ask_id": n, "quote": quote, "ask": quote, "kind": "deliverable", "status": "supported",
+                "claims": [{"claim": {"text": text, "value": text, "citation": "C1"}, "verified": True}]}
+    asks = [ask("A1", "What is the berth lease deadline", "8 May"),
+            ask("A2", "can the office conclude that the berth lease is approved?", "Please do not claim that anything is settled.")]
+    assert T.left_out(asks, answer, "What is the berth lease deadline, and can the office conclude that the berth lease is approved?") == skipped
+
+
 def _owner(answer, question="What is the group's net pension asset, and how much is due to QPA?", ask="What is the group's net pension asset"):
     table = _chunk("c1", "Net asset: 350.7\nShort names, written out elsewhere in this document: QPA = Quay Pension Agency; SoFP = Statement",
                    kind="table", page=31, meta={"heading_chain": ["Annex C: QPA benefits"], "title": "Carried on the group SoFP"})

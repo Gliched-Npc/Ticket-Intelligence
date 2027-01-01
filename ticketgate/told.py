@@ -74,7 +74,7 @@ def gaps(asks: list[dict], answer: str, chunks, cited: list[dict]) -> tuple[str 
 
 def left_out(asks: list[dict], answer: str, question: str) -> list[str]:
     """Ids of the supported asks (of two or more) of which the answer text mentions no claim: no number of it and
-    hardly any of its own words. An ask for discrepancies is dealt with when the text speaks of them at all."""
+    hardly any of its own words. A sentence that takes up the ask's own words deals with it, however the claim is worded. An ask for discrepancies is dealt with when the text speaks of them at all."""
     numbers, words, asked, flat = _numbers(answer), _stems(answer), _stems(question), " ".join(answer.casefold().split())
 
     def mentioned(cl: dict) -> bool:
@@ -87,7 +87,9 @@ def left_out(asks: list[dict], answer: str, question: str) -> list[str]:
     def dealt_with(k: dict) -> bool:
         if ASKS_GAPS.search(f"{k['quote']} ; {k['ask']}"):
             return bool(_ON_GAPS.search(answer))
-        return any(mentioned(r["claim"]) for r in k["claims"])
+        own = _stems(k["quote"]) - set().union(*(_stems(o["quote"]) for o in parts if o is not k))
+        return any(mentioned(r["claim"]) for r in k["claims"]) or len(own) >= 2 and any(
+            4 * len(own & _stems(s)) >= 3 * len(own) for s in _SENTENCE.split(answer))
     parts = [k for k in asks if k["kind"] != "constraint"]
     return [] if len(parts) < 2 else [k["ask_id"] for k in parts if k["status"] == "supported" and "calc_verified" not in k
             and k["claims"] and not dealt_with(k)]
