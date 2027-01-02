@@ -2166,11 +2166,17 @@ def test_sizes_are_written_only_where_they_are_certain():
 
     cost = row("r1c", "Repairs", [("Outturn", "3,922"), ("Estimate", "4,100"), ("Share", "12%")], "£000's")
     claim = _claim("C1", "Repairs | 3,922 | 4,100 | 12%", "Repairs cost 3,922", "3,922", "Repairs", "Outturn")
-    # a cell no claim checked is not rewritten, its size is said; a percentage, a count and a year are left alone
+    # also a cell of the cited row that no claim names; a percentage, a count and a year are left alone
     text = "Presented in £000's for 2030, repairs cost £3,922 against £4,100 (share 12%, £0 left)."
     a = answer(text, [claim], [cost])
-    assert a["answer"] == text.replace("£3,922", "£3,922 thousand") + "\n\nUnit in the table: 4,100 is in £000's."
+    assert a["answer"] == text.replace("£3,922", "£3,922 thousand").replace("£4,100", "£4,100 thousand")
     assert a["answer_model_text"] == text and a["numbers_unsupported"] == ["£0"]
+    text = "In £000's, repairs cost £3,922 (an estimate of £4,100), (£4,100 before)."            # inside the bracket
+    assert answer(text, [claim], [cost])["answer"] == \
+        "In £000's, repairs cost £3,922 thousand (an estimate of £4,100 thousand), (£4,100 thousand before)."
+    sentence = _chunk("r2c", "The entry fee is £4,100.")                            # the other cell's digits as plain money
+    text = "In £000's, repairs cost £3,922 thousand against £4,100."
+    assert answer(text, [claim], [cost, sentence])["answer"] == text
     text = "In £000's, repairs cost £3,922-4,100."                                  # a range is not cut in two
     assert answer(text, [claim], [cost])["answer"] == text + "\n\nUnit in the table: 3,922 is in £000's."
     # a cited sentence has the same digits as plain money: which one is meant is not certain

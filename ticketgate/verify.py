@@ -1269,6 +1269,11 @@ def _missing_size(n: dict, text: str, units: list) -> str | None:
     return SIZE_WORDS[sizes.pop()]
 
 
+def _size_goes_at(n: dict) -> int:
+    """Right after the amount, inside a bracket that opened before it: "(staff of £3,922 thousand)"."""
+    return n["end"] - (n["raw"].endswith(")") and "(" not in n["raw"])
+
+
 def _said_in(n: dict, text: str, unit: tuple[str, Decimal, str]) -> str:
     """How a text gives the digits of a cell printed in unit: "same", "none" (no size
     stated: "£3,922" for £'000) or "other" ("£3,922 million", "$3,922k"). A size stated elsewhere
@@ -2825,7 +2830,7 @@ def verify_answers(obj: dict, pack: A.Pack, prompt: str, *, reduced: set, fallba
                 cell_units.setdefault(x["value"], []).append(unit_scale(r["cell"]["unit"]))
                 if count_not_money(f"{k['ask']}\n{r['claim']['text']}", cell_units[x["value"]][-1]):
                     counted.add(x["value"])
-        # the other cells of the cited rows: no claim checked them, so their size is said in a note only
+        # the other cells of the cited rows: the answer may repeat them without a claim
         row_units: dict[Decimal, list] = {}
         for ch in cited_chunks.values():
             for x in _cells(ch) if ch["kind"] == "table_row" else []:
@@ -2864,13 +2869,13 @@ def verify_answers(obj: dict, pack: A.Pack, prompt: str, *, reduced: set, fallba
                     continue
                 size = _missing_size(n, a["answer"], cell_units[n["value"]])
                 if size and n["value"] not in plain | counted:
-                    sizes.append((n["end"], size))
+                    sizes.append((_size_goes_at(n), size))
                 elif "none" in said and "same" not in said and not (
                         n["value"] in counted and _token_unit_scale(a["answer"], n) is None):    # "£30" is money
                     no_unit[n["num_raw"]] = said["none"][2]
-            elif n["value"] in row_units and n["value"] not in plain and None not in row_units[n["value"]] \
-                    and _missing_size(n, a["answer"], row_units[n["value"]]):
-                no_unit[n["num_raw"]] = row_units[n["value"]][0][2]
+            elif n["value"] in row_units and n["value"] not in plain and None not in row_units[n["value"]]:
+                if size := _missing_size(n, a["answer"], row_units[n["value"]]):
+                    sizes.append((_size_goes_at(n), size))
             key = ("num", n["value"])
             if key in cited_keys or key in q_keys or key in computed_keys \
                     or _is_page_count(n, a["answer"], list(cited_chunks.values())):
