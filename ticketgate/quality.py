@@ -18,6 +18,7 @@ from __future__ import annotations
 import re
 import time
 from decimal import Decimal
+from itertools import combinations
 
 from ticketgate import docmodel as D
 from ticketgate import verify as V
@@ -1367,6 +1368,61 @@ _DATE_ANY = re.compile(r"\b(\d{1,2})(?:st|nd|rd|th)?\s+(january|february|march|a
                        r"september|october|november|december)(?:\s+((?:19|20)\d\d))?\b", re.I)
 
 
+_BEFORE = re.compile(r"\b(?:previously|originally|as)\s+(?:reported|stated|published)\b", re.I)
+_ADJUSTED_BY = re.compile(r"\b(?:adjustments?|restatements?|corrections?|reclassifications?)\b", re.I)
+_RESTATED = re.compile(r"\brestated\b", re.I)
+
+
+def restated_issues(chunks: list[dict]) -> list[dict]:
+    """A row of a restatement table whose amount before and adjustment do not add up to the restated amount."""
+    out = []
+    for r in chunks:
+        cells = r["meta"]["cells"] if r["kind"] == "table_row" and "cells" in r["meta"] else []
+        names = [c["column"] or "" for c in cells]
+        at = [[i for i, n in enumerate(names) if rx.search(n) and not (rx is not _RESTATED and _RESTATED.search(n))]
+              for rx in (_BEFORE, _ADJUSTED_BY, _RESTATED)]
+        if len(cells) < 3 or any(len(x) != 1 for x in at) or any(cells[x[0]]["value"] is None for x in at):
+            continue
+        b, a, n = (x[0] for x in at)
+        before, change, now = (cells[i]["value"] for i in (b, a, n))
+        if D.near(before + change, now):
+            continue
+        hint = "; it does with the opposite sign on the adjustment" if D.near(before - change, now) else ""
+        out.append(issue("arithmetic", f"{where(_location(r))}: '{r['meta']['row_label']}' under '{names[n]}' is printed as {cells[n]['raw']}, but "
+                         f"{cells[b]['raw']} and the adjustment {cells[a]['raw']} add up to {_fmt_like(before + change, cells[n]['raw'])}{hint}",
+                         [_cell_ev(r, i, f"{r['meta']['row_label']} | {names[i]}") for i in (n, b, a)],
+                         details={"stated": now, "sum": before + change}))
+    return out
+
+
+def size_issues(chunks: list[dict]) -> list[dict]:
+    """An amount and its two parts in one sentence that add up only when one of them has the size of the others
+    ("£40.3bn: £23.0bn and £17.3m"). Only amounts of three or more digits, which do not add up by chance."""
+    out = []
+    for c in chunks:
+        if c["kind"] in ("table", "chart"):
+            continue
+        for sent in _sentences(c["meta"]["row_label"] if c["kind"] == "table_row" else _body(c)):
+            masked = V.mask_non_quantities(sent)[0]
+            ns = [(n, u) for n in V.numbers_in(masked) if n["value"] is not None and len(re.sub(r"\D", "", n["num_raw"])) >= 3
+                  and (u := _unit_of_token(masked, n)) is not None and u[0] in _CURRENCIES]
+            sizes = [u[1] for _, u in ns]
+            odd = [i for i, x in enumerate(sizes) if sizes.count(x) == 1]
+            if not 3 <= len(ns) <= 8 or len(odd) != 1 or len(set(sizes)) != 2 or len({u[0] for _, u in ns}) != 1:
+                continue
+            fits = [g for g in combinations(range(len(ns)), 3) if odd[0] in g
+                    and abs(ns[g[1]][0]["value"] + ns[g[2]][0]["value"] - ns[g[0]][0]["value"])
+                    <= max(Decimal(1).scaleb(-_places(ns[i][0]["num_raw"])) for i in g)]
+            if len(fits) == 1:
+                group = [ns[i] for i in fits[0]]
+                raws = [V._with_unit(masked, n) for n, _ in group]
+                out.append(issue("unit", f"{where(_location(c))}: {V._with_unit(masked, ns[odd[0]][0])} is printed in another size than the amounts beside it, but {raws[0]}, "
+                                 f"{raws[1]} and {raws[2]} add up only when all three have the same size",
+                                 [{"raw": n["raw"], "value": str(n["value"]), "source": "text", "context": sent[:300],
+                                   "reading": _reading(c), "location": _location(c, line=i)} for i, (n, _) in enumerate(group)]))
+    return out
+
+
 def date_issues(chunks: list[dict]) -> list[dict]:
     """Dates that cannot exist (31 April, 30 February, 29 February in a year
     that is not a leap year). A number above 31 before a month is not read
@@ -1642,7 +1698,7 @@ def validate(chunks: list[dict], chart_readings: list[tuple[dict, dict]] | None 
     chunks = [c for c in chunks if "joined_from" not in c["meta"]]
     fs = facts(chunks, chart_readings)
     iss = (conflicts(fs, similar=similar) + repeated_row_issues(chunks) + calculation_issues(fs) + unit_issues(fs)
-           + arithmetic_issues(chunks) + date_issues(chunks) + reference_issues(chunks)
+           + size_issues(chunks) + restated_issues(chunks) + arithmetic_issues(chunks) + date_issues(chunks) + reference_issues(chunks)
            + missing_issues(chunks, chart_readings) + coverage_issues(chunks))
     uniq: dict = {}
     for i in iss:
@@ -1873,6 +1929,36 @@ def chunk_index(issues: list[dict], chunks: dict) -> dict:
         for cid in ids:
             out.setdefault(cid, []).append(i)
     return out
+
+
+def units_from_same_rows(chunks: dict) -> dict:
+    """A table that prints no unit gets the one of another table of the report that prints the same rows with the same
+    amounts (two rows or more) and states its unit; meta['unit_page'] says where. Nothing is taken when two tables differ.
+    Copies only, as in annotate_chunks."""
+    printed, without = {}, {}
+    for c in chunks.values():
+        if c["kind"] != "table_row" or "cells" not in c["meta"] or not (name := V.norm_label(c["meta"]["row_label"] or "")):
+            continue
+        amounts = {v for x in c["meta"]["cells"] if x["raw"] and not V.is_dash(x["raw"]) and "%" not in x["raw"]
+                   and (v := V.parse_operand(x["raw"])) is not None and abs(v) >= 100}
+        table = c["part_id"], D.table_id(c)
+        for v in amounts:
+            if V._unit_of(c):
+                printed.setdefault((c["part_id"], name, v), set()).add((table[1], V._unit_of(c), c["page_physical"]))
+            else:
+                without.setdefault(table, []).append((name, v))
+    found = {}
+    for (part, tid), seen in without.items():
+        rows: dict = {}
+        for name, v in seen:
+            for t in printed[(part, name, v)] if (part, name, v) in printed else ():
+                rows.setdefault(t, set()).add(name)
+        good = [t for t, names in rows.items() if len(names) >= 2]
+        if good and len({V.unit_scale(u) for _, u, _ in good}) == 1 and V.unit_scale(good[0][1]) is not None:
+            found[tid] = min(good, key=lambda t: t[2] or 0)
+    return {cid: dict(c, meta=dict(c["meta"], unit_raw=found[t][1], unit_page=found[t][2]))
+            if c["kind"] in ("table", "table_row") and (t := D.table_id(dict(c, chunk_id=cid))) in found and not V._unit_of(c) else c
+            for cid, c in chunks.items()}
 
 
 def annotate_chunks(chunks: dict, issues: list[dict]) -> dict:
