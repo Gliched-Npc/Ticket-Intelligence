@@ -50,15 +50,19 @@ def _answer_prompt_fn(pack: A.Pack, repair_note: str | None, *, purpose: str = "
         if len(pack.questions) > 1 and spec.provider == "ollama":
             return None, {"reason": "multi-question batch skipped for small-budget ollama; split per question",
                           "tokens_counted": None}
-        p = pack.fit(budget, count)
+
+        def whole(p: str) -> str:
+            if spec.provider == "ollama":
+                p = p.replace(A.RULES_ANSWER, A.RULES_ANSWER + FALLBACK_RULE, 1)
+            if repair_note:
+                p = p.replace("TASK: answer\n", f"TASK: {purpose}\n" + repair_note + "\n", 1)
+            return p
+        p = pack.fit(budget, lambda s: count(whole(s)))     # what is added must fit too
         if p is None:
             return None, {"reason": f"even one evidence item per question exceeds the budget {budget}",
                           "tokens_counted": pack.tokens_counted}
-        if spec.provider == "ollama":
-            p = p.replace(A.RULES_ANSWER, A.RULES_ANSWER + FALLBACK_RULE, 1)
-        if repair_note:
-            p = p.replace("TASK: answer\n", f"TASK: {purpose}\n" + repair_note + "\n", 1)
-        return p, {"tokens_counted": count(p), "chunk_ids": pack.chunk_ids_in_prompt(),
+        p = whole(p)
+        return p, {"tokens_counted": pack.tokens_counted, "chunk_ids": pack.chunk_ids_in_prompt(),
                    "labels": dict(pack.labels), "kept": {k: list(v) for k, v in pack.kept.items()},
                    "reduced": sorted(pack.reduced), "prompt": p}
     return make
@@ -712,6 +716,8 @@ def run(*, conn, user_id: str, ticket_id: str, retriever, client: L.LLMClient,
             rep_obj, rep_probs = _parse_answer(res_v.text)
             if not rep_probs:
                 rep_prompt = _restore(repair_pack, res_v.prompt_meta)
+                # dropped for the first answer, so the correction never saw it either
+                repair_pack.reduced |= pack.reduced & {q["qid"] for q in failing_qs}
                 prompts_used.append(rep_prompt)
                 rep_fb_ollama = res_v.fallback and res_v.provider == "ollama"
                 rep_ver = V.verify_answers(rep_obj, repair_pack, rep_prompt,
@@ -727,6 +733,7 @@ def run(*, conn, user_id: str, ticket_id: str, retriever, client: L.LLMClient,
                     if _takes_repair(old, ra):
                         verified_by_qid[qid] = ra
                         pack.kept[qid] = list(repair_pack.kept[qid])
+                        pack.reduced |= repair_pack.reduced & {qid}
         except L.AllModelsFailed as exc:
             log(f"verify_repair: skipped ({client.scrub(str(exc))[:200]})")
 

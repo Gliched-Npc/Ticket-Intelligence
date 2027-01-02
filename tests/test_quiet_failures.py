@@ -59,3 +59,66 @@ def test_a_difference_taken_the_other_way_round_is_not_a_wrong_sum():
     calc = _calc("difference", _op("a", "900"), _op("b", "920"), result="20")
     (a,) = _verify(pack, prompt, _ans(answer="The difference is 20.", citations=["C1"], calculations=[calc]))
     assert V.FLAG_WRONG_SUM not in a["flags"] and a["status"] == "answered", a["flags"]
+
+
+# --- the size limit counts the whole prompt ---------------------------------------------------------------
+
+def _long_pack():
+    return _pack([_chunk(f"c{i}", f"Part {i} " + "word " * 200) for i in range(1, 7)])[0]
+
+
+def _words(s: str) -> int:
+    return len(s.split())
+
+
+def test_the_note_of_a_correction_counts_towards_the_limit():
+    plain, _ = answering._answer_prompt_fn(_long_pack(), None)(10 ** 6, _words, L.ModelSpec("k", "fake", "m", {}))
+    budget = _words(plain) + 10
+    pack = _long_pack()
+    prompt, meta = answering._answer_prompt_fn(pack, "fix " * 300)(budget, _words, L.ModelSpec("k", "fake", "m", {}))
+    assert _words(prompt) == meta["tokens_counted"] <= budget
+    assert meta["reduced"] == ["Q1"] and prompt.count("fix") >= 300      # evidence made room, and that is recorded
+
+
+def test_a_note_that_cannot_fit_is_refused():
+    prompt, meta = answering._answer_prompt_fn(_long_pack(), "fix " * 10 ** 4)(
+        9000, _words, L.ModelSpec("k", "fake", "m", {}))
+    assert prompt is None and "exceeds the budget" in meta["reason"]
+
+
+def test_a_corrected_answer_keeps_the_mark_that_evidence_was_dropped():
+    text = "Q1. What is revenue?"
+    email = _email_chunk(str(uuid.uuid4()), 0, text)
+    first = _mk_chunk(str(uuid.uuid4()), "Revenue was 500.", page=1)
+    more = [_mk_chunk(str(uuid.uuid4()), f"Other {i} " + "word " * 700, page=i) for i in range(2, 6)]
+    chunks = {c["chunk_id"]: c for c in [email, first, *more]}
+    conn = FakeConn(chunks)
+
+    class _Ret:
+        build_id = first["build_id"]
+
+        def chunks(self):
+            return chunks
+
+        def retrieve(self, query, *, include_email=True):
+            return {"hits": [{"rank": i, "chunk_id": c["chunk_id"], "kind": c["kind"], "page_physical": i,
+                              "scores": {"rrf": 1.0}} for i, c in enumerate([first, *more], 1)],
+                    "top_weak": False, "rounds": [{"round": 0}], "rerank": None, "timings_ms": {}}
+
+    def answer(quote):
+        claim = dict(dict.fromkeys(A.CLAIM_FIELDS, ""), text="Revenue was 500.", citation="C1", quote=quote,
+                     value="500", value_type="number")
+        return json.dumps({"answers": [dict(_ans(answer="Revenue was 500.", citations=["C1"]), conflicts=[],
+                                            asks=[{"ask_id": "A1", "status": "supported", "claims": [claim]}])]})
+    ext = json.dumps({"instructions": [], "questions": [
+        {"qid": "Q1", "message": "M1", "position": 1, "quote": text,
+         "asks": [{"ask_id": "A1", "quote": "What is revenue?", "ask": "revenue", "kind": "deliverable"}]}]})
+    fake = L.FakeProvider(script=[ext, answer("Revenue was 500 in all."), answer("Revenue was 500.")])
+    rules = len(A.RULES_ANSWER.split())
+    cfg = _cfg(fk={"provider": "fake", "model_id": "fk-red", "daily_cap": 100, "prompt_token_budget": rules + 1500})
+    tid = str(uuid.uuid4())
+    client = L.LLMClient(conn, user_id="u", ticket_id=tid, profile="t", config=cfg, providers={"fake": fake}, force=True)
+    res = answering.run(conn=conn, user_id="u", ticket_id=tid, retriever=_Ret(), client=client, log=lambda *_: None)
+    (a,) = res["answers"]
+    assert [c["purpose"] for c in res["calls"]] == ["extract", "answer", "answer_repair_verify"]
+    assert a["status"] == "answered" and V.FLAG_REDUCED in a["flags"], a["flags"]

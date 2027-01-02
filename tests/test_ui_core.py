@@ -334,3 +334,9 @@ def test_a_long_question_is_passed_on_whole(roots, monkeypatch):
     assert ["--fresh" in cmd for cmd in sent] == [False, True]           # a stored reply is only passed over when asked to
     with pytest.raises(ValueError, match="empty"):
         C.start_ask_job("3c18607a-df4b-40b9-89f5-c71be47c76ed", "  ", "fake", "hash")
+
+
+def test_a_full_answer_still_says_that_evidence_was_dropped():
+    (line,) = C.worth_knowing(["document issue: x", "reduced evidence"])
+    assert "not sent to the model" in line
+    assert C.worth_knowing(["fallback model, reduced evidence", "units"]) == []

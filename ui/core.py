@@ -588,6 +588,12 @@ _NOT_A_REASON = re.compile(r"^(?:document issue|source conflict reported|fallbac
                            r"|is a chart or image region|is figure text grouped")
 
 
+def worth_knowing(flags: list[str]) -> list[str]:
+    """What the reader of a full answer must see without opening a tab."""
+    return ["Some of the evidence found was not sent to the model, to stay within its size limit."
+            if f == "reduced evidence" else f for f in flags if f == "reduced evidence"]
+
+
 def _more_detail(d) -> dict | None:
     """RAG's longer answer, shown under a database answer: {"answer", "pages"}."""
     if not isinstance(d, dict) or not isinstance(_f(d, "answer"), str):

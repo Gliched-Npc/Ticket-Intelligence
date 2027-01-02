@@ -454,6 +454,8 @@ def _answer_card(a: dict, run_dir: str, tmap: dict, texts: dict, name: str | Non
         st.warning(C.withheld_text(a))
     if a["status"] != "answered" and a["flags"]:
         text_lines("Why it isn't fully answered", a["flags"])
+    elif C.worth_knowing(a["flags"]):
+        text_lines("Good to know", C.worth_knowing(a["flags"]))
     conflicts = C._strs(a["conflicts"]) if a["conflicts"] else []
     n_checks = len(a["flags"]) + len(a["missing_evidence"]) + len(conflicts) + len(a["numbers_unsupported"])
     ev, calc, checks = st.tabs([f":material/format_quote: Evidence ({len(a['citations'])})",
