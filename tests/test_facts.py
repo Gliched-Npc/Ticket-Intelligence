@@ -49,6 +49,18 @@ def test_reasoning_or_unclear_period_goes_to_rag():
     assert F.lookup(two, COSTS) is None                                    # two things asked
 
 
+def test_a_lookup_never_gives_one_figure_of_several_asked():
+    rows = [("Staff costs", ["1,200", "1,300"]), ("Rent", ["300", "310"]), ("Total", ["900", "950"])]
+    t = _tb(rows, ["Actual 2031", "Budget"], title="Total costs: actual against budget, staff costs and rent")
+    assert F.lookup(_q("What were staff costs in 2031?"), t)["cell"]["raw"] == "1,200"
+    assert F.lookup(_q("What were the actual staff costs in 2031?"), t)["cell"]["raw"] == "1,200"
+    for q in ("What were staff costs and rent in 2031?", "What were staff costs and the total in 2031?",   # another row
+              "What were the actual and budget staff costs in 2031?"):                                     # another column
+        assert F.lookup(_q(q), t) is None, q
+    t = _tb([("Spend", [None]), ("Pay", ["5"]), ("Non-pay", ["7"])], ["Q3 spend"])    # an empty heading, its own column
+    assert F.lookup(_q("What was non-pay Q3 spend?"), t)["cell"]["raw"] == "7"
+
+
 def test_disputed_or_conflicting_cells_go_to_rag():
     alt = {"label": "Staff costs", "values": ["1,280", "1,150"], "columns": ["2031", "2030"]}
     disputed = dict([_row("t1r0", "Staff costs", [("2031", "1,200"), ("2030", "1,150")], alt=alt)])
@@ -161,7 +173,7 @@ def test_the_cell_is_used_only_when_rag_gives_the_same_number():
 
 def test_the_main_number_of_a_clean_rag_answer_is_enough():
     """RAG may add other numbers after the one asked for: the cell is still confirmed by the first."""
-    hit, _ = _pick("How much was paid in 2030?", YEARS, "r2", "c2")
+    hit, _ = _pick("How much was paid in 2030?", YEARS, "r2", "c2", "The members were paid {value}.")
     def main(text, q="How much was paid in 2030?", **over):
         rag = dict({"status": "answered", "answer": text, "flags": [], "conflicts": [], "approximate_sources": [],
                     "low_confidence_sources": []}, **over)
@@ -175,6 +187,22 @@ def test_the_main_number_of_a_clean_rag_answer_is_enough():
     for over in ({"status": "partly"}, {"status": "abstain"}, {"flags": ["a warning"]}, {"conflicts": [{}]},
                  {"approximate_sources": ["C2"]}, {"low_confidence_sources": [{}]}):
         assert not main("It paid £810k, made up of £600k and £210k.", **over), over
+
+
+def test_a_full_rag_answer_is_not_cut_to_one_of_the_figures_asked():
+    t = _tb([("Cash needed", ["500", "620", "120"])], ["Outturn 2031", "Estimate 2031", "Outturn vs Estimate, saving 2031"])
+    def main(q, sentence="The outturn for cash needed was {value}.", column="c1"):
+        hit, why = _pick(q, t, "r1", column, sentence)
+        assert why is None
+        return F.same_main_number(q, {"status": "answered", "answer": f"It was £{hit['cell']['raw']}k, then £620k and £77k.",
+                                      "flags": [], "conflicts": [], "approximate_sources": [], "low_confidence_sources": []}, hit)
+    assert main("What was the outturn for cash needed in 2031?")
+    assert not main("What were the outturn and the Estimate for cash needed in 2031?")
+    assert not main("What were the outturn, the Estimate and the saving for cash needed in 2031?",
+                    "The saving against Estimate was {value}.", "c3")             # the column's own name holds all three
+    assert not main("What was the outturn for cash needed and the tax in 2031?")   # a short word counts too
+    for q in ("What was the outturn for cash needed in both halves of 2031?", "What was each outturn for cash needed in 2031?"):
+        assert not main(q, "The outturn for cash needed in the halves was {value}.")
 
 
 def test_the_sentence_adds_no_number_or_scope():

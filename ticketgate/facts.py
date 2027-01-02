@@ -21,8 +21,9 @@ Python copies its number and unit (hit_from_pick, answer_obj). The model never
 gives the number. The year in the question must be the cell's own year, the
 answer passes the same checks, and RAG must reach the same number on its own
 (same_number): the model sometimes names a wrong cell. When RAG adds other numbers,
-its first one must be the cell's and its answer clean (same_main_number); RAG's
-text is then kept under the database answer. Anything else stays with RAG.
+its first one must be the cell's, its answer clean and the question about this one
+figure (same_main_number); RAG's text is then kept under the database answer.
+Anything else stays with RAG.
 
 Chart readings and figure values are not used: they are model-read and
 approximate, so they stay RAG evidence with their approximate label.
@@ -98,6 +99,22 @@ def _alternate_disagrees(row: dict, cell: dict) -> bool:
     return not found or any(v != V.parse_operand(cell["raw"]) for v in found)      # not found: not confirmed
 
 
+def _names_another(question: str, hit: dict, chunks: dict) -> bool:
+    """Does the question also name another row of the cell's table, or another column of its row?
+    One cell would then answer only a part of it."""
+    row, cell = hit["row"], hit["cell"]
+    own = {V._strip_footnote_label(x) for x in _names(row)}
+    rest = f" {V.norm_label(question)} "
+    for name in sorted({*own, V.norm_label(cell["column"])}, key=len, reverse=True):
+        rest = rest.replace(f" {name} ", " | ")
+    for other in chunks.values():
+        if other["kind"] == "table_row" and other["meta"]["table_key"] == row["meta"]["table_key"] \
+                and any(c["raw"] for c in other["meta"]["cells"]):
+            if any(_stems(x) and x not in own and f" {x} " in rest for x in map(V._strip_footnote_label, _names(other))):
+                return True
+    return any((_stems(c["column"]) - _stems(cell["column"])) & _stems(rest) for c in row["meta"]["cells"])
+
+
 def lookup(question: dict, chunks: dict) -> dict | None:
     """The one stored cell a question asks for, or None (then RAG answers).
     Returns {"chunk_id", "row", "cell", "line"}."""
@@ -140,7 +157,7 @@ def lookup(question: dict, chunks: dict) -> dict | None:
         return None
     if len({V.parse_operand(h["cell"]["raw"]) for h in found}) != 1:
         return None                   # same row and period, different values in different tables
-    if _count_in_money(question["quote"], found[0]["row"], found[0]["cell"]):
+    if _count_in_money(question["quote"], found[0]["row"], found[0]["cell"]) or _names_another(q, found[0], chunks):
         return None
     return found[0]
 
@@ -365,13 +382,25 @@ def same_number(rag: dict, hit: dict) -> bool:
     return rag["status"] != "abstain" and bool(said) and all(ok for _, ok in said)
 
 
+_SEVERAL = re.compile(r"\b(?:both|each|every|all|respectively)\b", re.I)
+
+
+def _asks_more(question: str, sentence: str) -> bool:
+    """Does the question name something the sentence around the one number leaves out ("the Estimate and the saving")?
+    A sentence in other words counts as well: the RAG answer, shown instead, is complete and checked."""
+    def words(text: str) -> set:
+        return {w[:-1] if w.endswith("s") else w for w in re.findall(r"[a-z]{3,}", text.lower())
+                if w not in _FILLER and w not in _ASKING}
+    return bool(_SEVERAL.search(question)) or not words(question) <= words(sentence)
+
+
 def same_main_number(question: str, rag: dict, hit: dict) -> bool:
     """Is the cell's number the first one of a clean RAG answer (numbers repeated from the question aside),
-    and does the database have a clear sentence for it?
+    does the database have a clear sentence for it, and is it all the question asks for?
     An answer with a warning, a conflict or a weak source is not clean: its other numbers may matter."""
     if rag["status"] != "answered" or any(rag[k] for k in ("flags", "conflicts", "approximate_sources",
                                                              "low_confidence_sources")) \
-            or clear_sentence(question, hit) is None:
+            or clear_sentence(question, hit) is None or _asks_more(question, hit["sentence"]):
         return False
     asked = {abs(n["value"]) for n in V._quantities(question)}
     said = [ok for n, ok in _numbers_against(rag, hit) if ok or abs(n["value"]) not in asked]

@@ -777,7 +777,8 @@ def run(*, conn, user_id: str, ticket_id: str, retriever, client: L.LLMClient,
         if not F.same_number(rag, h):
             cited = [chunks[cid] for cid, lab in global_lab.items() if lab in rag["citations"]]
             if not (F.same_main_number(quotes[qid], rag, h) and _same_document(rag, h, cited)):
-                retrieval[qid]["not_from_database"] = "the stored cell and the RAG answer do not give the same number"
+                retrieval[qid]["not_from_database"] = "the stored cell and the RAG answer do not give the same number, " \
+                                                      "or the question asks for more than this cell"
                 continue
             a["more_detail"] = {"answer": rag["answer"], "pages": sorted({c["page_physical"] for c in cited})}
         db_answers[qid] = verified_by_qid[qid] = a
