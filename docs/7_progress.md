@@ -1601,3 +1601,9 @@ question names another row or column of the table (`_names_another`). 113 saved 
 Tests: full suite passed except one new test with a wrong example in it; example corrected, `test_facts.py` passes, code unchanged since.
 Q10 to Q15 asked live (Flash-Lite): Q12 "answered", the others "partly". Raw answers: `Q10_to_Q15_raw_answers_2027-01-02.md` in Downloads.
 Not scored, nothing fixed: the user reads them first.
+
+### Q10 to Q15 checked against page pictures (2 January, nothing fixed)
+List: `Q10_to_Q15_check_against_PDF_2027-01-02.md` in Downloads. Copied figures are right except one (Q11: 61 for 55). The mistakes are in what a figure is called, whose it
+is, its unit, direction or date: Q11 liabilities called maximum exposure; Q12 whole Group's net position given for the EU settlement and shown as "answered"; Q13 Pool Re's
+derivatives counted as the Bank of England's; Q14 no "million" (the cited tables print no unit) and "increased" for a fall; Q15 date of the second tranche given to the first.
+The passage that settles it was not sent to the model in Q13 (p178, Pool Re) and Q15 (p134, 6 March); in Q11 and Q12 it was.
