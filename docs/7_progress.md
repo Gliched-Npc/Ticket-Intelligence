@@ -1541,3 +1541,12 @@ A question can still ask for "printed page 253" and gets page 254. Nothing is re
 ### Gemini Helium can be picked (1 January)
 Under Advanced (profile `live_helium`): Helium first, Flash-Lite if it fails. Nothing else uses it and the default stays Flash 3.6.
 Two tiny test calls answered right, in 31 and 35 seconds. 20 free calls a day. Three finance questions were answered with the right main figures, in about 8 minutes. Not tried on pictures, so chart reading goes to Flash-Lite.
+
+### Quiet failures made visible (2 January)
+Same rules for every model. An answer with a number in no cited source, or a sum Python disagrees with, is now "partly" (the model chooses the order of a
+difference, so there only the size counts). The size limit counts the whole prompt, also a correction's note, and "reduced evidence" survives a correction and
+shows on the card. A rule only the model says it followed is named. `gemini_tiebreaker` is obeyed: with it off no image of an identifier is sent, so two readings that
+differ stay open. An Ask that ends without a result is an error. The model's settings are part of the key of a stored reply: the first repeat of an old question
+sends new calls; `--replay-only` still finds the old ones.
+Tests: 2,259 passed. 26 saved asks replayed without sending: 23 keep their status; 3 are not found, before these changes either.
+NOT done: a right number with a wrong meaning in a sentence; a page that search never sent; anything for the offline model.
