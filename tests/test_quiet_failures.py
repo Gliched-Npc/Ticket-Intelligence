@@ -180,7 +180,7 @@ TID = str(uuid.uuid4())
 
 @pytest.mark.parametrize("change,reused", [
     ({}, True), ({"daily_cap": 5}, True), ({"display_name": "Another name"}, True), ({"num_ctx_note": "why"}, True),
-    ({"max_output_tokens": 50}, False), ({"num_ctx": 9}, False), ({"thinking": True}, False)])
+    ({"max_output_tokens": 50}, False), ({"num_ctx": 9000}, False), ({"thinking": True}, False)])
 def test_a_stored_reply_is_reused_only_for_the_same_settings(change, reused):
     conn = FakeConn()
     _call(conn, _cfg(fk=_model(max_output_tokens=100)), ['{"n": 1}'])

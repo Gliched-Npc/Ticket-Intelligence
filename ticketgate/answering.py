@@ -22,10 +22,7 @@ from ticketgate import llm as L
 from ticketgate import quality as QI
 from ticketgate import verify as V
 
-FALLBACK_RULE = ("\n8. You are a fallback model working with reduced evidence: when the evidence does not "
-                 "clearly support an answer, abstain rather than guess.")
-
-
+CUT_OFF = "the model's reply was cut off at its output limit, also after one repair: abstain"
 FLAG_UNLISTED = "the latest message also asks this, and it is not answered here: "
 
 
@@ -47,13 +44,11 @@ def _extract_prompt_fn(thread, repair_note: str | None):
 
 def _answer_prompt_fn(pack: A.Pack, repair_note: str | None, *, purpose: str = "answer"):
     def make(budget, count, spec):
-        if len(pack.questions) > 1 and spec.provider == "ollama":
-            return None, {"reason": "multi-question batch skipped for small-budget ollama; split per question",
+        if len(pack.questions) > int(spec.opt("questions_per_call", len(pack.questions))):
+            return None, {"reason": f"takes {spec.opt('questions_per_call')} question(s) per call; split per question",
                           "tokens_counted": None}
 
         def whole(p: str) -> str:
-            if spec.provider == "ollama":
-                p = p.replace(A.RULES_ANSWER, A.RULES_ANSWER + FALLBACK_RULE, 1)
             if repair_note:
                 p = p.replace("TASK: answer\n", f"TASK: {purpose}\n" + repair_note + "\n", 1)
             return p
@@ -240,11 +235,11 @@ def _batch_questions(questions: list[dict], ranked: dict, chunks: dict, thread: 
         return [list(questions)]
     chain = client.chain()
     first_budget = int(chain[0].opt("prompt_token_budget")) if chain and chain[0].opt("prompt_token_budget") else 200_000
-    if first_budget <= 20_000:
+    max_q = int(chain[0].opt("questions_per_call", 3)) if chain else 3
+    if first_budget <= 20_000 or max_q == 1:
         return [[q] for q in questions]
     base_est = math.ceil((len(A.RULES_ANSWER) + sum(len(m["text"]) + 120 for m in thread)) / 3) + 500
     target_tokens = 16_000
-    max_q = 3
     batches: list[list[dict]] = []
     cur: list[dict] = []
     cur_est = base_est
@@ -376,10 +371,11 @@ def _read_chart(chart_reader, chunk: dict, page_context: list[str], questions: l
 
 
 def run(*, conn, user_id: str, ticket_id: str, retriever, client: L.LLMClient,
-        evidence_k: int = 8, log=print, after_retrieval=None, chart_reader=None,
+        evidence_k: int | None = None, log=print, after_retrieval=None, chart_reader=None,
         earlier_questions: str = "skip", retrieval_mode: str = "question+asks",
         quality_issues: list[dict] | None = None, database_step: str = "pick") -> dict:
-    """after_retrieval(): called once retrieval is done and before call 2,
+    """evidence_k: pieces of evidence per question; None: the setting of the profile's first model, else 8.
+    after_retrieval(): called once retrieval is done and before call 2,
     e.g. to release GPU workers so a local model has the memory.
     chart_reader: a ticketgate.charts.ChartReader to read the chart that is a
     question's top evidence (off when None).
@@ -404,6 +400,8 @@ def run(*, conn, user_id: str, ticket_id: str, retriever, client: L.LLMClient,
         raise ValueError("earlier_questions must be 'skip' or 'answer'")
     if retrieval_mode not in ("question", "question+asks"):
         raise ValueError("retrieval_mode must be 'question' or 'question+asks'")
+    if evidence_k is None:
+        evidence_k = int(client.chain()[0].opt("evidence_k", 8))
     t_all = time.perf_counter()
     times: dict[str, float] = {}
     calls: list[dict] = []
@@ -628,11 +626,13 @@ def run(*, conn, user_id: str, ticket_id: str, retriever, client: L.LLMClient,
         prompt = _restore(sub_pack, res.prompt_meta)
         batch_res = res
         obj, problems = _parse_answer(res.text)
-        status = "valid"
+        status, was_cut = "valid", False
         if problems:
             log(f"answer ({','.join(q['qid'] for q in qs)}): schema problems ({len(problems)}); one repair call")
             note = ("Your previous output did not match the schema; output a corrected JSON object. "
                     "Problems:\n- " + "\n- ".join(problems[:30]))
+            if res.cut_off:
+                note += "\nIt was cut off at the output limit: write shorter."
             res2 = client.call("answer_repair", A.SYSTEM_ANSWER, A.ANSWER_SCHEMA,
                                _answer_prompt_fn(sub_pack, note))
             calls.append(_call_info(res2, "answer_repair"))
@@ -647,7 +647,7 @@ def run(*, conn, user_id: str, ticket_id: str, retriever, client: L.LLMClient,
                     for q1 in qs:
                         _run_batch([q1])
                     return
-                problems = problems2
+                problems, was_cut = problems2, res2.cut_off
                 status = "invalid after one repair"
         final_res = batch_res
         if batch_res.fallback:
@@ -661,15 +661,14 @@ def run(*, conn, user_id: str, ticket_id: str, retriever, client: L.LLMClient,
             pack.kept[q["qid"]] = list(sub_pack.kept[q["qid"]])
         pack.reduced |= sub_pack.reduced
 
-        fallback_ollama = batch_res.fallback and batch_res.provider == "ollama"
         if problems:
-            ver = V.all_abstain(sub_pack, "model output did not match the schema after one repair: abstain",
-                                reduced=sub_pack.reduced, fallback=fallback_ollama)
+            ver = V.all_abstain(sub_pack, CUT_OFF if was_cut else "model output did not match the schema after one repair: abstain",
+                                reduced=sub_pack.reduced, fallback=False)
         else:
             for a_raw in obj["answers"]:
                 raw_by_qid[a_raw["qid"]] = a_raw
-            ver = V.verify_answers(obj, sub_pack, prompt, reduced=sub_pack.reduced, fallback=fallback_ollama)
-        if batch_res.fallback and not fallback_ollama:
+            ver = V.verify_answers(obj, sub_pack, prompt, reduced=sub_pack.reduced, fallback=False)
+        if batch_res.fallback:
             for a in ver:
                 a["flags"].append(f"fallback model {batch_res.model} (primary failed or was refused)")
         for a in ver:
@@ -692,11 +691,13 @@ def run(*, conn, user_id: str, ticket_id: str, retriever, client: L.LLMClient,
     failing_items = [(q, _actionable_verify_problems(verified_by_qid[q["qid"]]))
                      for q in ext.questions if q["qid"] in raw_by_qid]
     failing_items = [(q, ps) for q, ps in failing_items if ps]
-    if failing_items:
-        failing_qs = [q for q, _ in failing_items]
+    first = client.chain()[0]
+    size = int(first.opt("questions_per_call", len(failing_items) or 1))
+    for group in [failing_items[i:i + size] for i in range(0, len(failing_items), size)]:
+        failing_qs = [q for q, _ in group]
         lines = ["Your previous answers had verification problems; output corrected JSON answers for ONLY "
                  "these questions (keep every quote verbatim and every table cell row_label/column_header/period accurate):"]
-        for q, ps in failing_items:
+        for q, ps in group:
             lines.append(f"\nQuestion {q['qid']} previous answer: {json.dumps(raw_by_qid[q['qid']], ensure_ascii=False)}")
             lines.append(f"Question {q['qid']} verification problems:")
             for p in ps[:15]:
@@ -719,10 +720,9 @@ def run(*, conn, user_id: str, ticket_id: str, retriever, client: L.LLMClient,
                 # dropped for the first answer, so the correction never saw it either
                 repair_pack.reduced |= pack.reduced & {q["qid"] for q in failing_qs}
                 prompts_used.append(rep_prompt)
-                rep_fb_ollama = res_v.fallback and res_v.provider == "ollama"
                 rep_ver = V.verify_answers(rep_obj, repair_pack, rep_prompt,
-                                           reduced=repair_pack.reduced, fallback=rep_fb_ollama)
-                if res_v.fallback and not rep_fb_ollama:
+                                           reduced=repair_pack.reduced, fallback=False)
+                if res_v.fallback:
                     for a in rep_ver:
                         a["flags"].append(f"fallback model {res_v.model} (primary failed or was refused)")
                 for ra in rep_ver:

@@ -170,6 +170,13 @@ def test_opens_on_runs_without_a_token(env):
     assert TICKET in at.dataframe[0].value.to_csv()
 
 
+def test_offline_without_a_server_says_so(env):
+    at = login(AppTest.from_file(APP, default_timeout=60))
+    at.radio(key="page").set_value("Upload").run()
+    at.selectbox(key="w_up_provider").set_value("offline").run()
+    assert not at.exception and any("not set up yet" in e.value for e in at.error)
+
+
 # --- untrusted text --------------------------------------------------------------------------
 
 def test_xss_payload_in_email_and_document_text_is_inert(env, monkeypatch):

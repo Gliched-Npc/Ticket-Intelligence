@@ -277,9 +277,9 @@ def cmd_ask(args) -> dict:
     from ticketgate import answering, llm as L, pack as P, ragstore as R, retrieve as RT, runrecord
     from ticketgate import asked
     q = asked.typed_text(args.question)
-    if not UUID_RE.match(args.ticket) or not q or args.provider not in ("fake", "gemini", "ollama"):
+    if not UUID_RE.match(args.ticket) or not q or args.provider not in ("fake", "gemini", "ollama", "offline"):
         return {"error": "bad arguments"}
-    profile = {"fake": "fake", "ollama": "ollama", "gemini": "testing"}[args.provider]
+    profile = "testing" if args.provider == "gemini" else args.provider
     if args.provider == "gemini" and args.profile:
         if args.profile not in ("testing", "live", "live_alt", "live_helium"):
             return {"error": "bad arguments"}

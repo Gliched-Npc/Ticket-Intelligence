@@ -346,6 +346,9 @@ def _key_ok(provider: str) -> bool:
     if provider == "gemini" and not C.gemini_key_present():
         st.error(C.GEMINI_KEY_MISSING)
         return False
+    if provider == "offline" and C.offline_problem():
+        st.error(C.offline_problem())
+        return False
     return True
 
 
@@ -433,6 +436,8 @@ def _answers(v: dict, run_dir: str, ticket: str, only_message=None) -> None:
     tmap = texts["texts"] if "texts" in texts else {}
     if not answers:
         st.info("No answers here yet.")
+    else:
+        st.caption(C.answered_by(v["answer_model"]))
     for n, a in enumerate(answers, 1):
         typed = None if only_message is None else f"Question {n}" if len(answers) > 1 else "Question"
         with st.container(border=True):

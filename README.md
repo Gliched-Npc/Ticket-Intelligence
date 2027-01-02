@@ -415,7 +415,7 @@ point at the newest run. A thread with no question stops with `stopped.json`
 
 LLM settings are in `config/llm.json` (model ids, digest and licence pins, profiles, daily caps,
 retries, token budgets), not in code. Profiles: `testing` = Gemini Flash-Lite
-→ Ollama `qwen2.5:7b-instruct-q4_K_M` (Apache-2.0, pinned by digest and licence hash; llama3.1:8b rejected on licence grounds); `live` = Gemini Flash → Flash-Lite → Ollama; `live_alt` = the alternative Flash → Flash-Lite → Ollama; `ollama` = Ollama only; `fake` = deterministic,
+→ Ollama `qwen2.5:7b-instruct-q4_K_M` (Apache-2.0, pinned by digest and licence hash; llama3.1:8b rejected on licence grounds); `live` = Gemini Flash → Flash-Lite → Ollama; `live_alt` = the alternative Flash → Flash-Lite → Ollama; `ollama` = Ollama only; `offline` = the model on our own server (empty address until it is set up; never an API); `fake` = deterministic,
 no network. temperature 0, no tools, JSON schema output. Every call (and
 every replay, refusal and failed attempt) is a row in the append-only
 `tg.llm_calls`; an identical request is replayed from it instead of sent.

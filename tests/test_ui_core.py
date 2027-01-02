@@ -342,3 +342,31 @@ def test_a_full_answer_still_says_that_evidence_was_dropped():
     rule = "a rule in the question was not checked by Python, only the model says it was followed: be brief"
     assert C.worth_knowing([rule]) == [rule] and C._NOT_A_REASON.search(rule)
     assert C.worth_knowing(["fallback model, reduced evidence", "units"]) == []
+
+
+# --- offline: our own server ------------------------------------------------------------------------------
+
+def _llm_config(tmp_path, monkeypatch, base_url):
+    cfg = json.load(open(C.LLM_CONFIG, encoding="utf-8"))
+    cfg["models"][cfg["profiles"]["offline"]["chain"][0]]["base_url"] = base_url
+    p = tmp_path / "llm.json"
+    p.write_text(json.dumps(cfg), encoding="utf-8")
+    monkeypatch.setattr(C, "LLM_CONFIG", str(p))
+
+
+def test_offline_without_an_address_starts_nothing(tmp_path, monkeypatch):
+    _llm_config(tmp_path, monkeypatch, "")
+    with pytest.raises(ValueError, match="not set up yet"):
+        C._check_provider("offline", "worker", None)
+    _llm_config(tmp_path, monkeypatch, "http://127.0.0.1:1/v1")
+    assert C._check_provider("offline", "worker", None) is None
+
+
+@pytest.mark.parametrize("m,text", [
+    (("gemini", "g-1", False, False), "Answered by g-1 (API)"), (("server", "q-1", False, False), "Answered by q-1 (our own server)"),
+    (("ollama", "o-1", True, False), "Answered by o-1 (our own machine), a fallback: the first model failed"),
+    (("gemini", "g-1", False, True), "Answered by g-1 (API), from a stored reply"),
+    (("database", "stored table cells", False, False), "Answered from the stored tables"),
+    ((None, None, None, None), "Answered by an unknown model")])
+def test_the_model_that_answered_is_named(m, text):
+    assert C.answered_by(dict(zip(("provider", "model", "fallback", "replayed"), m))) == text

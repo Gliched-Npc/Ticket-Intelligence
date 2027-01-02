@@ -154,7 +154,7 @@ def test_ask_form_preselects_defaults_inside_advanced(env):
 
 def test_fake_and_hash_hidden_unless_ui_dev(monkeypatch):
     monkeypatch.delenv("UI_DEV", raising=False)
-    assert C.provider_options() == ("gemini", "ollama")
+    assert C.provider_options() == ("gemini", "offline", "ollama")
     assert C.embedder_options() == ("worker",)
     monkeypatch.setenv("UI_DEV", "1")
     assert "fake" in C.provider_options() and "hash" in C.embedder_options()
@@ -165,6 +165,7 @@ def test_gemini_models_come_from_config_and_ollama_is_labelled():
     assert "gemini-3.8-flash" in models and C.flash_lite_model() in models
     assert "lite" in C.flash_lite_model()
     assert C.provider_label("ollama") == "Ollama (small tickets only)"
+    assert C.provider_label("offline") == "Offline (our own server)"
 
 
 def test_helium_is_a_choice_and_no_other_run_uses_it():
@@ -176,7 +177,7 @@ def test_helium_is_a_choice_and_no_other_run_uses_it():
 
 def test_upload_dropdowns_have_no_dev_options_and_the_free_tier_note(env):
     at = goto(login(app()), "Upload")
-    assert at.selectbox(key="w_up_provider").options == ["Gemini", "Ollama (small tickets only)"]
+    assert at.selectbox(key="w_up_provider").options == ["Gemini", "Offline (our own server)", "Ollama (small tickets only)"]
     assert at.selectbox(key="w_up_embedder").options == ["worker"]
     assert C.FREE_TIER_NOTE == ("Free tier: about 20 calls a day on this model. "
                                 "Use Advanced to pick Flash-Lite for testing.")

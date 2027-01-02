@@ -1,5 +1,5 @@
 {
- "comment": "LLM providers and models (Task 5c). Model names live here only, never in code. Gemini IDs were taken from the provider's models.list endpoint on 2026-12-11. Profiles: 'testing' uses Flash-Lite; 'live' uses Flash with fallback Flash -> Flash-Lite -> Ollama; 'live_alt' uses the alternative Flash; 'live_helium' uses Helium (added 2027-01-01), only when it is picked.",
+ "comment": "LLM providers and models (Task 5c). Model names live here only, never in code. Gemini IDs were taken from the provider's models.list endpoint on 2026-12-11. Profiles: 'testing' uses Flash-Lite; 'live' uses Flash with fallback Flash -> Flash-Lite -> Ollama; 'live_alt' uses the alternative Flash; 'live_helium' uses Helium (added 2027-01-01), only when it is picked. 'offline' and 'ollama' are marked offline: they may hold only models of our own machines.",
  "profiles": {
   "testing": {
    "chain": [
@@ -29,8 +29,15 @@
    ]
   },
   "ollama": {
+   "offline": true,
    "chain": [
     "ollama-qwen2.5-7b"
+   ]
+  },
+  "offline": {
+   "offline": true,
+   "chain": [
+    "offline-qwen3.8-27b"
    ]
   },
   "fake": {
@@ -49,7 +56,8 @@
    "input_token_limit": 1048576,
    "prompt_token_budget": 200000,
    "max_output_tokens": 32768,
-   "vision": true
+   "vision": true,
+   "timeout_seconds": 120
   },
   "gemini-3.6-flash": {
    "provider": "gemini",
@@ -60,7 +68,8 @@
    "input_token_limit": 1048576,
    "prompt_token_budget": 200000,
    "max_output_tokens": 32768,
-   "vision": true
+   "vision": true,
+   "timeout_seconds": 120
   },
   "gemini-3.8-flash": {
    "provider": "gemini",
@@ -71,7 +80,8 @@
    "input_token_limit": 1048576,
    "prompt_token_budget": 200000,
    "max_output_tokens": 32768,
-   "vision": true
+   "vision": true,
+   "timeout_seconds": 120
   },
   "gemini-helium": {
    "provider": "gemini",
@@ -82,7 +92,8 @@
    "input_token_limit": 1048576,
    "prompt_token_budget": 200000,
    "max_output_tokens": 32768,
-   "vision": false
+   "vision": false,
+   "timeout_seconds": 120
   },
   "ollama-qwen2.5-7b": {
    "provider": "ollama",
@@ -100,7 +111,35 @@
    "num_ctx_note": "4.7 GB weights + 16,384 x 56 KiB = 0.94 GB KV cache, inside the 6.7 GB VRAM budget; prompt budget 5,500 + output 8,192 = 13,692 <= 16,384 (raised 2026-12-12 from 8,192 / 2,048: the real ticket's answer needs ~8.5-10k output tokens; decided by the user)",
    "token_count": "estimate: ceil(chars / 3), conservative; Ollama has no tokenize endpoint",
    "keep_alive": 0,
-   "keep_alive_note": "0 = unload right after each call, so the GPU workers used by retrieval never share the card with the model"
+   "keep_alive_note": "0 = unload right after each call, so the GPU workers used by retrieval never share the card with the model",
+   "base_url": "http://127.0.0.1:11434",
+   "questions_per_call": 1,
+   "evidence_k": 8,
+   "timeout_seconds": 1800,
+   "chars_per_token": 3
+  },
+  "offline-qwen3.8-27b": {
+   "provider": "server",
+   "model_id": "Qwen3.8-27B",
+   "display_name": "Qwen3.8 27B (own server)",
+   "base_url": "",
+   "api_key_env": "OFFLINE_LLM_API_KEY",
+   "own_hosts": [],
+   "private_network": false,
+   "context_tokens": 32768,
+   "prompt_token_budget": 20000,
+   "max_output_tokens": 8192,
+   "chars_per_token": 2.3,
+   "evidence_k": 8,
+   "questions_per_call": 1,
+   "timeout_seconds": 600,
+   "max_retries": 1,
+   "thinking": false,
+   "daily_cap": null,
+   "vision": false,
+   "base_url_note": "the server's address up to /v1, for example https://10.0.0.5:8000/v1. Empty: not set up yet. A public name must be listed in own_hosts; plain http needs private_network true (only behind a VPN)",
+   "api_key_env_note": "only the NAME of the variable that holds the key, in the environment or .env; never the key itself",
+   "settings_note": "provisional, set 2027-01-02 before the server was seen: model_id (the name the server gives it), context, budget, timeout and thinking must be measured there. prompt_token_budget + max_output_tokens may not exceed context_tokens. chars_per_token 2.3: stored table prompts averaged 2.37"
   },
   "fake": {
    "provider": "fake",
@@ -126,7 +165,6 @@
   "max_wait_seconds": 90
  },
  "quota_day_timezone": "America/Los_Angeles",
- "ollama_base_url": "http://127.0.0.1:11434",
  "free_tier_note": "unpaid quota: Google may use submitted content to improve products",
  "cost_note": "free tier, no billing account: cost 0",
  "rejected_models": [

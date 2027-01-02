@@ -1561,3 +1561,19 @@ stopped at harmless words. Now "exact", two or more words that repeat a heading 
 count as explained. Swapped years, another column or row, "not restated", another month, unit or sign are still refused.
 Rechecked on the 78 stored answers of the finance report: only Q5 changes (its 3 wordings), to "answered". Tests: 2,201 passed.
 Still refused on purpose: a claim that mixes two rows (Q10: 1,424 and 1,279) or gives a sum that is not printed.
+
+### Offline connection and settings per model (2 January)
+Built in code and tried only against a small stand-in server on this PC. Nothing was sent to Prakash's server, nothing installed or downloaded.
+Offline is a mode of its own (profile `offline`, "Offline (our own server)" under Advanced, `--provider offline`), through the same pipeline and the same checks as Gemini.
+- All settings stand per model in `config/llm.json`: address, name of the key's variable, context, prompt size, output size, pieces of evidence, questions per call,
+  time limit, tries, thinking. The ones of `offline-qwen3.8-27b` are first guesses, to be measured on the server.
+- A profile marked `offline` refuses any API model, before anything is sent. Addresses: only this PC, a private address, or a name listed in `own_hosts`; https, or
+  `private_network` when a VPN protects it. No proxy, no redirect, no Ollama cloud model. An API profile may still list the offline model as its second.
+- General rules in place of "if Ollama": `questions_per_call` (several wrong answers are now corrected one by one, before they were not corrected at all), and no
+  model is told that it is a fallback. Thinking text before a reply is removed, a reply that was cut off says so, a model the server does not have is named.
+- Ask and the run page say which model answered.
+To set it up: put the address and the server's own model name in `config/llm.json`, the key in `.env` as `OFFLINE_LLM_API_KEY`, run `scripts/db_migrate.py`
+once (013 lets the record of calls accept the new kind), then measure. Until then the choice says that it is not set up.
+The server must speak the common chat format (vLLM, llama.cpp, SGLang, LM Studio and Ollama do).
+NOT done: any answer from Qwen3.8-27B; pictures and charts offline (not sent, said so); a switch from one mode to the other by itself.
+Tests: 2,345 passed, 10 skipped. Gemini: the key of a stored reply is the same as before for every model in the config, and its prompts are built as before; no live Gemini call was made.

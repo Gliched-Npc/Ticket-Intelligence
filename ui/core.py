@@ -39,7 +39,7 @@ ISSUE_SOURCES = ("text", "table", "figure", "chart_reading", "email")
 SHA_RE = re.compile(r"^[0-9a-f]{64}$")
 JOB_RE = re.compile(r"^[0-9a-f]{32}$")
 LEGACY = "legacy"
-PROVIDERS = ("fake", "gemini", "ollama")
+PROVIDERS = ("fake", "gemini", "ollama", "offline")
 EMBEDDERS = ("worker", "hash")
 DEV_PROVIDERS = ("fake",)
 DEV_EMBEDDERS = ("hash",)
@@ -49,7 +49,7 @@ GEMINI_PROFILES = ("testing", "live", "live_alt", "live_helium")
 FREE_TIER_NOTE = "Free tier: about 20 calls a day on this model. Use Advanced to pick Flash-Lite for testing."
 GEMINI_KEY_MISSING = ("GEMINI_API_KEY is not set (environment or .env): Gemini cannot run, and nothing "
                       "falls back to another provider. Set the key, or pick another provider under Advanced.")
-_PROVIDER_LABELS = {"gemini": "Gemini", "ollama": "Ollama (small tickets only)", "fake": "fake (UI_DEV only)"}
+_PROVIDER_LABELS = {"gemini": "Gemini", "ollama": "Ollama (small tickets only)", "offline": "Offline (our own server)", "fake": "fake (UI_DEV only)"}
 STATUSES = ("answered", "partly", "abstain")
 NO_RECEIPT = "no receipt recorded"
 MAX_JSON_BYTES = 64 * 1024 * 1024
@@ -122,8 +122,8 @@ def dev_mode() -> bool:
 
 
 def provider_options() -> tuple:
-    """Gemini and Ollama; the test provider only with UI_DEV=1."""
-    return ("gemini", "ollama") + (DEV_PROVIDERS if dev_mode() else ())
+    """Gemini, our own server and Ollama; the test provider only with UI_DEV=1."""
+    return ("gemini", "offline", "ollama") + (DEV_PROVIDERS if dev_mode() else ())
 
 
 def embedder_options() -> tuple:
@@ -163,6 +163,14 @@ def load_defaults() -> dict:
     if "read_charts" in d:
         out["read_charts"] = d["read_charts"] is True
     return out
+
+
+def offline_problem() -> str | None:
+    """Why the offline model cannot be used yet; None when its address is set."""
+    cfg = load_json(LLM_CONFIG)
+    model = cfg["models"][cfg["profiles"]["offline"]["chain"][0]]
+    return None if model["base_url"].strip() else (
+        "The offline server is not set up yet: its address (base_url) is empty in config/llm.json. Nothing was sent anywhere.")
 
 
 def gemini_key_present() -> bool:
@@ -588,6 +596,15 @@ _NOT_A_REASON = re.compile(r"^(?:document issue|source conflict reported|fallbac
                            r"|is a chart or image region|is figure text grouped")
 
 
+def answered_by(m: dict) -> str:
+    """The model behind a run's answers, in words."""
+    if m["provider"] == "database":
+        return "Answered from the stored tables"
+    where = {"gemini": "API", "server": "our own server", "ollama": "our own machine"}
+    return (f"Answered by {m['model'] or 'an unknown model'}" + (f" ({where[m['provider']]})" if m["provider"] in where else "")
+            + (", a fallback: the first model failed" if m["fallback"] else "") + (", from a stored reply" if m["replayed"] else ""))
+
+
 def worth_knowing(flags: list[str]) -> list[str]:
     """What the reader of a full answer must see without opening a tab."""
     return ["Some of the evidence found was not sent to the model, to stay within its size limit."
@@ -939,6 +956,8 @@ def _check_provider(provider: str, embedder: str, model) -> str | None:
     """Validate the choice; return the Gemini profile for the model (None otherwise)."""
     if provider not in PROVIDERS or embedder not in EMBEDDERS:
         raise ValueError("bad provider or embedder")
+    if provider == "offline" and offline_problem():
+        raise ValueError(offline_problem())
     if provider != "gemini":
         return None
     models = gemini_models()

@@ -2,7 +2,7 @@
 """One command: raw .eml -> gate -> extraction -> chunks/embeddings/storage ->
 questions -> evidence -> one answering call -> Python verification -> pack.
 
-    python -I scripts/answer_ticket.py --eml <file> --provider <fake|gemini|ollama>
+    python -I scripts/answer_ticket.py --eml <file> --provider <fake|gemini|ollama|offline>
         [--profile testing|live|live_alt|live_helium] --questions auto [--user U] [--reuse] [--force]
 
 Stages:
@@ -487,7 +487,7 @@ def validate_document(conn, app, user: str, ticket: str, build_id: str, out_dir:
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--eml", required=True)
-    ap.add_argument("--provider", required=True, choices=["fake", "gemini", "ollama"])
+    ap.add_argument("--provider", required=True, choices=["fake", "gemini", "ollama", "offline"])
     ap.add_argument("--profile", default=None, help="gemini: testing (default) | live | live_alt | live_helium")
     ap.add_argument("--questions", default="auto", choices=["auto"])
     ap.add_argument("--user", default="answer-cli")
@@ -519,7 +519,7 @@ def main() -> int:
     ap.add_argument("--read-charts", action="store_true",
                     help="send the chart that is a question's top evidence to a vision model (off by default; "
                          "capped per ticket in config/llm.json)")
-    ap.add_argument("--evidence-k", type=int, default=8)
+    ap.add_argument("--evidence-k", type=int, default=None, help="default: the model's setting in config/llm.json, else 8")
     ap.add_argument("--extract-budget-seconds", type=float, default=3 * 3600)
     ap.add_argument("--out-root", default=os.path.join(PROJECT_ROOT, "out"))
     args = ap.parse_args()
@@ -527,8 +527,7 @@ def main() -> int:
         ap.error("--ticket needs --reuse")
     if args.replay_only and (args.force or not args.reuse):
         ap.error("--replay-only needs --reuse and excludes --force")
-    profile = {"fake": "fake", "ollama": "ollama"}[args.provider] if args.provider != "gemini" else \
-        (args.profile or "testing")
+    profile = args.provider if args.provider != "gemini" else (args.profile or "testing")
     if args.provider == "gemini" and profile not in ("testing", "live", "live_alt", "live_helium"):
         ap.error("--profile must be testing, live, live_alt or live_helium for gemini")
 
