@@ -1614,3 +1614,15 @@ The mistakes of Q11, Q12, Q13 and Q15 are gone; Q14 still has no unit and is now
 Right answers of Q11 to Q13 stay "partly" for form: "2024-25" against the column "March 2025"; Article numbers "142" and "147" taken for figures; table values without a column name.
 Q10: no answer. Of 23 tries on 3.6, 7 gave a reply: 13 errors (503 overload, and 504 at our limit of 120 s per call), 3 refused because the free calls were used up.
 With 300 s (test script only) four of four questions got a reply before that; one took 140 s. Free calls of 3.6 are back on 3 January, 13:30.
+
+### Fixes after the checks of Q10 to Q15, and Q1 to Q15 on three models (2 January)
+Comparison: `Q1_to_Q15_three_models_checked_2027-01-02.md`, raw answers: `Q10_to_Q15_raw_answers_three_models_2027-01-02.md`, both in Downloads. Rules: `13_units_and_signs.md`.
+Built: wrong direction and wrong year are caught and said first (`wording.py`); missing units come from the same rows of another table; restatement rows and a part printed in another
+size are found by the document check; the page text beside tables goes to the model; 300 s per call. Right answers are no longer refused for: both years in one claim, joined quotes,
+brackets the source prints, "Article 147", tables continued from the page before, sums shown in the text.
+3.8-flash and Helium: Q1 and Q10 to Q15 right. Q2 to Q9 not run there: Google's 20 free calls a day were used up (its 503 errors count), back 3 January 13:30.
+Flash-Lite: Q1 to Q5, Q7 to Q9 right, Q6 with one wrong side number (marked "partly"); Q11 and Q12 wrong in meaning, Q10, Q13, Q14, Q15 partly.
+Our own slip: the added page text made Flash-Lite give up on Q1, twice, with the same request. First taken for chance, wrongly. Now a question without an answer is asked once more without that text.
+Open, no safe general check found: liabilities called exposure (Q11, no warning shown), the whole Group's figure for a part (Q12), one body's figures counted as another's (Q13), a part left out
+of an answer still marked "answered" (Q15). The stronger models did not make these mistakes.
+Tests: full suite 2,423 passed, 10 skipped. Replay of 139 saved answers before the last two small fixes: no accepted claim lost, 77 more accepted.
