@@ -98,6 +98,12 @@ def api_key(name: str = "GEMINI_API_KEY") -> str | None:
     return env[name] if name in env and env[name] else None
 
 
+# model settings that cannot change a reply; any other setting, also a new one, makes it a different request
+NOT_IN_REQUEST = frozenset({
+    "provider", "model_id", "display_name", "free_tier_daily_limit", "daily_cap", "input_token_limit", "prompt_token_budget",
+    "vision", "keep_alive", "token_count", "details", "licence", "licence_sha256", "weights_bytes"})
+
+
 @dataclass
 class ModelSpec:
     key: str
@@ -453,10 +459,28 @@ class LLMClient:
                                      (spec.model_id, self.quota_day_start())).fetchone()[0])
 
     def request_sha256(self, spec: ModelSpec, system: str, prompt: str, schema: dict,
-                       params: dict | None = None) -> str:
-        return sha256_text(canonical({"provider": spec.provider, "model": spec.model_id,
-                                      "params": params if params is not None else self.params,
-                                      "system": system, "prompt": prompt, "schema": schema}))
+                       params: dict | None = None, *, settings: bool = True) -> str:
+        """settings=False: the hash of calls stored before the model's settings were part of it."""
+        req = {"provider": spec.provider, "model": spec.model_id,
+               "params": params if params is not None else self.params,
+               "system": system, "prompt": prompt, "schema": schema}
+        if settings:
+            req["settings"] = {k: v for k, v in spec.cfg.items()
+                               if k not in NOT_IN_REQUEST and not k.endswith("_note")}
+        return sha256_text(canonical(req))
+
+    def _find_replay(self, spec: ModelSpec, system: str, prompt: str, schema: dict, params: dict):
+        """The stored reply to this request. Replay-only, which reproduces old runs, also takes one stored before
+        the settings were part of the hash; otherwise such a call is sent again."""
+        for settings in (True, False) if self.replay_only else (True,):
+            row = self.conn.execute(
+                "SELECT call_id, response, tokens_in, tokens_out, tokens_thinking "
+                "FROM tg.find_llm_replay(%s, %s, %s)",
+                (self.user_id, uuid.UUID(self.ticket_id),
+                 self.request_sha256(spec, system, prompt, schema, params, settings=settings))).fetchone()
+            if row is not None:
+                return row
+        return None
 
     # --- records -----------------------------------------------------------
     def _record(self, *, spec: ModelSpec, purpose: str, system: str, prompt: str, schema: dict,
@@ -544,11 +568,7 @@ class LLMClient:
         chain = [s for s in self.chain() if require is None or s.opt(require) is True]
         params = self._params_for(images)
         for spec in chain:
-            req = self.request_sha256(spec, system, prompt, schema, params)
-            row = self.conn.execute(
-                "SELECT call_id FROM tg.find_llm_replay(%s, %s, %s)",
-                (self.user_id, uuid.UUID(self.ticket_id), req)).fetchone()
-            if row is not None:
+            if self._find_replay(spec, system, prompt, schema, params) is not None:
                 return True
         return False
 
@@ -589,10 +609,7 @@ class LLMClient:
                 built.append((spec, prompt, meta, req))
                 if req is None:
                     continue
-                row = self.conn.execute(
-                    "SELECT call_id, response, tokens_in, tokens_out, tokens_thinking "
-                    "FROM tg.find_llm_replay(%s, %s, %s)",
-                    (self.user_id, uuid.UUID(self.ticket_id), req)).fetchone()
+                row = self._find_replay(spec, system, prompt, schema, params)
                 if row is not None:
                     cid = self._record(params=params, spec=spec, purpose=purpose, system=system, prompt=prompt,
                                        schema=schema, req=req, outcome="replayed", sent=False,

@@ -138,3 +138,40 @@ def test_the_setting_is_off_in_the_config_and_off_when_it_is_missing():
     may = _answer_ticket_module().may_send_identifier_images
     assert may(L.load_config(), "gemini", False) is False
     assert may({}, "gemini", False) is False
+
+
+# --- a stored reply is reused only for the same model settings ------------------------------------------------
+
+def _model(**settings):
+    return dict({"provider": "fake", "model_id": "fk-set", "daily_cap": 100, "prompt_token_budget": 1000}, **settings)
+
+
+def _call(conn, cfg, script, **kw):
+    fake = L.FakeProvider(script=list(script))
+    c = L.LLMClient(conn, user_id="u", ticket_id=TID, profile="t", config=cfg, providers={"fake": fake}, **kw)
+    return c.call("probe", "sys", {"type": "object"}, _simple())
+
+
+TID = str(uuid.uuid4())
+
+
+@pytest.mark.parametrize("change,reused", [
+    ({}, True), ({"daily_cap": 5}, True), ({"display_name": "Another name"}, True), ({"num_ctx_note": "why"}, True),
+    ({"max_output_tokens": 50}, False), ({"num_ctx": 9}, False), ({"thinking": True}, False)])
+def test_a_stored_reply_is_reused_only_for_the_same_settings(change, reused):
+    conn = FakeConn()
+    _call(conn, _cfg(fk=_model(max_output_tokens=100)), ['{"n": 1}'])
+    r = _call(conn, _cfg(fk=_model(**{"max_output_tokens": 100, **change})), ['{"n": 2}'])
+    assert r.replayed is reused and r.text == ('{"n": 1}' if reused else '{"n": 2}')
+
+
+def test_a_reply_stored_before_settings_were_recorded_is_used_only_by_replay_only():
+    conn, cfg = FakeConn(), _cfg(fk=_model(max_output_tokens=100))
+    _call(conn, cfg, ['{"n": 1}'])
+    row = conn.llm_rows[0]
+    spec = L.ModelSpec("fk", "fake", "fk-set", cfg["models"]["fk"])
+    c = L.LLMClient(conn, user_id="u", ticket_id=TID, profile="t", config=cfg)
+    row["request_sha256"] = c.request_sha256(spec, "sys", "TASK: probe\nhello", {"type": "object"}, dict(c.params),
+                                           settings=False)
+    assert _call(conn, cfg, [], replay_only=True).text == '{"n": 1}'
+    assert _call(conn, cfg, ['{"n": 2}']).text == '{"n": 2}'
