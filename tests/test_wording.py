@@ -324,3 +324,44 @@ def test_whose_figure_is_not_asked_of_a_table_about_more_than_one_body():
 def test_a_short_total_is_meant_only_without_another_word_before_it(question, whole):
     from ticketgate import completeness as CP
     assert CP._means_the_whole("assets", question) is whole
+
+
+# --- a model that gives up over the extra page text -------------------------------------------------
+@pytest.mark.parametrize("gives_up_over_extra, calls, used", [(True, 2, True), (False, 1, None)])
+def test_no_answer_with_the_text_beside_tables_is_asked_again_without_it(monkeypatch, gives_up_over_extra, calls, used):
+    from tests import test_asked as TA
+    from ticketgate import answering
+    extra = _chunk("00000000-0000-4000-8000-000000000001", "The pier text beside the table.")
+    monkeypatch.setattr(answering, "text_beside", lambda ids, k, chunks: chunks.setdefault(extra["chunk_id"], extra) and [extra["chunk_id"]])
+    seen = []
+
+    def respond(purpose, system, prompt, schema):
+        import json
+        data = A.parse_data_block(prompt)
+        has_extra = any("pier text" in json.dumps(e) for e in data["evidence"])
+        seen.append(has_extra)
+        e = next(e for e in data["evidence"] if "dry dock" in json.dumps(e))
+        said = "Vessels in dry dock: 14."
+        claims = [_claim(e["id"], "Vessels in dry dock: 14", said, "14")]
+        a = _ans(answer=said, citations=[e["id"]], asks=[{"ask_id": k["ask_id"], "status": "supported", "claims": claims} for k in data["questions"][0]["asks"]])
+        if has_extra and gives_up_over_extra:
+            a = _ans(status="abstain", answer="", missing_evidence=["the scope"])
+        return json.dumps({"answers": [dict(a, qid=data["questions"][0]["qid"])]})
+    monkeypatch.setattr(A, "fake_responder", respond)
+    parts = ["How many vessels were in dry dock", "State the vessels in dry dock"]
+    text = "; ".join(parts) + "?"
+    res, _ = TA._run([text], [TA._reply(TA._q("Q1", "M1", text, parts))])
+    r = res["retrieval"]["Q1"]
+    assert seen == [True, False][:calls] and res["answers"][0]["status"] == "answered"
+    assert (r["second_look"]["used"] if "second_look" in r else None) is used
+
+
+def test_the_words_of_the_task_are_not_what_the_text_must_say():
+    from ticketgate import told as T
+
+    def ask(n, quote, text):
+        return {"ask_id": n, "quote": quote, "ask": quote, "kind": "deliverable", "status": "supported",
+                "claims": [{"claim": {"text": text, "value": "", "citation": "C1"}, "verified": True}]}
+    asks = [ask("A1", "Compare the pier assets", "Pier assets are £5m."), ask("A2", "Explain the rounding difference.", "Chart graphics simplify minor ledger entries.")]
+    assert T.left_out(asks, "Pier assets are £5m. The differences arise because one is rounded.", "") == []
+    assert T.left_out(asks, "Pier assets are £5m.", "") == ["A2"]

@@ -759,20 +759,21 @@ def run(*, conn, user_id: str, ticket_id: str, retriever, client: L.LLMClient,
             log(f"verify_repair: skipped ({client.scrub(str(exc))[:200]})")
 
     # --- no answer: look once more with more rows found by the other names, which
-    # change from run to run. Only an answer that passes every check replaces "no answer".
+    # change from run to run, and without the text beside tables, which can make a small model give up. Only an answer that passes every check replaces "no answer".
     again = {}
     for q in rag_qs if retrieval_mode == "question+asks" else []:
         a = verified_by_qid[q["qid"]]
         if a["status"] != "abstain" or any(f.startswith(V.FLAG_LEAK) for f in a["flags"]):
             continue
         more = [c for c in F.named_rows(q["names"] if "names" in q else [], names, F.SECOND_LOOK_ROWS) if c not in ranked[q["qid"]]]
-        if more:
+        if more or retrieval[q["qid"]]["text_beside_added"]:
             again[q["qid"]] = more
     if again:
         t1 = time.perf_counter()
         first = {qid: (verified_by_qid[qid], pack.kept[qid], ranked[qid]) for qid in again}
         for qid, more in again.items():
-            ranked[qid] = ranked[qid] + more
+            beside = retrieval[qid]["text_beside_added"]
+            ranked[qid] = [c for c in ranked[qid] if c not in beside] + more
             for cid in more:
                 global_lab.setdefault(cid, f"C{len(global_lab) + 1}")
         try:

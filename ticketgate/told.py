@@ -28,6 +28,9 @@ _COMMON = frozenset("about above after also amount amounts annex been before bet
                     "page pages printed report shown statement table that their there these they this total were what when "
                     "where which with year years".split())
 
+# what the reader is asked to do is not what the text has to speak of
+_TASKS = {w[:5] for w in "explain describe identify provide calculate compare analyse analyze reconcile quantify state list".split()}
+
 
 # the differences that a note on a row of two tables gives
 _TWO_TABLES = "two tables that do not agree: "
@@ -87,7 +90,7 @@ def left_out(asks: list[dict], answer: str, question: str) -> list[str]:
     def dealt_with(k: dict) -> bool:
         if ASKS_GAPS.search(f"{k['quote']} ; {k['ask']}"):
             return bool(_ON_GAPS.search(answer))
-        own = _stems(k["quote"]) - set().union(*(_stems(o["quote"]) for o in parts if o is not k))
+        own = _stems(k["quote"]) - _TASKS - set().union(*(_stems(o["quote"]) for o in parts if o is not k))
         return any(mentioned(r["claim"]) for r in k["claims"]) or len(own) >= 2 and any(
             4 * len(own & _stems(s)) >= 3 * len(own) for s in _SENTENCE.split(answer))
     parts = [k for k in asks if k["kind"] != "constraint"]
