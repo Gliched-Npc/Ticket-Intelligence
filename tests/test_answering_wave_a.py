@@ -205,7 +205,7 @@ def test_gemini_provider_sets_http_timeouts_and_empty_whitespace_raises(monkeypa
 
     prov = L.GeminiProvider("secret-test-key")
     spec = L.ModelSpec(key="g", provider="gemini", model_id="gemini-test", cfg={"max_output_tokens": 100})
-    assert captured["client_http"].timeout == 120_000
+    assert captured["client_http"].timeout == 300_000
     assert prov.count_tokens(spec, "sys", "hi") == 42
     assert captured["count_config"].http_options.timeout == 30_000
     with pytest.raises(L.ProviderError, match="empty response"):

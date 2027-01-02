@@ -57,7 +57,7 @@
    "prompt_token_budget": 200000,
    "max_output_tokens": 32768,
    "vision": true,
-   "timeout_seconds": 120
+   "timeout_seconds": 300
   },
   "gemini-3.6-flash": {
    "provider": "gemini",
@@ -69,7 +69,7 @@
    "prompt_token_budget": 200000,
    "max_output_tokens": 32768,
    "vision": true,
-   "timeout_seconds": 120
+   "timeout_seconds": 300
   },
   "gemini-3.8-flash": {
    "provider": "gemini",
@@ -81,7 +81,7 @@
    "prompt_token_budget": 200000,
    "max_output_tokens": 32768,
    "vision": true,
-   "timeout_seconds": 120
+   "timeout_seconds": 300
   },
   "gemini-helium": {
    "provider": "gemini",
@@ -93,7 +93,7 @@
    "prompt_token_budget": 200000,
    "max_output_tokens": 32768,
    "vision": false,
-   "timeout_seconds": 120
+   "timeout_seconds": 300
   },
   "ollama-qwen2.5-7b": {
    "provider": "ollama",

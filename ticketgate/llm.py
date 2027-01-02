@@ -145,7 +145,7 @@ class GeminiProvider:
         from google import genai
         from google.genai import types
         self._key = key
-        self._client = genai.Client(api_key=key, http_options=types.HttpOptions(timeout=120_000))
+        self._client = genai.Client(api_key=key, http_options=types.HttpOptions(timeout=300_000))
         self.count_requests = 0
 
     def secrets(self) -> list[str]:
