@@ -71,6 +71,8 @@ FLAG_WRONG_SIZE = "the answer gives a table's number in another unit: status dow
 WRONG_CURRENCY = "wrong currency"
 WRONG_SIGN = "lost minus sign"
 ADDED_MINUS = "minus sign not in the source"
+FLAG_UNSOURCED = "the answer states a number that is in no cited source: status downgraded from answered to partly"
+FLAG_WRONG_SUM = "the answer's calculation differs from Python's: status downgraded from answered to partly"
 FLAG_NO_CLAIM = "no claim could be verified against its quote: downgraded to abstain"
 FLAG_DASH = "a cell printed as a dash or left empty is stated as a number or zero"
 FLAG_CONFLICT = "source conflict reported"
@@ -1757,6 +1759,18 @@ def unit_in_answer(unit: str, answer: str) -> bool:
     return re.search(cur + r"\s?[-−(]*\d[\d,.]*\)?\s?" + scale + r"(?![a-z0-9])", spaced) is not None
 
 
+def _wrong_calculation(rec: dict) -> bool:
+    """The model chooses which number of a difference comes first, so there only the size can be wrong."""
+    stated = parse_operand(rec["model_result"])
+    if rec["python_result_exact"] is None or stated is None:
+        return False
+    if rec["operation"] != "difference":
+        return rec["matches_model"] is False or rec["sign_differs"]
+    exact = abs(Decimal(rec["python_result_exact"]))
+    q = Decimal(1).scaleb(-_places_of(rec["model_result"]))
+    return abs(stated) not in (exact.quantize(q, rounding=ROUND_HALF_EVEN), exact.quantize(q, rounding=ROUND_HALF_UP))
+
+
 def check_constraint(k: dict, e: dict, a: dict, cited: dict, sign_flags: list[str]) -> tuple[str, list[str], list[str]]:
     """B5: a constraint ask needs no claim. Python checks what it can:
     a unit constraint (the unit of every cited table appears in the answer),
@@ -2886,6 +2900,12 @@ def verify_answers(obj: dict, pack: A.Pack, prompt: str, *, reduced: set, fallba
             unsupported.append(n["raw"])
         for u in unsupported:
             flags.append(f"number not in any cited chunk: {u}")
+        if unsupported and a["status"] == "answered":
+            flags.append(FLAG_UNSOURCED)
+            a["status"] = "partly"
+        if any(_wrong_calculation(c) for c in calcs) and a["status"] == "answered":
+            flags.append(FLAG_WRONG_SUM)
+            a["status"] = "partly"
         if wrong_size and a["status"] == "answered":
             flags.append(FLAG_WRONG_SIZE)
             a["status"] = "partly"
