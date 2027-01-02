@@ -40,7 +40,8 @@ def chart_rows(text):
     for line in (text or "").splitlines():
         if "|" not in line:
             continue
-        cells = [c.strip() for c in line.strip().strip("|").split("|")]
+        # only the outer bars go: in "  | 2023 | 2024" the empty first cell is the corner above the names
+        cells = [c.strip() for c in re.sub(r"^\||\|$", "", line).split("|")]
         if all(re.fullmatch(r":?-{2,}:?", c) for c in cells if c) and any(cells):
             continue
         rows.append(cells)

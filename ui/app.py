@@ -12,12 +12,16 @@ through the whitelists in core.py; no download of raw email bytes; no paths.
 
 from __future__ import annotations
 
+import base64
+import io
 import os
 import re
 import sys
 import time
 
+import numpy as np
 import streamlit as st
+from PIL import Image, ImageChops, ImageDraw
 
 UI_DIR = os.path.dirname(os.path.abspath(__file__))
 if UI_DIR not in sys.path:
@@ -26,7 +30,7 @@ if UI_DIR not in sys.path:
 import core as C  # noqa: E402
 import upload_check as UC  # noqa: E402
 
-PAGES = ("Upload", "Runs", "Run view", "Ask", "Security board")
+PAGES = ("Upload", "Runs", "Run view", "Ask", "Inside", "Security board")
 QID_RE = re.compile(r"^Q\d{1,4}$")
 CITE_RE = re.compile(r"^[CM]\d{1,5}$")
 LANE_BOX = {"GREEN": ("success", "GREEN"), "AMBER": ("warning", "AMBER"), "RED": ("error", "RED"),
@@ -40,7 +44,7 @@ LANE_TILE = {"GREEN": (":green[:material/verified_user:] Green", "Passed the sec
              "NEEDS_ATTENTION": (":red[:material/report:] Attention", "The gate could not decide; nothing is read.")}
 NAV = {"Upload": ":material/upload_file: Upload", "Runs": ":material/list_alt: Runs",
        "Run view": ":material/description: Run view", "Ask": ":material/forum: Ask",
-       "Security board": ":material/shield: Security"}
+       "Inside": ":material/view_column: Inside the PDF", "Security board": ":material/shield: Security"}
 _EVENT_LABELS = {
     "gate: reused a GREEN ticket": "Reused verified ticket (GREEN)",
     "gate: scan, intake, lanes": "Security scan & email intake",
@@ -106,9 +110,9 @@ def status_badge(status) -> None:
 
 def delivery_badge(delivery) -> None:
     if delivery == "database":
-        st.badge("From database", icon=":material/database:", color="blue")
+        st.badge("Database: exact table value", icon=":material/database:", color="blue")
     else:
-        st.badge("From documents (RAG)", icon=":material/manage_search:", color="gray")
+        st.badge("Database: stored text (RAG)", icon=":material/manage_search:", color="gray")
 
 
 def _count(d, key) -> int:
@@ -275,6 +279,10 @@ def job_panel(job_key: str) -> None:
                     except ValueError:
                         res = None
                     break
+            if res is None:
+                _box("error", "The question was not answered: the run ended without a result.")
+                st.text(C.transient_error(log) or prog["failure"] or
+                        (f"exit code {rc}" if rc != -999 else "the dashboard was restarted while the job ran"))
             # the result is drawn by the page, outside this fragment: redraw the page once when it arrives
             changed = ("ask_result" not in st.session_state) or st.session_state["ask_result"] != res
             st.session_state["ask_result"] = res
@@ -337,6 +345,9 @@ def _advanced(prefix: str, embedder_help: str, with_charts: bool = False) -> tup
 def _key_ok(provider: str) -> bool:
     if provider == "gemini" and not C.gemini_key_present():
         st.error(C.GEMINI_KEY_MISSING)
+        return False
+    if provider == "offline" and C.offline_problem():
+        st.error(C.offline_problem())
         return False
     return True
 
@@ -425,15 +436,18 @@ def _answers(v: dict, run_dir: str, ticket: str, only_message=None) -> None:
     tmap = texts["texts"] if "texts" in texts else {}
     if not answers:
         st.info("No answers here yet.")
-    for a in answers:
+    else:
+        st.caption(C.answered_by(v["answer_model"]))
+    for n, a in enumerate(answers, 1):
+        typed = None if only_message is None else f"Question {n}" if len(answers) > 1 else "Question"
         with st.container(border=True):
-            _answer_card(a, run_dir, tmap, texts)
+            _answer_card(a, run_dir, tmap, texts, typed)
 
 
-def _answer_card(a: dict, run_dir: str, tmap: dict, texts: dict) -> None:
+def _answer_card(a: dict, run_dir: str, tmap: dict, texts: dict, name: str | None = None) -> None:
     """Question and answer first; evidence, calculations and checks one tab away."""
     with st.container(horizontal=True, vertical_alignment="center", gap="small"):
-        st.subheader(a["qid"] if isinstance(a["qid"], str) and QID_RE.match(a["qid"]) else "Question",
+        st.subheader(name or (a["qid"] if isinstance(a["qid"], str) and QID_RE.match(a["qid"]) else "Question"),
                      width="content")
         status_badge(a["status"])
         delivery_badge(a["delivery"])
@@ -449,14 +463,16 @@ def _answer_card(a: dict, run_dir: str, tmap: dict, texts: dict) -> None:
         st.warning(C.withheld_text(a))
     if a["status"] != "answered" and a["flags"]:
         text_lines("Why it isn't fully answered", a["flags"])
+    elif C.worth_knowing(a["flags"]):
+        text_lines("Good to know", C.worth_knowing(a["flags"]))
     conflicts = C._strs(a["conflicts"]) if a["conflicts"] else []
     n_checks = len(a["flags"]) + len(a["missing_evidence"]) + len(conflicts) + len(a["numbers_unsupported"])
     ev, calc, checks = st.tabs([f":material/format_quote: Evidence ({len(a['citations'])})",
                                 f":material/calculate: Calculations ({len(a['calculations'])})",
                                 f":material/rule: Checks and flags ({n_checks})"])
     with ev:
-        st.caption("Delivered from the database (a stored table cell, checked against it; no model)"
-                   if a["delivery"] == "database" else "Delivered by RAG (retrieved passages, model answer, then checked)")
+        st.caption("Database: exact table value (copied from the stored table cell, then checked against it)"
+                   if a["delivery"] == "database" else "Database: stored text (RAG): the closest stored passages, answered by the model, then checked")
         st.caption("Claims and verbatim quotes")
         if a["claims"] is None:
             st.text("no claim list in this pack (written before claims were recorded)")
@@ -557,13 +573,14 @@ def page_run_view() -> None:
         st.metric(":material/check_circle: Answered", _count(sc, "answered"), border=True)
         st.metric(":material/error: Partly", _count(sc, "partly"), border=True)
         st.metric(":material/do_not_disturb_on: Abstained", _count(sc, "abstain"), border=True)
-        st.metric(":material/database: From database", _count(dc, "database"), border=True)
+        st.metric(":material/database: Exact table values", _count(dc, "database"), border=True)
         st.metric(":material/report: Document issues", "not run" if q is None else len(q["issues"]), border=True)
     with st.expander(":material/info: Run details", expanded=False):
         st.text(f"Generated {v['generated_at']}; model {m['provider']} / {m['model']}"
                 f"{' (fallback)' if m['fallback'] else ''}{' (replayed)' if m['replayed'] else ''}; "
                 f"schema {v['schema_status']}; status counts {v['status_counts']}; "
-                f"delivered from {v['delivery_counts'] or 'rag (pack written before delivery was recorded)'}")
+                + (f"exact table value {_count(dc, 'database')}, stored text (RAG) {_count(dc, 'rag')}" if dc
+                   else "stored text (RAG) (pack written before delivery was recorded)"))
     tabs = st.tabs([":material/question_answer: Answers", ":material/report: Document issues",
                     ":material/mail: Email thread", ":material/folder_open: Documents and conservation",
                     ":material/smart_toy: Model calls and disclosure", ":material/timer: Stages and timings",
@@ -675,6 +692,17 @@ def document_issues(run_dir: str) -> None:
                 table(i["readings"])
 
 
+def _report_select(prefix: str) -> str | None:
+    """The stored reports by email name (Ask and Inside pages); None when nothing is stored."""
+    tickets = C.ask_tickets()
+    if not tickets:
+        st.text("No stored ticket yet: upload an email, or store emails with batch intake.")
+        return None
+    names = C.ticket_names()
+    return _pref_select("Report", tickets, prefix, "ticket", None,
+                        format_func=lambda t: f"{names[t]}  ({t[:8]})" if t in names else t)
+
+
 def page_ask() -> None:
     st.header(":material/forum: Ask a question")
     if st.session_state["demo"]:
@@ -682,25 +710,25 @@ def page_ask() -> None:
         return
     st.caption("The question goes through the same answer path as the email's questions: retrieval, "
                "the answering call, Python verification, the leak guard and read-back.")
-    tickets = C.ask_tickets()
-    if not tickets:
-        st.text("No stored ticket yet: upload an email, or store emails with batch intake.")
+    ticket = _report_select("ask")
+    if ticket is None:
         return
-    names = C.ticket_names()
-    ticket = _pref_select("Report", tickets, "ask", "ticket", None,
-                          format_func=lambda t: f"{names[t]}  ({t[:8]})" if t in names else t)
-    q = st.text_area("Question", max_chars=500, key="ask_q",
-                     help="Phrase your request as a question (ending with '?').")
+    q = st.text_area("Question", key="ask_q",
+                     help="Phrase your request as a question (ending with '?'). For several questions, start each on a "
+                          "line of its own with 1., 2. and so on: each gets its own answer, so each has to make sense alone.")
     provider, model, embedder = _advanced("ask", "must match the ticket's build", with_charts=True)
     key_ok = _key_ok(provider)
     running = "ask_job" in st.session_state and C.job_returncode(st.session_state["ask_job"]) is None
+    fresh = st.checkbox("Ask again fresh", key="ask_fresh",
+                        help="For testing: always sends a new call to the model. Without it, a question asked before with "
+                             "the same evidence gets the stored reply, which costs no call.")
     if st.button("Ask", key="ask_go", type="primary", icon=":material/send:",
                  disabled=running or not q.strip() or not key_ok):
         try:
             st.session_state["ask_job"] = C.start_ask_job(ticket, q, provider, embedder, model=model,
-                                                           read_charts=bool(st.session_state["ask_read_charts"]))
+                                                           read_charts=bool(st.session_state["ask_read_charts"]), fresh=fresh)
             st.session_state["ask_result"] = None
-        except ValueError as exc:
+        except (ValueError, OSError) as exc:     # OSError: longer than a Windows command line, about 32,000 characters
             st.error(C.scrub(str(exc)))
     if "ask_job" in st.session_state:
         job_panel("ask_job")
@@ -726,6 +754,124 @@ def page_ask() -> None:
                         "so nothing was answered.")
                 return
             _answers(v, d, res["ticket"], only_message=mid)
+
+
+@st.cache_data(ttl=300, show_spinner=False, max_entries=32)
+def fetch_inside(args: tuple, user: str, db: str) -> dict:
+    return C.backend(list(args))
+
+
+def _boxed(png: str, size: list, chunks: list, picked: int, marks: list) -> Image.Image:
+    """The page image with every chunk's box in grey, the picked one in red, and contradictions in yellow."""
+    im = Image.open(io.BytesIO(base64.b64decode(png))).convert("RGB")
+    k = im.width / size[0]
+    boxes = [[b[0] * k - 4, b[1] * k - 4, b[2] * k + 4, b[3] * k + 4] for m in marks for b in m["boxes"]]
+    pen = Image.new("RGB", im.size, "white")
+    for b in boxes:
+        ImageDraw.Draw(pen).rectangle(b, fill=(255, 230, 60))
+    im = ImageChops.multiply(im, pen)
+    draw = ImageDraw.Draw(im)
+    for b in boxes:                                  # the edge shows on dark print too
+        draw.rectangle(b, outline=(255, 140, 0), width=3)
+    for i, c in sorted(enumerate(chunks), key=lambda x: x[0] == picked):
+        if c["bbox"]:
+            draw.rectangle([v * k for v in c["bbox"]], outline="red" if i == picked else "gray",
+                           width=4 if i == picked else 1)
+    return im
+
+
+def _strip(vec: list) -> np.ndarray:
+    """1,024 numbers as 32 x 32 squares: blue below zero, red above, white near it."""
+    a = np.array(vec).reshape(32, -1)
+    a = a / (np.percentile(np.abs(a), 98) or 1)
+    fade = 1 - np.clip(np.abs(a), 0, 1)
+    rgb = np.stack([np.where(a > 0, 1, fade), fade, np.where(a < 0, 1, fade)], axis=-1)
+    return (rgb * 255).astype(np.uint8).repeat(10, axis=0).repeat(10, axis=1)
+
+
+def page_inside() -> None:
+    st.header(":material/view_column: Inside the PDF")
+    st.caption("View only: one page as it is, as it was read, as it was cut, and as numbers.")
+    ticket = _report_select("inside")
+    if ticket is None:
+        return
+    n = st.number_input("PDF page (0 shows the email itself)", min_value=0, value=1, key=f"inside_page_{ticket}")
+    pdf_key = f"inside_pdf_{ticket}"
+    pdf_no = st.session_state[pdf_key] if pdf_key in st.session_state else 0
+    with st.spinner("Loading the page"):
+        d = fetch_inside(("page", "--ticket", ticket, "--page", str(n), "--pdf", str(pdf_no)), C.ui_user(),
+                         C.ui_database() or "")
+    if "error" in d:
+        st.error("This page is not available.")
+        st.text(C.scrub(d["error"]))
+        return
+    if d["n_pdfs"] > 1:
+        st.selectbox("PDF", range(d["n_pdfs"]), key=pdf_key, format_func=lambda i: f"PDF {i + 1} of {d['n_pdfs']}")
+    st.text(f"{d['n_pages']} pages, {d['n_chunks']} chunks, one embedding each: "
+            + ", ".join(f"{v} {k}" for k, v in sorted(d["kinds"].items(), key=lambda x: -x[1])))
+    if d["marked_pages"]:
+        st.warning("The report contradicts itself on PDF page " + ", ".join(str(int(p)) for p in d["marked_pages"])
+                   + ". The numbers are highlighted in yellow there.")
+    for m in d["marks"]:
+        st.text("Contradiction: " + m["text"])
+    pdf, read, cut, emb = st.columns([3, 3, 3, 2])
+    chunks, page = d["chunks"], d["page"]
+    with cut:
+        st.subheader(f"3. Chunks ({len(chunks)})")
+        picked = None
+        if chunks:
+            ev = st.dataframe([{"#": i + 1, "kind": c["kind"], "tokens": c["tokens"], "text": c["text"]}
+                               for i, c in enumerate(chunks)], hide_index=True, width="stretch", height=380,
+                              on_select="rerun", selection_mode="single-row", key=f"inside_chunks_{ticket}_{pdf_no}_{n}")
+            picked = ev.selection.rows[0] if ev.selection.rows else 0
+            st.caption(f"Chunk {picked + 1}, full text (tick another row to change it)")
+            with st.container(height=400):
+                st.text(chunks[picked]["text"])
+        else:
+            st.text("No chunks on this page.")
+    with pdf:
+        st.subheader("1. PDF page")
+        if page is None:
+            st.text("The email has no page image.")
+        elif d["image"] is None:
+            st.warning("The page image could not be made; the stored text is still shown.")
+        else:
+            st.image(_boxed(d["image"], page["size"], chunks, picked, d["marks"]), width="stretch")
+            st.caption("Red: the picked chunk (for a table row, its whole table). Grey: the other chunks."
+                       + " Yellow: numbers that contradict each other." * bool(d["marks"]))
+    with read:
+        st.subheader("2. Extracted")
+        with st.container(height=820):
+            if page is None:
+                st.text("The email text goes straight into chunks.")
+            for b in page["blocks"] if page else []:
+                st.caption(b["kind"])
+                t = b["table"]
+                if t is None:
+                    st.text(b["text"] or "(no text)")
+                    continue
+                st.text(" | ".join(x for x in (t["title"], t["unit"]) if x))
+                heads = [f"{i}. {h or ''}" for i, h in enumerate(t["columns"])]     # names can repeat or be missing
+                table([dict(zip(heads, r)) for r in t["rows"]], "no rows")
+    with emb:
+        st.subheader("4. Embedding")
+        if picked is None:
+            return
+        e = fetch_inside(("vector", "--ticket", ticket, "--build", d["build"], "--ids", chunks[picked]["id"]),
+                         C.ui_user(), C.ui_database() or "")
+        if "error" in e:
+            st.error("The embedding is not available.")
+            return
+        with st.container(height=820):
+            st.image(_strip(e["vector"]), width="stretch")
+            st.caption(f"Chunk {picked + 1} as {len(e['vector'])} numbers: red above zero, blue below.")
+            with st.expander("The numbers"):
+                st.text(", ".join(f"{x:.4f}" for x in e["vector"]))
+            st.caption("Closest chunks in the whole email (1.0 = identical)")
+            for x in e["near"]:
+                with st.container(border=True):
+                    st.caption(f"{x['similarity']:.3f}, " + (f"page {x['page']}" if x["page"] else "email") + f", {x['kind']}")
+                    st.text(x["text"])
 
 
 def page_board() -> None:
@@ -805,7 +951,7 @@ def main() -> None:
         else:
             st.button("Open the demo run", key="demo_on", on_click=_demo, icon=":material/play_circle:",
                       help="Read-only view of the real ticket run.", width="stretch")
-    {"Upload": page_upload, "Runs": page_runs, "Run view": page_run_view, "Ask": page_ask,
+    {"Upload": page_upload, "Runs": page_runs, "Run view": page_run_view, "Ask": page_ask, "Inside": page_inside,
      "Security board": page_board}[st.session_state["page"]]()
 
 

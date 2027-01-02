@@ -3,6 +3,8 @@ question, and when it must be left to RAG. Generic tables, no document text."""
 
 from __future__ import annotations
 
+import pytest
+
 from ticketgate import facts as F
 
 
@@ -45,6 +47,18 @@ def test_reasoning_or_unclear_period_goes_to_rag():
     two = _q("What were staff costs in 2031?")
     two["asks"].append({"ask_id": "A2", "quote": "x", "ask": "x", "kind": "deliverable"})
     assert F.lookup(two, COSTS) is None                                    # two things asked
+
+
+def test_a_lookup_never_gives_one_figure_of_several_asked():
+    rows = [("Staff costs", ["1,200", "1,300"]), ("Rent", ["300", "310"]), ("Total", ["900", "950"])]
+    t = _tb(rows, ["Actual 2031", "Budget"], title="Total costs: actual against budget, staff costs and rent")
+    assert F.lookup(_q("What were staff costs in 2031?"), t)["cell"]["raw"] == "1,200"
+    assert F.lookup(_q("What were the actual staff costs in 2031?"), t)["cell"]["raw"] == "1,200"
+    for q in ("What were staff costs and rent in 2031?", "What were staff costs and the total in 2031?",   # another row
+              "What were the actual and budget staff costs in 2031?"):                                     # another column
+        assert F.lookup(_q(q), t) is None, q
+    t = _tb([("Spend", [None]), ("Pay", ["5"]), ("Non-pay", ["7"])], ["Q3 spend"])    # an empty heading, its own column
+    assert F.lookup(_q("What was non-pay Q3 spend?"), t)["cell"]["raw"] == "7"
 
 
 def test_disputed_or_conflicting_cells_go_to_rag():
@@ -159,7 +173,7 @@ def test_the_cell_is_used_only_when_rag_gives_the_same_number():
 
 def test_the_main_number_of_a_clean_rag_answer_is_enough():
     """RAG may add other numbers after the one asked for: the cell is still confirmed by the first."""
-    hit, _ = _pick("How much was paid in 2030?", YEARS, "r2", "c2")
+    hit, _ = _pick("How much was paid in 2030?", YEARS, "r2", "c2", "The members were paid {value}.")
     def main(text, q="How much was paid in 2030?", **over):
         rag = dict({"status": "answered", "answer": text, "flags": [], "conflicts": [], "approximate_sources": [],
                     "low_confidence_sources": []}, **over)
@@ -173,6 +187,22 @@ def test_the_main_number_of_a_clean_rag_answer_is_enough():
     for over in ({"status": "partly"}, {"status": "abstain"}, {"flags": ["a warning"]}, {"conflicts": [{}]},
                  {"approximate_sources": ["C2"]}, {"low_confidence_sources": [{}]}):
         assert not main("It paid £810k, made up of £600k and £210k.", **over), over
+
+
+def test_a_full_rag_answer_is_not_cut_to_one_of_the_figures_asked():
+    t = _tb([("Cash needed", ["500", "620", "120"])], ["Outturn 2031", "Estimate 2031", "Outturn vs Estimate, saving 2031"])
+    def main(q, sentence="The outturn for cash needed was {value}.", column="c1"):
+        hit, why = _pick(q, t, "r1", column, sentence)
+        assert why is None
+        return F.same_main_number(q, {"status": "answered", "answer": f"It was £{hit['cell']['raw']}k, then £620k and £77k.",
+                                      "flags": [], "conflicts": [], "approximate_sources": [], "low_confidence_sources": []}, hit)
+    assert main("What was the outturn for cash needed in 2031?")
+    assert not main("What were the outturn and the Estimate for cash needed in 2031?")
+    assert not main("What were the outturn, the Estimate and the saving for cash needed in 2031?",
+                    "The saving against Estimate was {value}.", "c3")             # the column's own name holds all three
+    assert not main("What was the outturn for cash needed and the tax in 2031?")   # a short word counts too
+    for q in ("What was the outturn for cash needed in both halves of 2031?", "What was each outturn for cash needed in 2031?"):
+        assert not main(q, "The outturn for cash needed in the halves was {value}.")
 
 
 def test_the_sentence_adds_no_number_or_scope():
@@ -268,6 +298,29 @@ def test_a_row_is_found_by_its_name_not_by_words_in_column_names():
     assert F.named_rows(["What was the net tax due in 2031?"], names, limit=1) == [got_id(chunks, "Net tax due")]
 
 
+RISKS = _tb([("Price risk", ["Ferry shares", "1.3", "11"]), ("Price risk", ["Harbour loan", "(0.2)", "16"]), ("Tide risk", ["Pier", "2.5", "7"])],
+            ["Relates to", "Carrying amount", "Note to the Accounts"], key="r1", title="Risks")
+
+
+def _named(chunks):
+    return {c: {**r, "meta": {**r["meta"], "also_named": [r["meta"]["cells"][0]["raw"]]}} for c, r in chunks.items() if r["kind"] == "table_row"}
+
+
+def test_the_number_of_a_note_is_no_second_amount():
+    risks = _named(RISKS)
+    assert F.lookup(_q("What is the carrying amount of the tide risk?"), risks)["cell"]["raw"] == "2.5"
+    assert F.lookup(_q("Which note is the tide risk in?"), risks) is None           # the note itself is asked: not an amount
+
+
+def test_a_row_is_found_by_the_second_column_where_the_first_repeats():
+    risks = _named(RISKS)
+    h = F.lookup(_q("What is the carrying amount of the ferry shares?"), risks)
+    assert h["cell"]["raw"] == "1.3" and 'for "Price risk, Ferry shares"' in F.answer_obj(_q("x"), h, "C1")["answer"]
+    assert F.lookup(_q("What is the carrying amount of the harbour loan price risk?"), risks)["cell"]["raw"] == "(0.2)"
+    assert F.lookup(_q("What is the carrying amount of the price risk?"), risks) is None                        # two rows, two amounts
+    assert [risks[c]["meta"]["also_named"] for c in F.named_rows(["the ferry shares"], F.row_names(risks), limit=1)] == [["Ferry shares"]]
+
+
 def got_id(chunks, label):
     return next(c for c, r in chunks.items() if r["kind"] == "table_row" and r["meta"]["row_label"] == label)
 
@@ -293,3 +346,35 @@ def test_group_marking_needs_both_versions_and_a_name_not_a_sentence():
     assert marked("Consolidated balance sheet", "Consolidated cash flow", "Segments") == 0       # only one version printed
     note = "The notes are an integral part of the consolidated financial statements."
     assert marked("Balance sheet", "Group balance sheet", note, "Staff by ethnic group", "Group and Company costs") == 1
+
+
+FERRY = [("31 March 2031 Company", "(1,250)"), ("31 March 2031 Whole group", "(1,475)"), ("31 March 2030 Whole group", "(1,310)")]
+
+
+@pytest.mark.parametrize("columns, values, disputed", [
+    (["31 March 2031 Company", "Whole group", "Whole group"], ["(1,250)", "(1,475)", "(1,310)"], False),   # only the date is left out
+    (["31 March 2031 Company", "Whole group", "Whole group"], ["(1,250)", "(1,415)", "(1,310)"], True),    # another number
+    (["31 March 2031 Company", "Whole group", "Whole group"], ["(1,250)", "(1,310)", "(1,475)"], True),    # the number of another year
+    (["31 March 2031 Company", "31 March 2030", "Whole group"], ["(1,250)", "(1,475)", "(1,310)"], True),  # another year's name
+    (["Company", "Whole group"], ["(1,250)", "(1,475)"], True),                                            # a column is missing
+    (["31 March 2031 Company", "column 2 header unknown", "x"], ["(1,250)", "(1,475)", "(1,310)"], True),  # no name
+    (["31 March 2031 Company", "", "x"], ["(1,250)", "(1,475)", "(1,310)"], True),
+    (["31 March 2031 Company", "Whole group", "31 March 2031 Whole group"], ["(1,250)", "(1,475)", "(1,310)"], True),  # its name stands elsewhere
+    (["31 March 2031 group"], ["(1,475)"], False),                                                         # fits this column only
+    (["31 March 2031 group"], ["(1,310)"], True),
+])
+def test_a_column_name_cut_short_in_the_other_reading_is_no_dispute(columns, values, disputed):
+    _, row = _row("c1", "Total equity", FERRY, alt={"label": "Total equity", "columns": columns, "values": values})
+    assert F._alternate_disagrees(row, row["meta"]["cells"][1]) is disputed
+
+
+@pytest.mark.parametrize("values, cells, flags, disputed", [
+    (["[no value read]"] * 2, ["2.59", "2.54"], ["every number checked against the print"], False),
+    (["[no value read]"] * 2, ["2.59", "2.54"], [], True),                                            # not checked against the print
+    (["[no value read]"] * 2, ["2.59", None], ["every number checked against the print"], True),      # it could stand in the wrong column
+    (["[no value read]", "2.45"], ["2.59", "2.54"], ["every number checked against the print"], True)])
+def test_a_reading_that_got_nothing_of_a_row_does_not_dispute_it(values, cells, flags, disputed):
+    cols = ["31 March 2031", "31 March 2030"]
+    _, row = _row("c1", "Average time", list(zip(cols, cells)), alt={"label": "Average time 2.59", "columns": cols, "values": values})
+    row["quality_flags"] = flags
+    assert F._alternate_disagrees(row, row["meta"]["cells"][0]) is disputed

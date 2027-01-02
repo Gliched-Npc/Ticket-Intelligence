@@ -255,7 +255,7 @@ def test_one_value_column_table_is_read_not_unreadable():
     tb = T.rebuild([0, 0, 460, 100], lines)
     assert [r["label"] for r in tb["rows"]] == ["a", "b", "Total"]
     assert tb["column_header_labels"] == ["Value"] and tb["arithmetic"]["status"] == "PASS"
-    assert T.escalation(tb, 0.9)["stage2"] is False
+    assert T.escalation(tb, 0.9)["triggered"] == []
 
 
 @pytest.mark.parametrize("lines", [
@@ -316,7 +316,7 @@ def test_finalise_uses_stage2_header_rows_and_counts_columns(tmp_path):
     import tables_rebuild as T
     run = _fake_page(tmp_path, [], _grouped_table())
     tb = T.rebuild([0, 0, 460, 100], _grouped_table())
-    entry = {"table_id": 0, "box_upright_150": [0, 0, 460, 100], "word_extent_150": None, "layout_score": 0.9,
+    entry = {"head_rules": [], "table_id": 0, "box_upright_150": [0, 0, 460, 100], "word_extent_150": None, "layout_score": 0.9,
              "title": None, "unit": T.find_unit([]), "source": "ocr", "rebuild": tb,
              "decision": T.escalation(tb, C.LOW_CONF)}
     pd = C.page_dir(run, 1)
@@ -349,13 +349,16 @@ def _audit_run(tmp_path, tables, lines):
 def test_audit_reading_with_no_rows_does_not_pass(tmp_path):
     import audit
     unread = {"table_id": 0, "box_upright_150": [0, 0, 10, 10], "stage2": "skipped",
-              "stage1": {"rows": None, "arithmetic": None}}
+              "stage1": {"rows": None, "arithmetic": None, "values_in_headings": []}}
     rows = _arith_rows([("a", ["1"]), ("b", ["2"])])
     read = {"table_id": 1, "box_upright_150": [0, 0, 10, 10], "stage2": "skipped",
             "stage1": {"rows": [dict(r, row=i) for i, r in enumerate(rows)],
-                       "arithmetic": {"status": "NOT_CHECKABLE"}}}
+                       "arithmetic": {"status": "NOT_CHECKABLE"}, "values_in_headings": []}}
     _, out = audit.select(_audit_run(tmp_path, [unread, read], []), False)
     assert [e["stage1"]["passes"] for e in out] == [False, True]
+    read["stage1"]["values_in_headings"] = ["55-60 (75-80)"]          # the first rows were read as the heading
+    _, out = audit.select(_audit_run(tmp_path / "b", [read], []), False)
+    assert not out[0]["stage1"]["passes"]
 
 
 def test_audit_dense_numbers_outside_a_found_table_are_reported(tmp_path):
@@ -440,8 +443,11 @@ def test_mixed_page_words_merge_ocr_regions_and_text_layer():
            {"id": 1, "text": "ocr outside", "score": 0.9, "box": [10, 300, 90, 320], "words": []}]
     tl = {"words": [_tl_word("caption", 5, 5, 40, 15), _tl_word("dup", 60, 60, 80, 70)]}
     lines = S.merge_text_layer(ocr, [[100, 100, 200, 200]], tl)   # region in 150-DPI px
-    assert [(l["text"], l["source"]) for l in lines] == [("caption", "text_layer"), ("in image", "ocr")]
-    assert len({l["id"] for l in lines}) == 2
+    # text printed over the picture stays, too: what the PDF hides never gets into the text layer (page_text)
+    assert [(l["text"], l["source"]) for l in lines] == [("caption", "text_layer"), ("in image", "ocr"), ("dup", "text_layer")]
+    assert len({l["id"] for l in lines}) == 3
+    ocr.append({"id": 2, "text": "dvp", "score": 0.9, "box": [120, 120, 170, 150], "words": []})
+    assert "dvp" not in [l["text"] for l in S.merge_text_layer(ocr, [[100, 100, 200, 200]], tl)]      # the same word read from the picture
 
 
 def test_text_page_gets_words_stage1_and_result(tmp_path):
@@ -461,7 +467,21 @@ def test_text_page_gets_words_stage1_and_result(tmp_path):
     assert w["source"] == "text_layer" and w["lines"] and "lorem" in w["lines"][0]["text"]
     res = A.finalise_page(run, 1)
     assert res["ocr"]["source"] == "text_layer" and res["ocr"]["n_lines"] == len(w["lines"])
-    assert res["tables"] == [] and res["charts"] == []
+    assert res["tables"] == [] and res["charts"] == [] and res["problems"] == []
+
+
+def test_what_failed_while_a_page_was_read_is_in_its_result(tmp_path):
+    import analyse as A
+    import common as C
+    s1 = {"source": "ocr", "size_upright_150": [900, 900]}
+    C.atomic_write(tmp_path / "letter_shapes.json", {"stage1_hash": C.stage1_hash()})
+    C.atomic_write(C.page_dir(tmp_path, 1) / "visual.json", {"found": {}, "failed": None, "unread": []})
+    assert A.problems(tmp_path, 1, s1, {"charts": [{"region": 0, "local_read": None}]}) == []
+    C.atomic_write(C.page_dir(tmp_path, 1) / "visual.json", {"found": {}, "failed": "ValueError: x", "unread": [[0, 0, 90, 20], [800, 800, 890, 820]]})
+    (tmp_path / "letter_shapes.json").unlink()
+    got = A.problems(tmp_path, 1, s1, {"charts": [{"region": 3, "local_read": {"checked": None, "check_failed": True}}]})
+    assert len(got) == 4 and "failed" in got[0] and got[1] == "print in 2 places is not read (top left, bottom right)"
+    assert all("is not read" in g or "could not be checked" in g for g in got)            # the words the page list looks for
 
 
 # --- local stage-2 chart reads -----------------------------------------------
@@ -513,3 +533,61 @@ def test_stage2_lower_header_span_stops_at_group_above():
                     "<ecel><ched>Base<ched>Extra<ecel><nl>"
                     "<fcel>Staff<fcel>8<fcel>3<fcel>9<nl>")[0]
     assert T.grid_header_labels(T.grid_reading(g))[1] == ["Plan Base", "Plan Extra", "Prior"]
+
+
+def test_a_heading_with_text_of_its_own_is_not_the_title_of_the_table_below():
+    import analyse as A
+    box = [100, 700, 900, 1000]
+    regions = [{"label": "paragraph_title", "coordinate": [100, 400, 450, 440], "text": "Whips in office"}, {"label": "text", "coordinate": [100, 450, 450, 650], "text": "Two people"}]
+    assert A.title_of([("layout:paragraph_title", "Whips in office")], regions, box) is None
+    assert A.title_of([("layout:paragraph_title", "Whips in office")], regions[:1], box) == "Whips in office"
+    wide = [regions[0], dict(regions[1], coordinate=[100, 450, 900, 650])]          # text as wide as the table: an introduction
+    assert A.title_of([("layout:paragraph_title", "Whips in office")], wide, box) == "Whips in office"
+    lead = [("layout:table_title", "The department also pays these:"), ("layout:table_title", "Additional pay (audited)")]
+    assert A.title_of(lead, [], box) == "Additional pay (audited)"
+
+
+def test_a_short_side_label_is_turned_when_it_stands_in_a_column_with_a_long_one():
+    pytest.importorskip("PIL")
+    import stage1_worker as S
+    from types import SimpleNamespace as NS
+    from PIL import Image
+    ln = lambda t, s, box: {"id": 0, "text": t, "score": s, "box": box, "words": []}
+    lines = [ln("Travel by air", 0.99, [60, y, 300, y + 20]) for y in range(20, 380, 40)] + [
+        ln("$", 0.6, [10, 100, 34, 200]), ln("m", 0.97, [12, 230, 32, 258]), ln("I", 0.97, [310, 230, 320, 250])]
+    def predict(sheet, **_):                 # the long one and the short one, in the order they were laid on the sheet
+        return [{"rec_texts": ["Tonnes", "km"], "rec_scores": [0.95, 0.9], "rec_boxes": [[40, 45, 200, 90], [40, 140, 100, 180]]}]
+    pipe = NS(paddlex_pipeline=NS(general_ocr_pipeline=NS(predict=predict)))
+    S.read_sideways(pipe, Image.new("RGB", (400, 400), "white"), lines)
+    assert [l["text"] for l in lines[-3:]] == ["Tonnes", "km", "I"]
+
+
+def test_small_print_read_badly_is_read_again_at_double_size(monkeypatch):
+    Image = pytest.importorskip("PIL.Image")
+    pytest.importorskip("numpy")
+    import stage1_worker as S
+    from types import SimpleNamespace
+    line = lambda n, text, score, k=1: {"id": n, "text": text, "score": score, "box": [50 * k, (50 + 20 * n) * k, 250 * k, (62 + 20 * n) * k], "words": []}
+    pipe = SimpleNamespace(paddlex_pipeline=SimpleNamespace(general_ocr_pipeline=SimpleNamespace(predict=lambda *a, **k: [None])))
+
+    def after(score, words="appropriation account"):
+        lines = [line(n, "apprpriatin acount", 0.7) for n in range(6)] + [line(12, "Trust Statement", 0.99)]
+        monkeypatch.setattr(S, "lines_from_ocr", lambda _: [
+            {"id": n, "text": words, "score": score, "box": [80, 80 + 40 * n, 480, 104 + 40 * n], "words": []} for n in range(6)])
+        S.read_small_print(pipe, Image.new("RGB", (400, 400), "white"), lines)
+        return [l["text"] for l in lines], lines[-1]["box"]
+    texts, box = after(0.95)
+    assert texts == ["Trust Statement"] + ["appropriation account"] * 6 and box == [50, 150, 250, 162]
+    assert after(0.71)[0][0] == "apprpriatin acount" and after(0.95, "account")[0][0] == "apprpriatin acount"     # no better; text lost
+
+
+def test_a_title_cut_out_of_a_paragraph_is_the_whole_last_sentence():
+    import analyse as A
+    ln = lambda text, y: {"text": text, "box": [100, y, 850, y + 18]}
+    lines = [ln("Fees rose this year. A summary of the fees that", 600), ln("were paid is as follows:", 625)]
+    regions = [{"label": "text", "coordinate": [95, 595, 860, 650], "text": ""}]
+    title = [("layout:line_above", "were paid is as follows:")]
+    assert A.title_of(title, regions, [100, 700, 900, 1000], lines) == "A summary of the fees that were paid is as follows:"
+    side = [{"label": "text", "coordinate": [95, 595, 400, 650], "text": ""}]          # the end of a side column names nothing
+    narrow = [dict(l, box=[100, l["box"][1], 390, l["box"][3]]) for l in lines]
+    assert A.title_of(title, side, [100, 700, 900, 1000], narrow) is None

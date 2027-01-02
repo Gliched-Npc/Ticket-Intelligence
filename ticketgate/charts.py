@@ -122,7 +122,7 @@ class ChartReader:
         return {"chunk_id": row["reading_id"], "build_id": self.build_id, "kind": KIND, "text": row["text"],
                 "text_norm": D.clean_text(row["text"]), "text_search": D.search_norm(row["text"]),
                 "text_sha256": row["text_sha256"],
-                "page_physical": src["page_physical"], "page_printed": src["page_printed"],
+                "page_physical": src["page_physical"], "page_printed": A.page_printed(src),
                 "part_id": src["part_id"], "message_ref": None, "quality_class": QUALITY,
                 "meta": {"source_chunk_id": row["source_chunk_id"], "label": row["label"],
                          "reading_id": row["reading_id"], "call_id": row["call_id"],

@@ -182,14 +182,23 @@ def seal(conn: psycopg.Connection, *, user_id: str, ticket_id: str, build_id: st
 CHUNK_COLS = ["build_id", "chunk_id", "document_id", "message_ref", "part_id", "part_sha256",
               "page_physical", "page_printed", "bbox", "kind", "text", "text_norm", "text_sha256",
               "token_count", "quality_class", "quality_flags", "provenance", "meta", "has_tsv",
-              "text_search"]
+              "text_search", "document_pages", "page_number_guessed"]
+
+
+# The pages whose number was only worked out: no number was found on the page and only the pages on one side of it have
+# one (a cover, the back page). Between two numbered pages the number is taken as printed: there the reader missed it.
+GUESSED_PAGES = ("ARRAY(SELECT (p->>'physical')::int FROM jsonb_array_elements(model->'pages') p "
+                 "WHERE p->>'printed_source' LIKE 'inferred:%%(one-sided)%%')")
 
 
 def read_chunks(conn, user_id: str, ticket_id: str, *, build_id: str | None = None,
                 ids: list[str] | None = None) -> list[dict]:
-    rows = conn.execute("SELECT * FROM tg.read_chunks(%s, %s, %s, %s)",
+    rows = conn.execute("SELECT c.*, d.n_pages, c.page_physical = ANY(d.guessed) FROM tg.read_chunks(%s, %s, %s, %s) c "
+                        "LEFT JOIN (SELECT document_id, n_pages, " + GUESSED_PAGES + " AS guessed "
+                        "FROM tg.read_documents(%s, %s, true) OFFSET 0) d "
+                        "ON d.document_id = c.document_id ORDER BY c.chunk_id",
                         (user_id, _u(ticket_id), _u(build_id),
-                         [_u(i) for i in ids] if ids is not None else None)).fetchall()
+                         [_u(i) for i in ids] if ids is not None else None, user_id, _u(ticket_id))).fetchall()
     out = []
     for r in rows:
         d = dict(zip(CHUNK_COLS, r))

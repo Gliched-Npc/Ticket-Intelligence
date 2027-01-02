@@ -257,6 +257,26 @@ def test_compute_spec_catches_flipped_operand_sign():
     assert good["problems"] == [] and good["matches_model"] is True
 
 
+def test_a_sign_written_out_as_less_is_no_problem_only_when_the_report_prints_the_result():
+    """A hospital's funds: what is held less what is owed, printed with the owed amount in brackets."""
+    text = "Columns: Fund | 2031 | 2030\nHeld: 2,640 | 2,105\nOwed: (1,815) | (1,390)\nNet: 825 | 715\nReserve: (340) | 512\nFee: 31 | (19)"
+    ch = {"C1": _chunk("c1", text, kind="table")}
+
+    def signs(op, *ops, result, chunks=ch):
+        return [p for p in V.compute_spec(_calc(op, *ops, result=result), ["C1"], chunks)["problems"] if "sign" in p]
+    assert signs("difference", _op("a", "2,640"), _op("b", "1,815"), result="825") == []
+    assert signs("difference", _op("a", "512"), _op("b", "340"), result="172")                 # a change between two years
+    assert signs("difference", _op("a", "31"), _op("b", "19"), result="12")
+    assert signs("sum", _op("item", "2,640"), _op("item", "1,815"), result="4,455")
+    assert signs("difference", _op("a", "1,815"), _op("b", "1,390"), result="425")             # both lost it
+    assert signs("difference", _op("a", "2,640"), _op("b", "1,390"), result="1,250")           # not printed
+    assert signs("difference", _op("a", "2,640"), _op("b", "1,815"), result="825",
+                 chunks={"C1": _chunk("c1", text)})                                            # no table: as strict as before
+    assert signs("percentage_change", _op("old", "1,390"), _op("new", "1,815"), result="30.58") == []
+    assert signs("percentage_change", _op("old", "340"), _op("new", "512"), result="50.59")    # one of them lost it
+    assert signs("ratio", _op("numerator", "1,815"), _op("denominator", "2,640"), result="0.69")
+
+
 def test_rule5_explicit_scaled_equivalents_and_negative_omitted_unit():
     ch = _table([("Total spend", ("28,873", "27,000"))], unit="£m")
     pack, prompt = _pack(ch)
@@ -306,6 +326,23 @@ def test_duplicate_row_labels_and_footnote_stripping():
                                                       "claims": [c_dup, c_fn]}])]},
                               pack, prompt, reduced=set(), fallback=False)
     assert out["status"] == "answered", out["flags"]
+
+
+def test_a_claim_that_only_names_a_row_needs_no_value_column():
+    pack, prompt = _pack(_table([("Total Budget", ("100", "90")), ("Grants", ("45", "40"))]))
+    T = {cid: k for k, cid in pack.labels.items()}["t"]
+
+    def status(**over):
+        c = _claim(T, "Total Budget", text="The table includes Total Budget.", value="Total Budget", value_type="text",
+                   row_label="Total Budget", column_header="Type of spend", period="2031-32")
+        c.update(over)
+        (out,) = V.verify_answers({"answers": [_ans(answer="The table has it.", citations=[T], asks=[
+            {"ask_id": "A1", "status": "supported", "claims": [c]}])]}, pack, prompt, reduced=set(), fallback=False)
+        return out["asks"][0]["claims"][0]["verified"]
+    assert status()
+    assert not status(text="Total Budget was 100 in the table.")      # a value still needs its cell
+    assert not status(row_label="Grants")                             # another row than the one named
+    assert not status(value="Budget", row_label="Budget")             # no such row
 
 
 def test_period_paraphrased_unique_vs_duplicate_column_disambiguation():

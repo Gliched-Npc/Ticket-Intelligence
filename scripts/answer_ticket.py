@@ -2,8 +2,8 @@
 """One command: raw .eml -> gate -> extraction -> chunks/embeddings/storage ->
 questions -> evidence -> one answering call -> Python verification -> pack.
 
-    python -I scripts/answer_ticket.py --eml <file> --provider <fake|gemini|ollama>
-        [--profile testing|live|live_alt] --questions auto [--user U] [--reuse] [--force]
+    python -I scripts/answer_ticket.py --eml <file> --provider <fake|gemini|ollama|offline>
+        [--profile testing|live|live_alt|live_helium] --questions auto [--user U] [--reuse] [--force]
 
 Stages:
   1. gate        scripts/verify_input.py --persist (scan, intake, lanes). Only a
@@ -14,8 +14,8 @@ Stages:
                  a frozen run whose pinned PDF hash matches -> bound as is;
                  else every page has a text layer -> NativeTextAdapter (in stage 3);
                  per-page routes from the PDF screen (page_routes, when stored)
-                 decide which pages are scanned: TEXT/MIXED/BLANK pages are text
-                 pages, only SCANNED pages need OCR; screens without the field
+                 decide: SCANNED pages need OCR, MIXED ones for their pictures and
+                 drawn charts; TEXT/BLANK pages are text pages; screens without the field
                  use the text-layer check as before;
                  else (scanned pages) -> the extraction controller (work/extract)
                  runs on it as a detached process with a time budget; its progress
@@ -235,8 +235,8 @@ def screen_page_routes(conn, user: str, ticket: str, part_id: str) -> dict | Non
 def hybrid_pages(info: dict, page_routes) -> dict:
     """Which pages need OCR. A valid page_routes from the screen ({"n_pages",
     "pages": [{"page", "route"}, ...], ...}, one known route per page) decides
-    per page: only SCANNED pages need OCR, TEXT/MIXED/BLANK pages are read from
-    the text layer. Anything else (absent, None, other page count, unknown
+    per page: SCANNED pages need OCR, and MIXED ones for their pictures and drawn
+    charts; TEXT and BLANK pages are read from the text layer. Anything else (absent, None, other page count, unknown
     route): the text-layer check's own pages_needing_ocr, exactly as before."""
     n = info["n_pages"]
     if not (isinstance(page_routes, dict) and "n_pages" in page_routes and page_routes["n_pages"] == n
@@ -250,7 +250,7 @@ def hybrid_pages(info: dict, page_routes) -> dict:
     if sorted(by_page) != list(range(1, n + 1)):
         return info
     routes = [by_page[i] for i in range(1, n + 1)]
-    ocr = [i for i in range(1, n + 1) if by_page[i] == "SCANNED"]
+    ocr = [i for i in range(1, n + 1) if by_page[i] in ("SCANNED", "MIXED")]
     return dict(info, pages_needing_ocr=ocr, page_routes=routes,
                 text_pages=[i for i in range(1, n + 1) if i not in ocr])
 
@@ -392,6 +392,12 @@ def build_report_for(ticket: str, build_id: str) -> dict | None:
     return None
 
 
+def may_send_identifier_images(cfg: dict, provider: str, replay_only: bool) -> bool:
+    """Crops of a page leave only when config/llm.json switches it on."""
+    q = cfg["document_quality"] if "document_quality" in cfg else {}
+    return provider != "fake" and not replay_only and "gemini_tiebreaker" in q and q["gemini_tiebreaker"] is True
+
+
 def conservation_summary(rep: dict | None) -> dict:
     if rep is None:
         return {"note": "build report not found on disk; the seal in tg.build_seals holds the record"}
@@ -481,8 +487,8 @@ def validate_document(conn, app, user: str, ticket: str, build_id: str, out_dir:
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--eml", required=True)
-    ap.add_argument("--provider", required=True, choices=["fake", "gemini", "ollama"])
-    ap.add_argument("--profile", default=None, help="gemini: testing (default) | live | live_alt")
+    ap.add_argument("--provider", required=True, choices=["fake", "gemini", "ollama", "offline"])
+    ap.add_argument("--profile", default=None, help="gemini: testing (default) | live | live_alt | live_helium")
     ap.add_argument("--questions", default="auto", choices=["auto"])
     ap.add_argument("--user", default="answer-cli")
     ap.add_argument("--database", default=None)
@@ -513,7 +519,7 @@ def main() -> int:
     ap.add_argument("--read-charts", action="store_true",
                     help="send the chart that is a question's top evidence to a vision model (off by default; "
                          "capped per ticket in config/llm.json)")
-    ap.add_argument("--evidence-k", type=int, default=8)
+    ap.add_argument("--evidence-k", type=int, default=None, help="default: the model's setting in config/llm.json, else 8")
     ap.add_argument("--extract-budget-seconds", type=float, default=3 * 3600)
     ap.add_argument("--out-root", default=os.path.join(PROJECT_ROOT, "out"))
     args = ap.parse_args()
@@ -521,10 +527,9 @@ def main() -> int:
         ap.error("--ticket needs --reuse")
     if args.replay_only and (args.force or not args.reuse):
         ap.error("--replay-only needs --reuse and excludes --force")
-    profile = {"fake": "fake", "ollama": "ollama"}[args.provider] if args.provider != "gemini" else \
-        (args.profile or "testing")
-    if args.provider == "gemini" and profile not in ("testing", "live", "live_alt"):
-        ap.error("--profile must be testing, live or live_alt for gemini")
+    profile = args.provider if args.provider != "gemini" else (args.profile or "testing")
+    if args.provider == "gemini" and profile not in ("testing", "live", "live_alt", "live_helium"):
+        ap.error("--profile must be testing, live, live_alt or live_helium for gemini")
 
     t_start = time.perf_counter()
     stage_s: dict[str, float] = {}
@@ -659,8 +664,6 @@ def main() -> int:
             return pdf_cache[part_id]
 
         def tiebreak_vision(info: dict) -> dict | None:
-            if args.provider == "fake" or args.replay_only:
-                return None
             img_bytes = None
             for bk in ("image_bytes", "crop_bytes", "png_bytes"):
                 if bk in info and info[bk]:
@@ -705,7 +708,7 @@ def main() -> int:
         rr_kwargs: dict = {}
         if "pdf_bytes_fn" in rr_apply_params:
             rr_kwargs["pdf_bytes_fn"] = pdf_bytes_for
-        if args.provider != "fake" and not args.replay_only:
+        if may_send_identifier_images(client.cfg, args.provider, args.replay_only):
             for tb_name in ("tiebreaker_fn", "tiebreaker", "third_reader"):
                 if tb_name in rr_apply_params:
                     rr_kwargs[tb_name] = tiebreak_vision

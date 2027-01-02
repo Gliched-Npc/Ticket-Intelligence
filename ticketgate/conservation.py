@@ -13,6 +13,8 @@ check_identities  (after M5 / M6) chunk id SETS are compared, not counts:
 
 from __future__ import annotations
 
+import re
+
 from ticketgate import docmodel as D
 
 TEXT_KINDS = (D.KIND_HEADING, D.KIND_PARAGRAPH, D.KIND_TABLE)
@@ -53,6 +55,16 @@ def check_model(doc: D.Document) -> dict:
     return report
 
 
+def word_is_stored(word: str, hay: str) -> bool:
+    """hay: the stored text in lower case. A word broken at the end of a line counts when all its parts are stored: its
+    hidden hyphen may be written out or gone. Not so with digits: "2024-25" is no "2024" and "25"."""
+    w, plain = word.lower(), D.clean_text(word).lower()
+    if any(x in hay for x in (w, plain, re.sub(f"[{D.HIDDEN_HYPHEN}]", "-", plain))):
+        return True
+    parts = [x for x in re.split(f"[{D.HIDDEN_HYPHEN}]|-$", plain) if x]
+    return bool(parts) and parts != [plain] and not any(ch.isdigit() for ch in w) and all(x in hay for x in parts)
+
+
 def check_chunks(doc: D.Document, chunks: list, skipped_blocks: list[dict]) -> dict:
     by_page: dict[int, list] = {}
     for c in chunks:
@@ -82,8 +94,7 @@ def check_chunks(doc: D.Document, chunks: list, skipped_blocks: list[dict]) -> d
                 continue
             for w in b.words:
                 n_words += 1
-                wl = w.lower()
-                if wl not in hay and D.clean_text(w).lower() not in hay:
+                if not word_is_stored(w, hay):
                     uncovered.append({"page": p.physical, "block": b.block_id, "word": w})
     if uncovered:
         problems.append(f"{len(uncovered)} words of text/table blocks are in no chunk")

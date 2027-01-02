@@ -18,6 +18,7 @@ from __future__ import annotations
 import re
 import time
 from decimal import Decimal
+from itertools import combinations
 
 from ticketgate import docmodel as D
 from ticketgate import verify as V
@@ -933,6 +934,73 @@ def conflicts(fs: list[dict], *, similar=None) -> list[dict]:
     return out
 
 
+def repeated_row_issues(chunks: list[dict]) -> list[dict]:
+    """A row that two tables print, where an amount of it differs, or has a minus in one of them only. The names, years
+    and columns have to match, the tables need the same title (one may say more), and the rows already share an amount:
+    the same words alone often stand for two things. An amount found in another row of the same column of the other
+    table is split up differently there and is no contradiction."""
+    marked = D.group_tables({c["chunk_id"]: c for c in chunks})
+    rows, columns = [], {}
+    for c in chunks:
+        m = c["meta"]
+        name = V._name_stems(m["row_label"]) if c["kind"] == "table_row" and "cells" in m else None
+        if not name:
+            continue
+        cells, t_unit = [], V.unit_scale(m["unit_raw"] if "unit_raw" in m else None)
+        for i, x in enumerate(m["cells"]):
+            if x["value"] is None or not x["raw"]:
+                continue
+            col, title = x["column"] or "", (m["title"] if "title" in m else None) or ""
+            unit = V._printed_unit(x["raw"], col, m["row_label"], c) or t_unit
+            value, factor = Decimal(str(x["value"])), unit[1] if unit else Decimal(1)
+            cell = {"i": i, "raw": x["raw"].strip(), "column": col, "base": abs(value) * factor, "minus": value < 0,
+                    "quantum": Decimal(1).scaleb(-_places(x["raw"])) * factor, "dim": unit[0] if unit else None,
+                    "periods": {p for _, _, p in periods_in(col)} or {p for _, _, p in periods_in(title)},
+                    "scope": set(re.findall(r"[a-z]{3,}", col.casefold())) - {"total"} - set(_MONTHS),
+                    "telling": len(re.sub(r"\D", "", x["raw"]).strip("0")) >= 3}     # 10 or 5.0 is shared by chance
+            cells.append(cell)
+            columns.setdefault((m["table_chunk_id"], col), []).append((c["chunk_id"], cell["base"]))
+        rows.append((c, name, cells, title_of(c), V._bodies(m["row_label"], *V._headings(c)), D.covers_group(c, marked)))
+
+    def elsewhere(x: dict, other: dict, y: dict) -> bool:
+        return any(cid != other["chunk_id"] and v == x["base"] for cid, v in columns[(other["meta"]["table_chunk_id"], y["column"])])
+
+    rows.sort(key=lambda r: r[0]["page_physical"] or 0)
+    out = []
+    for n, (a, name_a, cells_a, title_a, *about_a) in enumerate(rows):
+        for b, name_b, cells_b, title_b, *about_b in rows[n + 1:]:
+            ka, kb = a["meta"]["table_key"], b["meta"]["table_key"]
+            if len(name_a & name_b) < 0.75 * len(name_a | name_b) or about_a != about_b \
+                    or a["part_id"] == b["part_id"] and ka[:10] == kb[:10] \
+                    or not (title_a and title_b and (title_a <= title_b or title_b <= title_a)):
+                continue
+            shared = [(x, y) for x in cells_a for y in cells_b if x["telling"] and x["base"] == y["base"] and x["dim"] == y["dim"]]
+            pairs = [(x, y) for x in cells_a for y in cells_b
+                     if x["dim"] == y["dim"] and x["periods"] and x["periods"] == y["periods"]]
+            differ = [(x, y) for x, y in pairs if shared and x["scope"] == y["scope"]
+                      and abs(x["base"] - y["base"]) > max(x["quantum"], y["quantum"]) / 2
+                      and not elsewhere(x, b, y) and not elsewhere(y, a, x)]
+            # all amounts the other way round is a way of showing them; one of several is not
+            steady = any(x["minus"] == y["minus"] for x, y in shared)
+            signs = [(x, y) for x, y in pairs if steady and (x, y) in shared and x["minus"] != y["minus"]]
+            if not differ and not signs:
+                continue
+            pa, pb = where(_location(a)), where(_location(b))
+            said = [f"'{x['column']}' is {x['raw']} on {pa} and {y['raw']} on {pb}" for x, y in differ]
+            for minus, page, other in ((True, pa, pb), (False, pb, pa)):
+                if got := [(x if minus else y)["raw"] for x, y in signs if x["minus"] is minus]:
+                    said.append(f"{' and '.join(dict.fromkeys(got))} {'has' if len(set(got)) == 1 else 'have'} a minus on {page}, not on {other}")
+            out.append(issue("conflict", f"'{a['meta']['row_label']}' is printed in two tables that do not agree: " + "; ".join(said),
+                             [_cell_ev(r, cell["i"], f"{r['meta']['row_label']} | {cell['column']}")
+                              for x, y in [*differ, *signs] for r, cell in ((a, x), (b, y))],
+                             details={"two_tables": True}))
+    return out
+
+
+def title_of(c: dict) -> set[str]:
+    return V._name_stems(c["meta"]["title"] if "title" in c["meta"] else None)
+
+
 # ---------------------------------------------------------------------------
 # Step 3: arithmetic, calculations, units, dates, references, missing
 # ---------------------------------------------------------------------------
@@ -981,6 +1049,93 @@ def _fmt(x: float) -> str:
     return f"{x:,.2f}".rstrip("0").rstrip(".")
 
 
+_TOTAL_COLUMN = re.compile(r"\W*\btotal$", re.I)
+
+
+def _number(cell: D.Cell) -> float | None:
+    """A cell's value; a dash or a blank is 0, an unread cell None."""
+    return cell.value if cell.value is not None else 0.0 if {"dash_empty", "empty"} & set(cell.kinds) else None
+
+
+def across_checks(rd: D.Reading) -> list[dict]:
+    """Rows whose 'Total' column is not the sum of the columns it covers (those before it under the same heading).
+    Reported only when the table itself shows that this column is such a sum: at least 4 rows agree, and
+    twice as many as disagree."""
+    cols = [D.clean_text(c or "") for c in rd.columns]
+    ratio = D.ratio_columns(rd)
+    good, bad = 0, []
+    for c, name in enumerate(cols):
+        if c in ratio or not _TOTAL_COLUMN.search(name):
+            continue
+        prefix, parts = _TOTAL_COLUMN.sub("", name), []
+        for k in range(c - 1, -1, -1):
+            if k in ratio or _TOTAL_COLUMN.search(cols[k]) or not cols[k].startswith(prefix):
+                break
+            parts.insert(0, k)
+        for i, r in enumerate(rd.rows):
+            if len(parts) < 2 or c >= len(r.cells) or r.cells[c].value is None:
+                continue
+            vals = [_number(r.cells[k]) for k in parts]
+            if None in vals or not any(vals):
+                continue
+            if D.near(sum(vals), r.cells[c].value):
+                good += 1
+            else:
+                bad.append({"row": i, "column": c, "stated": r.cells[c].value, "sum": sum(vals),
+                            "parts": [(i, k) for k, v in zip(parts, vals) if v], "of": "the values in its row",
+                            "confirmed": "the other rows of the table do add up across"})
+    return bad if good >= 4 and good >= 2 * len(bad) else []
+
+
+def _row_kind(label: str) -> str:
+    """'142 / Pensions / Provision' and 'Provisions (Note 19)' are both 'provision'."""
+    last = re.sub(r"\([^)]*\)", " ", D.clean_text(label).split(" / ")[-1])
+    return " ".join(_singular(w) for w in last.lower().split())
+
+
+def kind_checks(rd: D.Reading) -> list[dict]:
+    """A table of items in groups ('140 / Loans / Payables') can end with one sum per kind of row ('Payables (Note 9)')
+    and a total. A sum per kind that is off is reported only when the items themselves add up to the printed
+    total, so the misprint is in the sum per kind and not in an item or the total."""
+    kinds = [_row_kind(r.label) for r in rd.rows]
+    sums = {i: [k for k in range(i) if " / " in rd.rows[k].label and kinds[k] == kinds[i]]
+            for i, r in enumerate(rd.rows) if kinds[i] and " / " not in r.label}
+    sums = {i: m for i, m in sums.items() if len(m) >= 2}
+    total = next((i for i, r in enumerate(rd.rows) if sums and i > max(sums)
+                  and D.clean_text(r.label).lower().startswith("total")), None)
+    if len(sums) < 2 or total is None:
+        return []
+    items = range(min(sums))
+    if sorted(k for m in sums.values() for k in m) != list(items):       # every item belongs to one sum
+        return []
+    out = []
+    for c, cell in enumerate(rd.rows[total].cells):
+        val = {k: _number(rd.rows[k].cells[c]) if c < len(rd.rows[k].cells) else None for k in [*items, *sums]}
+        if cell.value is None or None in val.values() or not D.near(sum(val[k] for k in items), cell.value):
+            continue
+        for i, m in sums.items():
+            made = sum(val[k] for k in m)
+            if rd.rows[i].cells[c].value is not None and abs(made - val[i]) > max(1.0, 0.5 * len(m)):  # parts are rounded one by one
+                out.append({"row": i, "column": c, "stated": val[i], "sum": made, "total_row": total,
+                            "parts": [(k, c) for k in m if val[k]],
+                            "of": f"the {len(m)} '{rd.rows[m[0]].label.split(' / ')[-1]}' rows above it",
+                            "confirmed": "the rows add up to the table's own total"})
+    return out
+
+
+def _fmt_like(x: float, printed: str) -> str:
+    """A sum written the way the table writes its numbers: (10) and not -10 beside a number in brackets."""
+    return f"({_fmt(-x)})" if x < 0 and "(" in printed else _fmt(x)
+
+
+def _looks_like_misprint(x: dict, checks: list[dict]) -> bool:
+    """Is a total that is off still surely the sum of the rows above it? Yes when it adds up in another column;
+    when no other column can be checked, only if one digit is different."""
+    others = [y["ok"] for y in checks if y["row"] == x["row"] and y["column"] != x["column"]]
+    a, b = _fmt(x["stated"]), _fmt(x["sum"])
+    return any(others) if others else len(a) == len(b) and sum(p != q for p, q in zip(a, b)) == 1
+
+
 def arithmetic_issues(chunks: list[dict]) -> list[dict]:
     """Total rows that do not add up: a stored reading status FAIL (the
     extraction's own check, which knows subtotals), pointed at the failing
@@ -1007,6 +1162,7 @@ def arithmetic_issues(chunks: list[dict]) -> list[dict]:
         failing = sorted(k for k, v in status.items() if v == "FAIL")
         passing = sorted(k for k, v in status.items() if v == "PASS")
         title = m["title"] or "untitled table"
+        named = f"{title}: " if m["title"] else ""
         if rows:
             rd = D.join_side_by_side(_reading_of(rows))
             # the re-sum only locates a failure the stored status reports; a sum of
@@ -1024,6 +1180,26 @@ def arithmetic_issues(chunks: list[dict]) -> list[dict]:
             if resum and all(x["ok"] or D.subtotals_explain(rd, x) for x in resum):
                 failing = []               # every total adds up, or is a subtotal counted twice
             checks += [x for x in D.percent_total_checks(rd) if not x["ok"]]
+            stored = _reading_of(rows)
+            own = across_checks(stored) + kind_checks(stored)
+            # a total that is off only because of one of these misprints is right itself
+            left = [x for x in checks if not any(
+                o["column"] == x["column"] and (x["row"] == o["total_row"] if "total_row" in o else o["row"] < x["row"]
+                                                and D.near(x["sum"] - o["stated"] + o["sum"], x["stated"])) for o in own)]
+            if own and not left:
+                failing = []               # located: no second, vague message for this table
+            checks = left
+            for o in own:
+                r = rows[o["row"]]
+                label, col = r["meta"]["row_label"] or "total", r["meta"]["cells"][o["column"]]["column"]
+                raw = r["meta"]["cells"][o["column"]]["raw"]
+                out.append(issue(
+                    "arithmetic", f"{where(_location(r))}: {named}'{label}' under '{col}' is printed as {raw}, "
+                    f"but {o['of']} add up to {_fmt_like(o['sum'], raw)}",
+                    [_cell_ev(rows[k], c, f"{rows[k]['meta']['row_label']} | {rows[k]['meta']['cells'][c]['column']}")
+                     for k, c in [(o["row"], o["column"]), *o["parts"]]],
+                    details={"stated": o["stated"], "sum": o["sum"], "confirmed": o["confirmed"],
+                             "table_chunk_id": t["chunk_id"]}))
         else:
             checks = []
         if not failing and not checks:
@@ -1051,14 +1227,15 @@ def arithmetic_issues(chunks: list[dict]) -> list[dict]:
             r = rows[x["row"]]
             x["column"] = _printed_in(r, x["column"])
             label = r["meta"]["row_label"] or "total"
-            col = r["meta"]["cells"][x["column"]]["column"]
+            col, raw = r["meta"]["cells"][x["column"]]["column"], r["meta"]["cells"][x["column"]]["raw"]
             out.append(issue(
                 "arithmetic",
-                f"{where(_location(r))}: {title}: '{label}' under '{col}' is {r['meta']['cells'][x['column']]['raw']} "
-                f"but the rows above add up to {_fmt(x['sum'])} ({hint})",
+                f"{where(_location(r))}: {named}'{label}' under '{col}' is printed as {raw}, "
+                f"but the rows above add up to {_fmt_like(x['sum'], raw)}",
                 [_cell_ev(r, x["column"], f"{label} | {col}")],
                 details={"readings": status, "hint": hint, "stated": x["stated"], "sum": x["sum"],
-                         "table_chunk_id": t["chunk_id"]}))
+                         "table_chunk_id": t["chunk_id"],
+                         "looks_like_misprint": _looks_like_misprint(x, resum)}))
     return out
 
 
@@ -1191,6 +1368,66 @@ _DATE_ANY = re.compile(r"\b(\d{1,2})(?:st|nd|rd|th)?\s+(january|february|march|a
                        r"september|october|november|december)(?:\s+((?:19|20)\d\d))?\b", re.I)
 
 
+_BEFORE = re.compile(r"\b(?:previously|originally|as)\s+(?:reported|stated|published)\b", re.I)
+_ADJUSTED_BY = re.compile(r"\b(?:adjustments?|restatements?|corrections?|reclassifications?)\b", re.I)
+_RESTATED = re.compile(r"\brestated\b", re.I)
+
+
+def restated_issues(chunks: list[dict]) -> list[dict]:
+    """A row of a restatement table whose amount before and adjustment do not add up to the restated amount. Certain when only
+    the sign is wrong and another row of the table does add up."""
+    out, good = [], set()
+    for r in chunks:
+        cells = r["meta"]["cells"] if r["kind"] == "table_row" and "cells" in r["meta"] else []
+        names = [c["column"] or "" for c in cells]
+        at = [[i for i, n in enumerate(names) if rx.search(n) and not (rx is not _RESTATED and _RESTATED.search(n))]
+              for rx in (_BEFORE, _ADJUSTED_BY, _RESTATED)]
+        if len(cells) < 3 or any(len(x) != 1 for x in at) or any(cells[x[0]]["value"] is None for x in at):
+            continue
+        b, a, n = (x[0] for x in at)
+        before, change, now = (cells[i]["value"] for i in (b, a, n))
+        if D.near(before + change, now):
+            good.add(D.table_id(r))
+            continue
+        hint = "; it does with the opposite sign on the adjustment" if D.near(before - change, now) else ""
+        out.append(issue("arithmetic", f"{where(_location(r))}: '{r['meta']['row_label']}' under '{names[n]}' is printed as {cells[n]['raw']}, but "
+                         f"{cells[b]['raw']} and the adjustment {cells[a]['raw']} add up to {_fmt_like(before + change, cells[n]['raw'])}{hint}",
+                         [_cell_ev(r, i, f"{r['meta']['row_label']} | {names[i]}") for i in (n, b, a)],
+                         details={"stated": now, "sum": before + change, "table": D.table_id(r), "sign_only": bool(hint)}))
+    for i in out:
+        if i["details"]["sign_only"] and i["details"]["table"] in good:
+            i["details"]["confirmed"] = "another row of the table adds up, as this one does with the opposite sign"
+    return out
+
+
+def size_issues(chunks: list[dict]) -> list[dict]:
+    """An amount and its two parts in one sentence that add up only when one of them has the size of the others
+    ("£40.3bn: £23.0bn and £17.3m"). Only amounts of three or more digits, which do not add up by chance."""
+    out = []
+    for c in chunks:
+        if c["kind"] in ("table", "chart"):
+            continue
+        for sent in _sentences(c["meta"]["row_label"] if c["kind"] == "table_row" else _body(c)):
+            masked = V.mask_non_quantities(sent)[0]
+            ns = [(n, u) for n in V.numbers_in(masked) if n["value"] is not None and len(re.sub(r"\D", "", n["num_raw"])) >= 3
+                  and (u := _unit_of_token(masked, n)) is not None and u[0] in _CURRENCIES]
+            sizes = [u[1] for _, u in ns]
+            odd = [i for i, x in enumerate(sizes) if sizes.count(x) == 1]
+            if not 3 <= len(ns) <= 8 or len(odd) != 1 or len(set(sizes)) != 2 or len({u[0] for _, u in ns}) != 1:
+                continue
+            fits = [g for g in combinations(range(len(ns)), 3) if odd[0] in g
+                    and abs(ns[g[1]][0]["value"] + ns[g[2]][0]["value"] - ns[g[0]][0]["value"])
+                    <= max(Decimal(1).scaleb(-_places(ns[i][0]["num_raw"])) for i in g)]
+            if len(fits) == 1:
+                group = [ns[i] for i in fits[0]]
+                raws = [V._with_unit(masked, n) for n, _ in group]
+                out.append(issue("unit", f"{where(_location(c))}: {V._with_unit(masked, ns[odd[0]][0])} is printed in another size than the amounts beside it, but {raws[0]}, "
+                                 f"{raws[1]} and {raws[2]} add up only when all three have the same size",
+                                 [{"raw": n["raw"], "value": str(n["value"]), "source": "text", "context": sent[:300],
+                                   "reading": _reading(c), "location": _location(c)} for n, _ in group]))
+    return out
+
+
 def date_issues(chunks: list[dict]) -> list[dict]:
     """Dates that cannot exist (31 April, 30 February, 29 February in a year
     that is not a leap year). A number above 31 before a month is not read
@@ -1225,7 +1462,7 @@ _TARGET = re.compile(r"^\W{0,3}(note|figure|fig\.|table|chart|annex|appendix)\s+
 # a caption run into other text by the reader: 'Table 2: Expenditure ...' (a colon or dash after the number)
 _INLINE_CAPTION = re.compile(r"\b(figure|fig\.|table|chart|annex|appendix)\s+(\d{1,3}(?:\.\d{1,2})?[a-z]?|[A-Z])"
                              r"\s*(?::|[–—]\s*[A-Z])", re.I)
-_NUMBERED_HEADING = re.compile(r"^\W{0,3}(\d{1,3}(?:\.\d{1,2})?)[.)]?\s*[A-Z][a-z]")
+_NUMBERED_HEADING = re.compile(r"^\W{0,3}(\d{1,3}(?:\.\d{1,2})?)[.)]?\s*(?:[A-Z][a-z]|[A-Z]{2,}\s+[A-Z][a-z])")      # '15. EU Gizmo loans' too
 _REF_KIND = {"fig.": "figure"}
 
 
@@ -1462,9 +1699,11 @@ def validate(chunks: list[dict], chart_readings: list[tuple[dict, dict]] | None 
              similar=None) -> dict:
     """Every check over one ticket's chunks: {'facts': n, 'issues': [...],
     'counts': {type: n}}. Pure; nothing is stored or changed."""
+    # a table joined over pages holds the rows of its parts again: they are checked there
+    chunks = [c for c in chunks if "joined_from" not in c["meta"]]
     fs = facts(chunks, chart_readings)
-    iss = (conflicts(fs, similar=similar) + calculation_issues(fs) + unit_issues(fs)
-           + arithmetic_issues(chunks) + date_issues(chunks) + reference_issues(chunks)
+    iss = (conflicts(fs, similar=similar) + repeated_row_issues(chunks) + calculation_issues(fs) + unit_issues(fs)
+           + size_issues(chunks) + restated_issues(chunks) + arithmetic_issues(chunks) + date_issues(chunks) + reference_issues(chunks)
            + missing_issues(chunks, chart_readings) + coverage_issues(chunks))
     uniq: dict = {}
     for i in iss:
@@ -1498,7 +1737,8 @@ def reread_jobs(issues: list[dict]) -> list[dict]:
             jobs.append({"key": f"{i['key']}:{k}", "issue": i["key"], "spot": k, "part_id": loc["part_id"],
                          "document_id": loc["document_id"], "page": loc["page_physical"],
                          "bbox": list(loc["bbox"]), "raw": e["raw"],
-                         "line": loc["line"] if "line" in loc else None})
+                         "line": loc["line"] if "line" in loc else None,
+                         "label": loc["row_label"] if "row_label" in loc else None})
     return jobs
 
 
@@ -1519,13 +1759,22 @@ def _has_value(text: str, raw: str) -> bool | None:
     return any(g["value"] == w["value"] for g in got)
 
 
-def _spot_outcome(readings: list[dict], raw: str) -> str:
-    """same / differs / uncertain for one spot from its readers' texts."""
+def _same_sign(text: str, raw: str) -> bool:
+    """Is the amount printed with a minus or brackets in the text as it is in raw?"""
+    size = re.search(r"\d[\d,.]*", raw)[0]
+    found = re.findall(rf"([(\-−–])?\s?[£$€]?(?<![\d,.]){re.escape(size)}(?![\d,.]*\d)", text)
+    return any(bool(f) == bool(re.match(r"\s*[(\-−–]", raw)) for f in found)
+
+
+def _spot_outcome(readings: list[dict], raw: str, signed: bool = False) -> str:
+    """same / differs / uncertain for one spot from its readers' texts. signed: its minus has to be the same too."""
     verdicts = []
     for r in readings:
         if "error" in r and r["error"]:
             continue
         v = _has_value(r["text"], raw)
+        if v and signed:
+            v = _same_sign(r["text"], raw)
         if v is not None:
             verdicts.append(v)
     if not verdicts:
@@ -1559,7 +1808,7 @@ def classify(issues: list[dict], results: dict) -> dict:
         for k, e in enumerate(i["evidence"]):
             key = f"{i['key']}:{k}"
             rs = results[key] if key in results else []
-            out = _spot_outcome(rs, e["raw"]) if e["raw"] else "uncertain"
+            out = _spot_outcome(rs, e["raw"], "two_tables" in i["details"]) if e["raw"] else "uncertain"
             spots.append(out)
             i["readings"].append({"spot": k, "stored": e["raw"], "outcome": out,
                                   "reads": [dict(r) for r in rs] or [{"reader": None, "error": "not re-read"}]})
@@ -1569,9 +1818,14 @@ def classify(issues: list[dict], results: dict) -> dict:
             cls, why = "uncertain", "a value was read from a chart by a model"
         elif i["type"] == "arithmetic" and "passes" in hint:
             cls, why = "extraction_error", f"two readings of the table differ ({hint})"
+        elif spots and all(s == "same" for s in spots) and "confirmed" in i["details"]:
+            cls, why = "source_inconsistency", f"every number reads again as stored, and {i['details']['confirmed']}"
         elif spots and all(s == "same" for s in spots) and i["type"] == "arithmetic" \
                 and not ("readings" in i["details"] and sum(v == "FAIL" for v in i["details"]["readings"].values()) >= 2):
             cls, why = "uncertain", "the total reads again as stored, but only one reading of the table was checked"
+        elif spots and all(s == "same" for s in spots) and "looks_like_misprint" in i["details"] \
+                and not i["details"]["looks_like_misprint"]:
+            cls, why = "uncertain", "nothing shows that this total is the sum of these rows"
         elif spots and all(s == "same" for s in spots):
             cls, why = "source_inconsistency", ("every spot reads again as stored: the document says this"
                                                 if i["type"] != "arithmetic" else
@@ -1598,7 +1852,7 @@ def run_reread(issues: list[dict], readers: list) -> dict:
     jobs = reread_jobs(issues)
     results: dict = {j["key"]: [] for j in jobs}
     seconds = {}
-    all_jobs, sure = jobs, set()
+    all_jobs, sure, boxes = jobs, set(), {}
     for name, fn in readers:
         t0 = time.perf_counter()
         # the document's own digital text holds the value: reading a picture of it adds nothing
@@ -1608,11 +1862,17 @@ def run_reread(issues: list[dict], readers: list) -> dict:
         except Exception as exc:                  # recorded per spot; the run goes on
             got = {j["key"]: {"error": f"{type(exc).__name__}: {exc}"[:300]} for j in jobs}
         seconds[name] = round(time.perf_counter() - t0, 2)
+        boxes.update({k: r["box"] for k, r in got.items() if "box" in r})
         for j in jobs:
             r = got[j["key"]] if j["key"] in got else {"error": "no result"}
             results[j["key"]].append(dict({"reader": name}, **{k: v for k, v in r.items() if k in ("text", "error")}))
             if "exact" in r and r["exact"] and _has_value(r["text"], j["raw"]):
                 sure.add(j["key"])
+    for i in issues:                              # where the value itself stands on the page, for showing it
+        for k, e in enumerate(i["evidence"]):
+            key = f"{i['key']}:{k}"
+            if key in boxes:
+                e["location"]["value_bbox"] = boxes[key]
     rec = classify(issues, results)
     rec["n_jobs"] = len(all_jobs)
     rec["readers"] = [n for n, _ in readers]
@@ -1624,10 +1884,32 @@ def run_reread(issues: list[dict], readers: list) -> dict:
 # Step 6: shown during answering
 # ---------------------------------------------------------------------------
 
-CLASS_TEXT = {"source_inconsistency": "the document itself states this",
+CLASS_TEXT = {"source_inconsistency": "printed like this in the document; found by our own check, the document does not say so",
               "extraction_error": "a reading error in our extraction, not in the document",
               "uncertain": "not confirmed by a second reading",
               "unchecked": "not read again"}
+
+
+def contradictions(issues: list[dict]) -> list[dict]:
+    """The issues that show the document contradicting itself: two values, or a total and its parts, that were read
+    again as stored. Not a reference whose target was not found: that can be our reading."""
+    return [i for i in issues if i["class"] == "source_inconsistency"
+            and i["type"] in ("conflict", "calculation", "unit", "arithmetic")]
+
+
+def marks(issues: list[dict], document_id: str, page: int) -> list[dict]:
+    """What to highlight on one page: per contradiction its sentence and the boxes of its values there; the box of
+    the whole block or table when the place of no value is known."""
+    out = []
+    for i in contradictions(issues):
+        here = [e["location"] for e in i["evidence"] if e["location"]["document_id"] == document_id
+                and e["location"]["page_physical"] == page]
+        exact = [loc["value_bbox"] for loc in here if "value_bbox" in loc]
+        if here:
+            out.append({"text": i["summary"], "boxes": exact if len(exact) == len(here) else exact + [
+                loc["bbox"] for loc in here if "value_bbox" not in loc and loc["bbox"] and not (
+                    exact and loc["kind"] == "table_row")]})
+    return out
 
 
 def issue_line(i: dict) -> str:
@@ -1641,19 +1923,47 @@ def chunk_index(issues: list[dict], chunks: dict) -> dict:
     table_of = {}
     for cid, c in chunks.items():
         m = c["meta"] if "meta" in c and c["meta"] else {}
-        if c["kind"] == "table_row" and "table_chunk_id" in m:
-            table_of[cid] = m["table_chunk_id"]
-        elif c["kind"] == "table":
-            table_of[cid] = cid
+        if c["kind"] == "table" or c["kind"] == "table_row" and "table_chunk_id" in m:
+            table_of[cid] = D.table_id(dict(c, meta=m, chunk_id=cid))
     out: dict = {}
     for i in issues:
         ids = set(i["chunk_ids"])
         tables = {table_of[x] for x in ids if x in table_of}
-        if i["type"] in ("arithmetic", "missing", "ambiguous"):
+        if i["type"] in ("arithmetic", "missing", "ambiguous") or "two_tables" in i["details"]:
             ids |= {cid for cid, t in table_of.items() if t in tables}
         for cid in ids:
             out.setdefault(cid, []).append(i)
     return out
+
+
+def units_from_same_rows(chunks: dict) -> dict:
+    """A table that prints no unit gets the one of another table of the report that prints the same rows with the same
+    amounts (two rows or more) and states its unit; meta['unit_page'] says where. Nothing is taken when two tables differ.
+    Copies only, as in annotate_chunks."""
+    printed, without = {}, {}
+    for c in chunks.values():
+        if c["kind"] != "table_row" or "cells" not in c["meta"] or not (name := V.norm_label(c["meta"]["row_label"] or "")):
+            continue
+        amounts = {v for x in c["meta"]["cells"] if x["raw"] and not V.is_dash(x["raw"]) and "%" not in x["raw"]
+                   and (v := V.parse_operand(x["raw"])) is not None and abs(v) >= 100}
+        table = c["part_id"], D.table_id(c)
+        for v in amounts:
+            if V._unit_of(c):
+                printed.setdefault((c["part_id"], name, v), set()).add((table[1], V._unit_of(c), c["page_physical"]))
+            else:
+                without.setdefault(table, []).append((name, v))
+    found = {}
+    for (part, tid), seen in without.items():
+        rows: dict = {}
+        for name, v in seen:
+            for t in printed[(part, name, v)] if (part, name, v) in printed else ():
+                rows.setdefault(t, set()).add(name)
+        good = [t for t, names in rows.items() if len(names) >= 2]
+        if good and len({V.unit_scale(u) for _, u, _ in good}) == 1 and V.unit_scale(good[0][1]) is not None:
+            found[tid] = min(good, key=lambda t: t[2] or 0)
+    return {cid: dict(c, meta=dict(c["meta"], unit_raw=found[t][1], unit_page=found[t][2]))
+            if c["kind"] in ("table", "table_row") and (t := D.table_id(dict(c, chunk_id=cid))) in found and not V._unit_of(c) else c
+            for cid, c in chunks.items()}
 
 
 def annotate_chunks(chunks: dict, issues: list[dict]) -> dict:
@@ -1665,12 +1975,13 @@ def annotate_chunks(chunks: dict, issues: list[dict]) -> dict:
     for cid, iss in idx.items():
         if cid in out:
             c = out[cid]
-            out[cid] = dict(c, meta=dict(c["meta"], quality_issues=[issue_line(i) for i in iss]))
+            out[cid] = dict(c, meta=dict(c["meta"], quality_issues=[issue_line(i) for i in iss],
+                                           contradictions=[i["summary"] for i in contradictions(iss)]))
     return out
 
 
 def flag_answers(answers: list[dict], issues: list[dict], chunks: dict) -> int:
-    """Every answer that cites a chunk with an issue gets a flag per issue
+    """Every answer that cites a chunk with an issue gets a flag per issue not yet among its flags
     (never a downgrade: an answer can be right about what the document says)
     and the issue keys in a['document_issues']. Returns the number flagged."""
     idx = chunk_index(issues, chunks)
@@ -1685,7 +1996,8 @@ def flag_answers(answers: list[dict], issues: list[dict], chunks: dict) -> int:
                     hit.append(i)
         a["document_issues"] = [i["key"] for i in hit]
         for i in hit:
-            a["flags"].append("document issue: " + issue_line(i))
+            if not any(f.endswith(f": {i['summary']}") for f in a["flags"]):       # word for word there already
+                a["flags"].append("document issue: " + issue_line(i))
         n += bool(hit)
     return n
 

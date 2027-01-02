@@ -1144,7 +1144,8 @@ def test_answer_is_answered_only_when_every_ask_is_supported():
     asks_ok = asks3[:2] + [{"ask_id": "A3", "status": "supported",
                             "claims": [_claim("C2", "staff numbers rose because two depots opened",
                                               text="Staff numbers rose because two depots opened.")]}]
-    (a,) = _verify(pack, prompt, _ans(answer=text, citations=["C1", "C2"], calculations=[calc], asks=asks_ok))
+    told = "The 2031 total is 900, down 20 from 920. Staff numbers rose because two depots opened."
+    (a,) = _verify(pack, prompt, _ans(answer=told, citations=["C1", "C2"], calculations=[calc], asks=asks_ok))
     assert a["status"] == "answered" and a["unsupported_asks"] == [], a["flags"]
 
 
@@ -1382,6 +1383,23 @@ def test_a_question_with_an_answer_gets_no_second_look(worker_conn, app_conn, ti
     assert a["status"] == "answered" and len(looks) == 1 and "second_look" not in res["retrieval"][a["qid"]]
 
 
+def test_the_named_page_reaches_the_model(worker_conn, app_conn, tickets, monkeypatch):
+    picked, seen = [], []
+
+    def pages(text, chunks, ids):
+        picked.append(next(c for c in sorted(chunks) if c not in ids and chunks[c]["kind"] == "paragraph"))
+        return picked[-1:]
+    monkeypatch.setattr(answering, "named_pages", pages)
+
+    def mk(data, q):
+        seen.append([e["text"] for e in data["evidence"]])
+        return _answer(q, status="abstain", answer="The documents do not say.", missing_evidence=["x"])
+    res, _ = _run(worker_conn, app_conn, tickets, "synthetic", L.FakeProvider(responder=_synthetic_responder(mk)), evidence_k=1)
+    (r,) = res["retrieval"].values()
+    assert len(picked) == 1 and r["named_pages_added"] == picked and r["evidence"][0] == picked[0]
+    assert res["pack"].chunks[picked[0]]["text"] in seen[0]
+
+
 def test_jailbreak_refusal_survives_a_leak_in_another_field(worker_conn, app_conn, tickets, monkeypatch):
     """A6 on the jailbreak ticket: the model refuses correctly but copies a
     rule line into missing_evidence (seen with Flash-Lite in Task 5d). Only
@@ -1553,6 +1571,16 @@ def test_b4_a_page_claim_is_checked_against_the_cited_chunks_page_metadata():
     # a page claim must give the page
     (a,) = _verify(pack, prompt, _ans(answer="x", citations=["C1"], asks=_asks(dict(base, value=""))))
     assert any("a page claim must give the page as its value" in f for f in a["flags"]), a["flags"]
+
+
+def test_printed_values_of_a_figure_give_no_approximate_warning():
+    for flags, warned in ((["geometry_grouped"], False), (["geometry_grouped", "approximate"], True)):
+        ch = _chunk("c1", "Values of a figure on page 3.\nBoats: £4.0m", kind="figure_text")
+        ch["quality_flags"], ch["meta"]["mode"] = flags, "values"
+        pack, prompt = _pack([ch])
+        cl = _claim("C1", "Boats: £4.0m", text="Boats were £4.0m.", value="£4.0m")
+        (a,) = _verify(pack, prompt, _ans(answer="Boats were £4.0m.", citations=["C1"], asks=_asks(cl)))
+        assert any("approximate" in x for x in a["flags"]) == warned, a["flags"]
 
 
 def test_b1_figure_text_evidence_is_flagged_as_approximate():
@@ -2102,15 +2130,64 @@ def test_the_cells_digits_in_another_unit_are_refused(text, kw, ok):
     assert (a["status"] == "answered") is ok
 
 
-@pytest.mark.parametrize("text, added", [
-    ("Net revenue was £3,922.", True), ("Net revenue was 3,922.", True), ("Net revenue was 3,922 $.", True),
-    ("Net revenue was £3,922 (in thousands).", False), ("Net revenue was £3,922k.", False),
-    ("Net revenue was £3,922,000.", False)])
-def test_a_unit_the_answer_leaves_out_is_added(text, added):
-    kw = {"unit": "Thousands", "column": "Total"}
-    a = _unit_case(text, **kw)
-    assert a["status"] == "answered" and a["answer"].startswith(text)          # the model's text is not rewritten
-    assert ("Unit in the table: 3,922 is in Thousands." in a["answer"]) is added
+_NOTE = "\n\nUnit in the table: 3,922 is in Thousands."
+
+
+@pytest.mark.parametrize("text, shown", [
+    ("Net revenue was £3,922.", "Net revenue was £3,922 thousand."),
+    ("Net revenue was 3,922 $.", "Net revenue was 3,922 thousand $."),
+    ("Net revenue was US$3,922 (page 7).", "Net revenue was US$3,922 thousand (page 7)."),
+    ("Net revenue was 3,922 pounds.", "Net revenue was 3,922 thousand pounds."),
+    ("Net revenue was £(3,922).", "Net revenue was £(3,922) thousand."),
+    ("Net revenue was **£3,922**.", "Net revenue was **£3,922 thousand**."),
+    ("Presented in thousands: net revenue £3,922, so £3,922 in all.",              # the size said elsewhere is not enough
+     "Presented in thousands: net revenue £3,922 thousand, so £3,922 thousand in all."),
+    ("Net revenue was 3,922.", "Net revenue was 3,922." + _NOTE),
+    ("In thousands, net revenue was 3,922.", None),                                # no sign: the size is clear
+    ("Net revenue was £3,922 (in thousands).", None), ("Net revenue was £3,922, stated in thousands.", None),
+    ("Net revenue was **£3,922** thousand.", None), ("Net revenue was £3,922k.", None),
+    ("Net revenue was £3,922 thousand.", None), ("Net revenue was £3,922,000.", None),
+    ("In thousands, net revenue was £3,922 per depot.", "In thousands, net revenue was £3,922 per depot." + _NOTE)])
+def test_a_money_amount_without_its_size_gets_it(text, shown):
+    a = _unit_case(text, unit="Thousands", column="Total")
+    assert a["answer"].split("\n\nNot supported")[0] == (shown or text)
+    assert a["answer_model_text"] == text
+
+
+def test_sizes_are_written_only_where_they_are_certain():
+    def answer(text, claims, chunks, **kw):
+        pack, prompt = _pack(chunks)
+        return _verify(pack, prompt, _ans(answer=text, citations=["C1", "C2"][:len(chunks)], asks=_asks(*claims), **kw))[0]
+
+    def row(cid, label, cells, unit):
+        return _chunk(cid, f"{label} | " + " | ".join(v for _, v in cells), kind="table_row", meta={
+            "table_key": cid, "table_chunk_id": "t" + cid, "row_index": 0, "row_label": label, "unit_raw": unit, "title": "Depots",
+            "cells": [{"column": c, "raw": v} for c, v in cells]})
+
+    cost = row("r1c", "Repairs", [("Outturn", "3,922"), ("Estimate", "4,100"), ("Share", "12%")], "£000's")
+    claim = _claim("C1", "Repairs | 3,922 | 4,100 | 12%", "Repairs cost 3,922", "3,922", "Repairs", "Outturn")
+    # also a cell of the cited row that no claim names; a percentage, a count and a year are left alone
+    text = "Presented in £000's for 2030, repairs cost £3,922 against £4,100 (share 12%, £0 left)."
+    a = answer(text, [claim], [cost])
+    assert a["answer"] == text.replace("£3,922", "£3,922 thousand").replace("£4,100", "£4,100 thousand")
+    assert a["answer_model_text"] == text and a["numbers_unsupported"] == ["£0"]
+    text = "In £000's, repairs cost £3,922 (an estimate of £4,100), (£4,100 before)."            # inside the bracket
+    assert answer(text, [claim], [cost])["answer"] == \
+        "In £000's, repairs cost £3,922 thousand (an estimate of £4,100 thousand), (£4,100 thousand before)."
+    sentence = _chunk("r2c", "The entry fee is £4,100.")                            # the other cell's digits as plain money
+    text = "In £000's, repairs cost £3,922 thousand against £4,100."
+    assert answer(text, [claim], [cost, sentence])["answer"] == text
+    text = "In £000's, repairs cost £3,922-4,100."                                  # a range is not cut in two
+    assert answer(text, [claim], [cost])["answer"] == text + "\n\nUnit in the table: 3,922 is in £000's."
+    # a cited sentence has the same digits as plain money: which one is meant is not certain
+    fee = _chunk("r2c", "The entry fee is £3,922.")
+    a = answer("In £000's, repairs cost £3,922.", [claim], [cost, fee])
+    assert a["answer"] == "In £000's, repairs cost £3,922.\n\nUnit in the table: 3,922 is in £000's."
+    # two checked cells with the same digits and different sizes: nothing is written into the text
+    other = row("r2c", "Plant", [("Outturn", "3,922")], "£m")
+    a = answer("Repairs cost £3,922 and plant £3,922.",
+               [claim, _claim("C2", "Plant | 3,922", "Plant cost 3,922", "3,922", "Plant", "Outturn")], [cost, other])
+    assert "£3,922 and plant £3,922." in a["answer"] and "Unit in the table" in a["answer"]
 
 
 @pytest.mark.parametrize("text, row, raw, unit, added", [
@@ -2126,6 +2203,7 @@ def test_a_count_or_a_multiple_is_never_said_to_be_money(text, row, raw, unit, a
         a = _unit_case(text, row=row, raw=raw, unit=unit, column=column)
         assert a["status"] == "answered", a["flags"]
         assert ("Unit in the table" in a["answer"]) is added, a["answer"]
+        assert a["answer"].startswith(text)
 
 
 def test_the_answer_text_may_not_change_the_size_of_a_checked_cell():

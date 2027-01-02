@@ -8,11 +8,15 @@ The table analysis (x-rebuild, checks, unit, escalation) runs afterwards in anal
 so changing a rule never re-runs OCR.
 Usage: python -I stage1_worker.py RUN_DIR PAGES_JSON
 """
-import json, os, pathlib, sys, time, traceback
+import json, os, pathlib, re, sys, time, traceback
 
 sys.path.insert(0, str(pathlib.Path(__file__).parent))
 import common as C
+import missed_charts
+import missed_tables
+import read_again
 import tables_rebuild as T
+import unread
 
 os.environ.setdefault("PADDLE_PDX_DISABLE_MODEL_SOURCE_CHECK", "True")
 M = C.MODELS / "paddle_classic"
@@ -93,12 +97,14 @@ def estimate_skew(ink, max_deg=5.0, step=0.25, min_gain=0.02):
 
 
 def merge_text_layer(ocr_lines, regions, text_layer):
-    """MIXED page, one words.json: OCR lines inside the image regions plus the
-    text-layer lines outside them (each line keeps "source"), top to bottom."""
-    ocr = [dict(l, source="ocr") for l in ocr_lines if any(T.inside(l["box"], r) for r in regions)]
+    """MIXED page, one words.json: the text-layer lines, and inside the image regions the OCR
+    lines where the PDF has no text of its own (each line keeps "source"), top to bottom."""
     tl = T.text_layer_lines(text_layer["words"] if text_layer else [], C.STAGE1_DPI / 72,
                             first_id=max([l["id"] for l in ocr_lines], default=-1) + 1)
-    tl = [l for l in tl if not any(T.inside(l["box"], r) for r in regions)]
+    def printed(l):                          # the middle of a text-layer word stands in it
+        b = l["box"]
+        return any(b[0] <= (w["box"][0] + w["box"][2]) / 2 <= b[2] and b[1] <= (w["box"][1] + w["box"][3]) / 2 <= b[3] for t in tl for w in t["words"] if w["text"].strip())
+    ocr = [dict(l, source="ocr") for l in ocr_lines if any(T.inside(l["box"], r) for r in regions) and not printed(l)]
     return sorted(ocr + tl, key=lambda l: (l["box"][1], l["box"][0]))
 
 
@@ -123,6 +129,110 @@ def lines_from_ocr(ocr):
     return lines
 
 
+def read_sideways(pipe, up, lines):
+    """Text printed sideways (a unit along the side of a table, the years under a chart) comes out as a tall box with
+    nonsense in it. Those boxes are cut out, turned both ways and read again, all on one sheet per way; a clearly better
+    reading replaces the text and is marked "sideways". Returns the number of model calls."""
+    from PIL import Image
+    import numpy as np
+    def tall(l):
+        return l["box"][3] - l["box"][1] > 1.25 * (l["box"][2] - l["box"][0])
+    flat = [l["box"][3] - l["box"][1] for l in lines if not tall(l)]
+    high = float(np.median(flat)) if flat else 0
+    todo = [l for l in lines if tall(l) and l["box"][3] - l["box"][1] > 1.5 * high]
+    if not todo:
+        return 0
+    # a short one ("km", "No") is told from an upright letter by standing in one column with a long one
+    short = [l for l in lines if tall(l) and not any(l is t for t in todo) and any(
+        abs(l["box"][0] + l["box"][2] - t["box"][0] - t["box"][2]) < t["box"][2] - t["box"][0] for t in todo)]
+    todo = todo + short
+    ways = []
+    for turn in (Image.Transpose.ROTATE_270, Image.Transpose.ROTATE_90):       # most are read from below upwards
+        cuts = [up.crop([int(l["box"][0]) - 3, int(l["box"][1]) - 6, int(l["box"][2]) + 4, int(l["box"][3]) + 7]).transpose(turn) for l in todo]
+        cuts = [c.resize((2 * c.width, 2 * c.height)) for c in cuts]
+        sheet = Image.new("RGB", (max(c.width for c in cuts) + 80, sum(c.height + 40 for c in cuts) + 40), "white")
+        tops, y = [], 40
+        for c in cuts:
+            sheet.paste(c, (40, y)); tops.append((y, y + c.height)); y += c.height + 40
+        got = lines_from_ocr(list(pipe.paddlex_pipeline.general_ocr_pipeline.predict(
+            np.asarray(sheet)[:, :, ::-1].copy(), return_word_box=True, use_doc_orientation_classify=False, use_doc_unwarping=False,
+            use_textline_orientation=False))[0])
+        best = {}
+        for n, (a, b) in enumerate(tops):
+            mine = sorted((g for g in got if a - 10 <= (g["box"][1] + g["box"][3]) / 2 <= b + 10), key=lambda g: g["box"][0])
+            if mine:
+                text, score = " ".join(g["text"].strip() for g in mine), min(g["score"] for g in mine)
+                if "{" not in text:              # a small 2 is read as "2}"
+                    text = re.sub(r"\s*\}\s*", "", text)
+                best[n] = (text, score)
+        ways.append(best)
+    best = max(ways, key=lambda w: sum(score for _, score in w.values()))      # one way for the page: upside down, "000" still reads well
+    for n, l in enumerate(todo):
+        if n in best and best[n][1] >= 0.75 and (best[n][1] > l["score"] or any(l is s for s in short) and len(re.findall(r"[^\W\d_]", best[n][0])) > 1):
+            l.update(text=best[n][0], score=best[n][1], words=[{"text": best[n][0], "box": l["box"]}], sideways=True)
+    return 2
+
+
+def read_swallowed(pipe, up, lines):
+    """The word finder sometimes takes a whole chart or picture for one giant word and loses the words in it. Such a box is
+    cut out and read again on its own, enlarged; what is found there that no other line has is added, the giant dropped."""
+    import numpy as np
+    if not lines:
+        return 0
+    high, calls = float(np.median([l["box"][3] - l["box"][1] for l in lines])), 0
+    for big in [l for l in lines if l["score"] < 0.8 and min(l["box"][3] - l["box"][1], l["box"][2] - l["box"][0]) > 4 * high]:
+        x, y = max(0, int(big["box"][0]) - 10), max(0, int(big["box"][1]) - 10)
+        cut = up.crop([x, y, int(big["box"][2]) + 10, int(big["box"][3]) + 10])
+        got = lines_from_ocr(list(pipe.paddlex_pipeline.general_ocr_pipeline.predict(
+            np.asarray(cut.resize((2 * cut.width, 2 * cut.height)))[:, :, ::-1].copy(), return_word_box=True, use_doc_orientation_classify=False,
+            use_doc_unwarping=False, use_textline_orientation=False))[0]); calls += 1
+        def back(b):
+            return [b[0] / 2 + x, b[1] / 2 + y, b[2] / 2 + x, b[3] / 2 + y]
+        others = [l for l in lines if l is not big]
+        new = [dict(g, box=back(g["box"]), words=[dict(w, box=back(w["box"])) for w in g["words"]]) for g in got
+               if g["score"] >= 0.8 and g["text"].strip() and g["box"][3] - g["box"][1] < 8 * high]
+        new = [g for g in new if not any(T.inside([*g["box"]], o["box"], slack=4) or T.inside([*o["box"]], g["box"], slack=4) for o in others)]
+        if new or big["score"] < 0.5:
+            lines[:] = others + new
+    for i, l in enumerate(lines):
+        l["id"] = i
+    return calls
+
+
+def read_small_print(pipe, up, lines):
+    """Several lines close together read badly, such as a photographed book page: too small for the reader. The part of the page
+    they stand in is read again at double size, and taken only when it is read clearly better and no text is lost."""
+    import numpy as np
+    bad = [l for l in lines if l["score"] < 0.9 and len(l["text"]) > 8 and "sideways" not in l]
+    if len(bad) < 5:
+        return 0
+    f = (min, min, max, max)
+    box = [f[k](l["box"][k] for l in bad) for k in range(4)]
+    old = [l for l in lines if T.inside([*l["box"]], box, slack=4)]
+    x, y = max(0, int(box[0]) - 40), max(0, int(box[1]) - 40)
+    cut = up.crop([x, y, min(up.width, int(box[2]) + 40), min(up.height, int(box[3]) + 40)])
+    got = lines_from_ocr(list(pipe.paddlex_pipeline.general_ocr_pipeline.predict(
+        np.asarray(cut.resize((2 * cut.width, 2 * cut.height)))[:, :, ::-1].copy(), return_word_box=True, use_doc_orientation_classify=False,
+        use_doc_unwarping=False, use_textline_orientation=False))[0])
+
+    def back(b):
+        return [b[0] / 2 + x, b[1] / 2 + y, b[2] / 2 + x, b[3] / 2 + y]
+    new = [dict(g, box=back(g["box"]), words=[dict(w, box=back(w["box"])) for w in g["words"]]) for g in got if g["text"].strip()]
+    rest = [l for l in lines if not any(l is o for o in old)]
+    new = [g for g in new if not any(T.inside(g["box"], [*o["box"]], slack=4) or T.inside([*o["box"]], g["box"], slack=4) for o in rest)]
+
+    def size(ls):
+        return sum(len(l["text"].replace(" ", "")) for l in ls)
+
+    def sure(ls):
+        return sum(l["score"] * len(l["text"]) for l in ls) / max(sum(len(l["text"]) for l in ls), 1)
+    if size(new) >= 0.95 * size(old) and sure(new) > sure(old) + 0.03:
+        lines[:] = rest + new
+        for i, l in enumerate(lines):
+            l["id"] = i
+    return 1
+
+
 def text_in(lines, box):
     return " ".join(l["text"] for l in sorted((l for l in lines if T.inside(l["box"], box)), key=lambda l: (l["box"][1], l["box"][0])))
 
@@ -138,6 +248,37 @@ def page_label(lines, layout, H):
         if l["text"].strip().isdigit() and (cy < 0.08 * H or cy > 0.92 * H):
             return l["text"].strip(), "ocr_margin_numeric_line"
     return None, "not_found"
+
+
+def table_entries(layout, lines, H, tres):
+    """The table regions of a page from top to bottom, each with the table model's reading and the texts that may be its title."""
+    tables = []
+    tboxes = sorted([b for b in layout if b["label"] == "table"], key=lambda b: (b["coordinate"][1], b["coordinate"][0]))
+    for k, b in enumerate(tboxes):
+        box = b["coordinate"]
+        pred = None
+        for tr in tres:  # the table model result whose cells overlap this layout box most
+            cb = tr.get("cell_box_list") or []
+            n = sum(1 for c in cb if T.inside(c, box, slack=8))
+            if cb and n >= 0.5 * len(cb):
+                pred = tr.get("pred_html"); break
+        # title-like regions just above the table (for the unit), nearest first
+        above = sorted([x for x in layout if x["label"] in TITLE_LABELS and x["coordinate"][3] <= box[1] + 4
+                        and box[1] - x["coordinate"][3] < 0.2 * H and not any(       # the title of a table further up is not this one's
+                            x["coordinate"][3] <= o["coordinate"][1] and o["coordinate"][3] <= box[1] + 4 for o in tboxes)], key=lambda x: box[1] - x["coordinate"][3])
+        texts = [(f"layout:{x['label']}", text_in(lines, x["coordinate"])) for x in above[:3]]
+        if not any(x[0] != "layout:text" for x in texts):    # a short line right above, which the layout model took for nothing
+            near = [l for l in lines if 0 <= box[1] - l["box"][3] + 8 <= 2 * (l["box"][3] - l["box"][1]) and abs(l["box"][0] - box[0]) < 40
+                    and len(l["text"].split()) <= 12 and l["text"].strip()[-1:] not in (".", "") and any(ch.isalpha() for ch in l["text"])]
+            if near:
+                texts.append(("line_above", max(near, key=lambda l: l["box"][3])["text"]))
+        word_ext = None
+        tl = [l for l in lines if T.inside(l["box"], box)]
+        if tl:
+            word_ext = [min(l["box"][0] for l in tl), min(l["box"][1] for l in tl), max(l["box"][2] for l in tl), max(l["box"][3] for l in tl)]
+        tables.append({"table_id": k, "box_upright_150": box, "layout_score": b["score"], "word_extent_150": word_ext,
+                       "title_texts": texts, "stage1_table_model_html": pred})
+    return tables
 
 
 def process(page_no, run, pdf, pipe, clf, vs, base):
@@ -181,8 +322,9 @@ def process(page_no, run, pdf, pipe, clf, vs, base):
         str(up_png), return_word_box=True, use_doc_orientation_classify=False, use_doc_unwarping=False,
         use_textline_orientation=False))[0]; calls += 1
     lines = lines_from_ocr(ocr)
-    if regions is not None and fix is None:
-        lines = merge_text_layer(lines, regions, C.read_json(pdir / "text_layer.json"))
+    calls += read_swallowed(pipe, up, lines)
+    calls += read_sideways(pipe, up, lines)
+    calls += read_small_print(pipe, up, lines)
     tm["ocr_s"] = round(time.perf_counter() - t, 3)
     # layout + table structure, fed the same OCR
     t = time.perf_counter()
@@ -192,29 +334,19 @@ def process(page_no, run, pdf, pipe, clf, vs, base):
     tm["layout_table_s"] = round(time.perf_counter() - t, 3)
     layout = [{"label": b["label"], "score": round(float(b["score"]), 4), "coordinate": [float(x) for x in b["coordinate"]]}
               for b in tj["layout_det_res"]["boxes"]]
-    tres = tj.get("table_res_list") or []
+    t = time.perf_counter()
+    sharp = page.render(scale=read_again.AGAIN_DPI / 72).to_pil().convert("RGB")
+    sharp = np.asarray(sharp.transpose(fix) if fix is not None else sharp)[:, :, ::-1]
+    calls += read_again.read_again(pipe.paddlex_pipeline.general_ocr_pipeline.text_rec_model, np.asarray(up)[:, :, ::-1], sharp, read_again.AGAIN_DPI / C.STAGE1_DPI, lines,
+                                   keep=[b["coordinate"] for b in layout if b["label"] == "table"])
+    tm["read_again_s"] = round(time.perf_counter() - t, 3)
+    if regions is not None and fix is None:
+        lines = merge_text_layer(lines, regions, C.read_json(pdir / "text_layer.json"))
+    layout += missed_tables.regions(lines, layout)
+    layout += missed_charts.regions(np.asarray(up), lines, layout)
     # tables
     t = time.perf_counter()
-    tables = []
-    tboxes = sorted([b for b in layout if b["label"] == "table"], key=lambda b: (b["coordinate"][1], b["coordinate"][0]))
-    for k, b in enumerate(tboxes):
-        box = b["coordinate"]
-        pred = None
-        for tr in tres:  # the table model result whose cells overlap this layout box most
-            cb = tr.get("cell_box_list") or []
-            n = sum(1 for c in cb if T.inside(c, box, slack=8))
-            if cb and n >= 0.5 * len(cb):
-                pred = tr.get("pred_html"); break
-        # title-like regions just above the table (for the unit), nearest first
-        above = sorted([x for x in layout if x["label"] in TITLE_LABELS and x["coordinate"][3] <= box[1] + 4
-                        and box[1] - x["coordinate"][3] < 0.2 * H], key=lambda x: box[1] - x["coordinate"][3])
-        texts = [(f"layout:{x['label']}", text_in(lines, x["coordinate"])) for x in above[:3]]
-        word_ext = None
-        tl = [l for l in lines if T.inside(l["box"], box)]
-        if tl:
-            word_ext = [min(l["box"][0] for l in tl), min(l["box"][1] for l in tl), max(l["box"][2] for l in tl), max(l["box"][3] for l in tl)]
-        tables.append({"table_id": k, "box_upright_150": box, "layout_score": b["score"], "word_extent_150": word_ext,
-                       "title_texts": texts, "stage1_table_model_html": pred})
+    tables = table_entries(layout, lines, H, tj.get("table_res_list") or [])
     tm["table_regions_s"] = round(time.perf_counter() - t, 3)
     # charts / images: crop + status, values not read
     charts = []
@@ -232,11 +364,13 @@ def process(page_no, run, pdf, pipe, clf, vs, base):
     t = time.perf_counter()
     try:
         import visual_read               # needs OpenCV, which only this venv has
-        visual = visual_read.read(np.asarray(up), lines)
+        visual = visual_read.read(np.asarray(up), lines, [c["box_upright_150"] for c in charts])
+        failed = None
     except Exception as e:
-        visual = {}
+        visual, failed = {}, f"{type(e).__name__}: {e}"
         C.log_event(run, f"p{page_no} visual reading failed {type(e).__name__}: {e}")
-    C.atomic_write(pdir / "visual.json", {"page": page_no, "stage1_hash": C.stage1_hash(), "found": visual})
+    C.atomic_write(pdir / "visual.json", {"page": page_no, "stage1_hash": C.stage1_hash(), "found": visual, "failed": failed,
+                                          "unread": unread.areas(np.asarray(up.convert("L")), lines, [c["box_upright_150"] for c in charts])})
     tm["visual_s"] = round(time.perf_counter() - t, 3)
     s1 = {"page": page_no, "stage1_hash": C.stage1_hash(), "finished": C.now_iso(), "source": "ocr",
           "route": rec["route"], "orientation": orient, "size_upright_150": [W, H],

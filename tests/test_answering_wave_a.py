@@ -110,7 +110,7 @@ class FakeConn:
             n = sum(1 for r in self.llm_rows if r["purpose"] == "chart_read" and r["sent"])
             return _Cursor([(n,)])
         if "tg.read_chunks" in sql:
-            _, _, _, ids = params
+            ids = params[3]
             want = {str(x) for x in ids} if ids is not None else None
             rows = []
             for cid, c in self.chunks.items():
@@ -205,7 +205,7 @@ def test_gemini_provider_sets_http_timeouts_and_empty_whitespace_raises(monkeypa
 
     prov = L.GeminiProvider("secret-test-key")
     spec = L.ModelSpec(key="g", provider="gemini", model_id="gemini-test", cfg={"max_output_tokens": 100})
-    assert captured["client_http"].timeout == 120_000
+    assert captured["client_http"].timeout == 300_000
     assert prov.count_tokens(spec, "sys", "hi") == 42
     assert captured["count_config"].http_options.timeout == 30_000
     with pytest.raises(L.ProviderError, match="empty response"):
@@ -757,6 +757,26 @@ def test_verify_repair_skips_leak_and_intentional_abstain():
         "numbers_unsupported": ["99"], "calculations": [],
         "asks": [], "conflicts": [],
     }) == []
+
+
+def test_a_correction_must_not_bring_a_wrong_amount_of_its_own():
+    V = answering.V
+
+    def a(answer, flags=(), unsupported=(), results=(), status="partly"):
+        return {"status": status, "model_status": status, "answer": answer, "flags": list(flags), "asks": [], "conflicts": [],
+                "numbers_unsupported": list(unsupported),
+                "calculations": [{"description": "c", "problems": [], "matches_model": ok, "model_result": "1", "python_result": "2"}
+                                 for ok in results], "repair_candidates": ["quote missing"] * 9 if not flags and not unsupported else []}
+    first = a("Beds rose to 420, a change of (35).")
+    sign = f"{V.WRONG_SIGN}: the answer states 35 but \"Change\" is printed as (35)"
+    owner = f"{V.FLAG_OWNER}: 420 is from a section about NTH (page 4)"
+    assert answering._takes_repair(first, a("Beds rose to 420."))
+    assert not answering._takes_repair(first, a("Beds rose to 430.", unsupported=["430"]))
+    assert not answering._takes_repair(first, a("Beds rose to 420, a change of 35.", [sign]))     # the minus is lost now
+    assert not answering._takes_repair(first, a("Beds rose to 420.", results=[False]))
+    assert answering._takes_repair(first, a("Beds rose to 420, a change of (35).", [owner]))      # said before, only seen now
+    assert answering._takes_repair(a("It is 430.", unsupported=["430", "9"]), a("It is 430.", unsupported=["430"]))
+    assert not answering._takes_repair(first, dict(a("", unsupported=["9"]), status="abstain", model_status="partly"))
 
 
 def test_lazy_worker_warm_initializes_once():

@@ -110,3 +110,47 @@ def test_a_spot_confirmed_by_the_digital_text_is_not_read_again():
     ocr = lambda jobs: {j["key"]: {"text": j["raw"]} for j in jobs}      # noqa: E731
     Q.run_reread(iss, [("ocr", ocr), ("model", later)])
     assert len(later.calls) == 2                                         # not the document's own text: still read
+
+
+def test_own_misprint_is_the_documents_when_every_number_reads_again_and_keeps_its_place():
+    from tests.test_quality_checks import KINDS
+    iss = Q.arithmetic_issues(table(KINDS, cols=("2031",), status={"stage1": "FAIL"}))
+    for c in iss[0]["evidence"]:
+        c["location"]["bbox"] = [0, 0, 100, 100]
+
+    def ocr(jobs):
+        return {j["key"]: {"text": j["raw"], "box": [n, 0, n + 1, 1]} for n, j in enumerate(jobs)}
+    Q.run_reread(iss, [("ocr", ocr)])
+    loc = iss[0]["evidence"][0]["location"]
+    assert iss[0]["class"] == "source_inconsistency" and loc["value_bbox"] == [0, 0, 1, 1]
+    (m,) = Q.marks(iss, loc["document_id"], loc["page_physical"])
+    assert len(m["boxes"]) == 3 and Q.marks(iss, loc["document_id"], loc["page_physical"] + 1) == []
+
+
+def test_a_total_no_column_of_which_adds_up_is_not_shown_as_a_contradiction():
+    rows = [("Gizmo staff", ["10.0", "9.0"]), ("Gizmo rent", ["5.5", "5.0"]), ("Total gizmo income", ["916.5", "814.0"])]
+    iss = Q.arithmetic_issues(table(rows, status={"stage1": "FAIL", "stage2": "FAIL"}))
+    for i in iss:
+        i["evidence"][0]["location"]["bbox"] = [0, 0, 100, 100]
+    Q.run_reread(iss, [("ocr", reader())])
+    assert len(iss) == 2 and {i["class"] for i in iss} == {"uncertain"} and Q.contradictions(iss) == []
+
+
+def test_a_total_in_a_single_column_is_a_misprint_only_when_one_digit_differs():
+    def cls(total):
+        rows = [("Gizmo staff", ["1,000"]), ("Gizmo rent", ["2,500"]), ("Total gizmo costs", [total])]
+        iss = Q.arithmetic_issues(table(rows, cols=("2031",), status={"stage1": "FAIL", "stage2": "FAIL"}))
+        iss[0]["evidence"][0]["location"]["bbox"] = [0, 0, 100, 100]
+        Q.run_reread(iss, [("ocr", reader())])
+        return iss[0]["class"]
+    assert cls("3,700") == "source_inconsistency" and cls("9,120") == "uncertain"
+
+
+def test_the_place_of_a_value_is_known_only_when_one_line_holds_it():
+    from ticketgate.quality_store import _line_box
+    lines = [{"text": "Gizmo loans", "box": [0, 0, 40, 10]}, {"text": "13.6", "box": [50, 0, 60, 10]},
+             {"text": "Net loans", "box": [0, 20, 40, 30]}, {"text": "13.6", "box": [50, 20, 60, 30]}]
+    job = {"bbox": [0, 0, 100, 100], "line": None, "raw": "13.6"}
+    assert _line_box(lines, {**job, "label": "Net loans"}) == ([50, 20, 60, 30], True)
+    assert _line_box(lines, {**job, "label": None}) == ([50, 0, 60, 10], False)
+    assert _line_box(None, {**job, "label": None}) == (None, False)

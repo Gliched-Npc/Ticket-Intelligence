@@ -1,12 +1,17 @@
 """LLM provider layer (Task 5c).
 
-One interface, three providers:
+One interface, four providers:
   gemini  Google Gemini through the google-genai SDK (requirements-llm.txt)
   ollama  a local Ollama server over HTTP (standard library only); the model
           is pinned by digest and checked before every use
+  server  a model on a server of our own that speaks the common chat format
+          (/v1/chat/completions: vLLM, llama.cpp, SGLang, LM Studio, Ollama)
   fake    deterministic, for tests and dry runs; it never reads the network
 
-Model names come from config/llm.json, never from code. Every request is
+A profile marked "offline" may hold only models of our own machines (ollama,
+server): nothing it does can reach an API, also when its model fails.
+
+Model names and settings come from config/llm.json, never from code. Every request is
 temperature 0, one candidate, no tools (function calling disabled), JSON
 output with a schema.
 
@@ -34,12 +39,16 @@ from __future__ import annotations
 
 import datetime as dt
 import hashlib
+import http.client
+import ipaddress
 import json
 import math
 import os
 import random
+import re
 import time
 import urllib.error
+import urllib.parse
 import urllib.request
 import uuid
 from dataclasses import dataclass, field
@@ -98,6 +107,16 @@ def api_key(name: str = "GEMINI_API_KEY") -> str | None:
     return env[name] if name in env and env[name] else None
 
 
+# model settings that cannot change a reply; any other setting, also a new one, makes it a different request
+NOT_IN_REQUEST = frozenset({
+    "provider", "model_id", "display_name", "free_tier_daily_limit", "daily_cap", "input_token_limit", "prompt_token_budget",
+    "vision", "keep_alive", "token_count", "details", "licence", "licence_sha256", "weights_bytes",
+    "base_url", "api_key_env", "own_hosts", "private_network", "context_tokens", "chars_per_token", "evidence_k",
+    "questions_per_call", "timeout_seconds", "max_retries"})
+
+OWN_PROVIDERS = frozenset({"ollama", "server"})      # machines we control; the only ones an offline profile may use
+
+
 @dataclass
 class ModelSpec:
     key: str
@@ -107,6 +126,10 @@ class ModelSpec:
 
     def opt(self, name: str, default=None):
         return self.cfg[name] if name in self.cfg else default
+
+    def estimate(self, text: str) -> int:
+        """Tokens of a text by its length. Tables take more tokens per character than prose: set chars_per_token low."""
+        return math.ceil(len(text) / float(self.opt("chars_per_token", 3)))
 
 
 # ---------------------------------------------------------------------------
@@ -122,7 +145,7 @@ class GeminiProvider:
         from google import genai
         from google.genai import types
         self._key = key
-        self._client = genai.Client(api_key=key, http_options=types.HttpOptions(timeout=120_000))
+        self._client = genai.Client(api_key=key, http_options=types.HttpOptions(timeout=300_000))
         self.count_requests = 0
 
     def secrets(self) -> list[str]:
@@ -150,7 +173,7 @@ class GeminiProvider:
             max_output_tokens=spec.opt("max_output_tokens"),
             response_mime_type="application/json", response_json_schema=schema, tools=None,
             automatic_function_calling=types.AutomaticFunctionCallingConfig(disable=True),
-            http_options=types.HttpOptions(timeout=120_000))
+            http_options=types.HttpOptions(timeout=int(spec.opt("timeout_seconds", 120) * 1000)))
         try:
             contents = prompt
             if images:
@@ -199,6 +222,56 @@ def _retry_delay(exc) -> float | None:
     return None
 
 
+# --- machines of our own ------------------------------------------------------
+
+class _NoRedirect(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, *a, **k):
+        return None
+
+
+# straight to the address in the config: no proxy of the environment, and no redirect to another machine
+_DIRECT = urllib.request.build_opener(urllib.request.ProxyHandler({}), _NoRedirect)
+
+
+def own_address(spec: ModelSpec) -> str:
+    """The model's base_url, refused unless it is a machine of our own that is reached safely."""
+    url = (spec.opt("base_url") or "").strip()
+    if not url:
+        raise ProviderError(f"no server address for {spec.key} yet: set base_url in config/llm.json")
+    u = urllib.parse.urlsplit(url)
+    host = u.hostname or ""
+    if u.scheme not in ("http", "https") or not host:
+        raise ProviderError(f"the address of {spec.key} must start with http:// or https://")
+    if u.username or u.password:
+        raise ProviderError(f"the address of {spec.key} holds a name or password: use api_key_env")
+    try:
+        ip = ipaddress.ip_address(host)
+    except ValueError:
+        ip = None
+    here = host == "localhost" or ip is not None and ip.is_loopback
+    if not here and not (ip is not None and ip.is_private) and host not in spec.opt("own_hosts", []):
+        raise ProviderError(f"{host} is not a private address: if it is our own server, list it in own_hosts of {spec.key}")
+    if u.scheme == "http" and not here and spec.opt("private_network") is not True:
+        raise ProviderError(f"{host} is not encrypted: use https, or set private_network for {spec.key} when a VPN protects it")
+    return url
+
+
+def _own_request(name: str, url: str, body: dict | None, timeout: float, headers: dict | None = None) -> dict:
+    req = urllib.request.Request(url, data=json.dumps(body).encode() if body is not None else None,
+                                 method="POST" if body is not None else "GET",
+                                 headers={"Content-Type": "application/json", **(headers or {})})
+    try:
+        with _DIRECT.open(req, timeout=timeout) as r:
+            return json.loads(r.read().decode("utf-8"))
+    except urllib.error.HTTPError as e:
+        msg = f"{name} HTTP {e.code}: {e.read()[:300]!r}"
+        raise (RateLimited if e.code == 429 else TransientError if e.code >= 500 else ProviderError)(msg) from None
+    except (json.JSONDecodeError, UnicodeDecodeError):
+        raise ProviderError(f"{name} sent a reply that is not JSON") from None
+    except (urllib.error.URLError, TimeoutError, ConnectionError, http.client.HTTPException) as e:
+        raise TransientError(f"{name} unreachable: {e}") from None
+
+
 class OllamaProvider:
     name = "ollama"
 
@@ -210,16 +283,7 @@ class OllamaProvider:
         return []
 
     def _req(self, path: str, body: dict | None, timeout: float) -> dict:
-        data = json.dumps(body).encode() if body is not None else None
-        req = urllib.request.Request(self.base + path, data=data, method="POST" if data else "GET",
-                                     headers={"Content-Type": "application/json"})
-        try:
-            with urllib.request.urlopen(req, timeout=timeout) as r:
-                return json.loads(r.read().decode("utf-8"))
-        except urllib.error.HTTPError as e:
-            raise ProviderError(f"ollama HTTP {e.code}: {e.read()[:300]!r}") from None
-        except (urllib.error.URLError, TimeoutError, ConnectionError) as e:
-            raise TransientError(f"ollama unreachable: {e}") from None
+        return _own_request("ollama", self.base + path, body, timeout)
 
     def check_digest(self, spec: ModelSpec) -> str:
         """Fail closed unless the model is listed with the pinned manifest
@@ -247,9 +311,6 @@ class OllamaProvider:
                                     f"hash ({(got or 'none')[:12]})")
         return found[0]["digest"]
 
-    def count_tokens(self, spec: ModelSpec, system: str, prompt: str) -> int:
-        return math.ceil(len(system + "\n\n" + prompt) / 3)
-
     def generate(self, spec: ModelSpec, system: str, prompt: str, schema: dict, params: dict,
                  images: list | None = None) -> dict:
         if images:
@@ -260,10 +321,71 @@ class OllamaProvider:
                 "messages": [{"role": "system", "content": system}, {"role": "user", "content": prompt}],
                 "options": {"temperature": params["temperature"], "seed": params["seed"],
                             "num_ctx": spec.opt("num_ctx"), "num_predict": spec.opt("max_output_tokens")}}
-        r = self._req("/api/chat", body, 1800)
+        if spec.opt("thinking") is not None:
+            body["think"] = spec.opt("thinking")
+        r = self._req("/api/chat", body, spec.opt("timeout_seconds", 1800))
         return {"text": r["message"]["content"], "tokens_in": r["prompt_eval_count"] if "prompt_eval_count" in r else None,
                 "tokens_out": r["eval_count"] if "eval_count" in r else None, "tokens_thinking": None,
                 "finish": r["done_reason"] if "done_reason" in r else None}
+
+
+class ServerProvider:
+    """A model on our own server, over the common chat format."""
+    name = "server"
+
+    def __init__(self, spec: ModelSpec):
+        self.base = own_address(spec).rstrip("/")
+        env = spec.opt("api_key_env")
+        self._key = api_key(env) if env else None
+        self._checked: set[str] = set()
+
+    def secrets(self) -> list[str]:
+        return [self._key] if self._key else []
+
+    def _req(self, path: str, body: dict | None, timeout: float) -> dict:
+        return _own_request("server", self.base + path, body, timeout,
+                            {"Authorization": f"Bearer {self._key}"} if self._key else None)
+
+    def generate(self, spec: ModelSpec, system: str, prompt: str, schema: dict, params: dict,
+                 images: list | None = None) -> dict:
+        if images:
+            raise ProviderError("image input is not supported for this provider")
+        timeout = spec.opt("timeout_seconds", 600)
+        try:
+            if spec.model_id not in self._checked:       # a server may answer with whatever model it has
+                have = [m["id"] for m in self._req("/models", None, min(timeout, 30))["data"]]
+                if spec.model_id not in have:
+                    raise ProviderError(f"the server does not have the model {spec.model_id}; it has: {', '.join(have) or 'none'}")
+                self._checked.add(spec.model_id)
+            body = {"model": spec.model_id, "stream": False, "n": params["candidate_count"],
+                    "temperature": params["temperature"], "seed": params["seed"], "max_tokens": spec.opt("max_output_tokens"),
+                    "messages": [{"role": "system", "content": system}, {"role": "user", "content": prompt}],
+                    "response_format": {"type": "json_schema", "json_schema": {"name": "reply", "strict": True, "schema": schema}}}
+            if spec.opt("thinking") is not None:
+                body["chat_template_kwargs"] = {"enable_thinking": spec.opt("thinking")}
+            r = self._req("/chat/completions", body, timeout)
+            choice = r["choices"][0]
+            use = r["usage"] if "usage" in r and r["usage"] else {}
+            more = use["completion_tokens_details"] if "completion_tokens_details" in use else None
+            return {"text": choice["message"]["content"], "finish": choice["finish_reason"] if "finish_reason" in choice else None,
+                    "tokens_in": use["prompt_tokens"] if "prompt_tokens" in use else None,
+                    "tokens_out": use["completion_tokens"] if "completion_tokens" in use else None,
+                    "tokens_thinking": more["reasoning_tokens"] if more and "reasoning_tokens" in more else None}
+        except (KeyError, IndexError, TypeError) as exc:
+            raise ProviderError(f"the server's reply has an unknown form ({type(exc).__name__}: {exc})") from None
+
+
+def _checked_reply(out: dict) -> dict:
+    """The reply without the thinking text some models put before it. Nothing left is an error, for every provider."""
+    text = out["text"] or ""
+    if not text.lstrip().startswith(("{", "[", "```")):
+        if "</think>" in text:
+            text = text.rsplit("</think>", 1)[1].strip()
+        elif text.lstrip().startswith("<think>"):        # it never got to the reply
+            text = ""
+    if not text.strip():
+        raise ProviderError(f"empty response (finish reason {out['finish']})")
+    return dict(out, text=text)
 
 
 class FakeProvider:
@@ -358,6 +480,7 @@ class LLMResult:
     tokens_counted: int | None
     prompt_meta: dict
     prompt_bytes: int
+    cut_off: bool = False           # stopped by its output limit; not known for a stored reply
 
 
 @dataclass
@@ -396,11 +519,25 @@ class LLMClient:
         self.now = now or (lambda: dt.datetime.now(dt.timezone.utc))
         self._providers = dict(providers or {})
         self.params = dict(self.cfg["params"])
+        self._check_config()
         self.disclosure = Disclosure()
         self._count_cache: dict[str, int] = {}
         self._exhausted_models: set[str] = set()
 
     # --- configuration -----------------------------------------------------
+    def _check_config(self) -> None:
+        prof = self.cfg["profiles"][self.profile]
+        self.offline = "offline" in prof and prof["offline"] is True
+        for s in self.chain():
+            if self.offline and s.provider not in OWN_PROVIDERS:
+                raise LLMError(f"profile {self.profile!r} is offline but lists {s.key}, a model of an API: refused")
+            if s.provider in OWN_PROVIDERS and s.model_id.endswith(("-cloud", ":cloud")):
+                raise LLMError(f"{s.key}: {s.model_id} runs on Ollama's cloud, not offline: refused")
+            size = s.opt("context_tokens", s.opt("num_ctx"))
+            need = int(s.opt("prompt_token_budget") or 0) + int(s.opt("max_output_tokens") or 0)
+            if size is not None and need > int(size):
+                raise LLMError(f"{s.key}: prompt_token_budget + max_output_tokens = {need} do not fit its context of {size}")
+
     def chain(self) -> list[ModelSpec]:
         out = []
         keys = self.cfg["profiles"][self.profile]["chain"]
@@ -414,16 +551,21 @@ class LLMClient:
             if "replay-only" not in self._providers:
                 self._providers["replay-only"] = ReplayOnlyProvider(self.conn, self.user_id, self.ticket_id)
             return self._providers["replay-only"]
-        if spec.provider not in self._providers:
+        if spec.provider in self._providers:
+            return self._providers[spec.provider]
+        name = spec.key if spec.provider in OWN_PROVIDERS else spec.provider      # each own model has its own address
+        if name not in self._providers:
             if spec.provider == "gemini":
-                self._providers["gemini"] = GeminiProvider(api_key())
+                self._providers[name] = GeminiProvider(api_key())
             elif spec.provider == "ollama":
-                self._providers["ollama"] = OllamaProvider(self.cfg["ollama_base_url"])
+                self._providers[name] = OllamaProvider(own_address(spec))
+            elif spec.provider == "server":
+                self._providers[name] = ServerProvider(spec)
             elif spec.provider == "fake":
-                self._providers["fake"] = FakeProvider()
+                self._providers[name] = FakeProvider()
             else:
                 raise LLMError(f"unknown provider {spec.provider!r}")
-        return self._providers[spec.provider]
+        return self._providers[name]
 
     def secrets(self) -> list[str]:
         out = []
@@ -431,10 +573,9 @@ class LLMClient:
             out += [s for s in p.secrets() if s]
         if self.replay_only:
             return out
-        k = api_key()
-        if k:
-            out.append(k)
-        return out
+        # also before a provider is built: a prompt is checked for the keys first
+        names = ["GEMINI_API_KEY"] + [s.opt("api_key_env") for s in self.chain() if s.opt("api_key_env")]
+        return out + [k for k in map(api_key, names) if k]
 
     def scrub(self, s: str | None) -> str | None:
         if s is None:
@@ -453,10 +594,28 @@ class LLMClient:
                                      (spec.model_id, self.quota_day_start())).fetchone()[0])
 
     def request_sha256(self, spec: ModelSpec, system: str, prompt: str, schema: dict,
-                       params: dict | None = None) -> str:
-        return sha256_text(canonical({"provider": spec.provider, "model": spec.model_id,
-                                      "params": params if params is not None else self.params,
-                                      "system": system, "prompt": prompt, "schema": schema}))
+                       params: dict | None = None, *, settings: bool = True) -> str:
+        """settings=False: the hash of calls stored before the model's settings were part of it."""
+        req = {"provider": spec.provider, "model": spec.model_id,
+               "params": params if params is not None else self.params,
+               "system": system, "prompt": prompt, "schema": schema}
+        if settings:
+            req["settings"] = {k: v for k, v in spec.cfg.items()
+                               if k not in NOT_IN_REQUEST and not k.endswith("_note")}
+        return sha256_text(canonical(req))
+
+    def _find_replay(self, spec: ModelSpec, system: str, prompt: str, schema: dict, params: dict):
+        """The stored reply to this request. Replay-only, which reproduces old runs, also takes one stored before
+        the settings were part of the hash; otherwise such a call is sent again."""
+        for settings in (True, False) if self.replay_only else (True,):
+            row = self.conn.execute(
+                "SELECT call_id, response, tokens_in, tokens_out, tokens_thinking "
+                "FROM tg.find_llm_replay(%s, %s, %s)",
+                (self.user_id, uuid.UUID(self.ticket_id),
+                 self.request_sha256(spec, system, prompt, schema, params, settings=settings))).fetchone()
+            if row is not None:
+                return row
+        return None
 
     # --- records -----------------------------------------------------------
     def _record(self, *, spec: ModelSpec, purpose: str, system: str, prompt: str, schema: dict,
@@ -493,6 +652,8 @@ class LLMClient:
         key = spec.key + ":" + sha256_text(system + "\x00" + text)
         if key in self._count_cache:
             return self._count_cache[key]
+        if spec.provider in OWN_PROVIDERS and not self.replay_only:
+            return spec.estimate(system + "\n\n" + text)
         if spec.provider == "gemini" and not self.replay_only:
             if not self.force:
                 h = sha256_text(system + "\n\n" + text)
@@ -505,7 +666,7 @@ class LLMClient:
                     self._count_cache[key] = int(row[0])
                     return self._count_cache[key]
             budget = spec.opt("prompt_token_budget")
-            local_est = math.ceil(len(system + "\n\n" + text) / 3)
+            local_est = spec.estimate(system + "\n\n" + text)
             if budget is not None and local_est < 0.75 * int(budget):
                 self._count_cache[key] = local_est
                 return local_est
@@ -544,11 +705,7 @@ class LLMClient:
         chain = [s for s in self.chain() if require is None or s.opt(require) is True]
         params = self._params_for(images)
         for spec in chain:
-            req = self.request_sha256(spec, system, prompt, schema, params)
-            row = self.conn.execute(
-                "SELECT call_id FROM tg.find_llm_replay(%s, %s, %s)",
-                (self.user_id, uuid.UUID(self.ticket_id), req)).fetchone()
-            if row is not None:
+            if self._find_replay(spec, system, prompt, schema, params) is not None:
                 return True
         return False
 
@@ -589,10 +746,7 @@ class LLMClient:
                 built.append((spec, prompt, meta, req))
                 if req is None:
                     continue
-                row = self.conn.execute(
-                    "SELECT call_id, response, tokens_in, tokens_out, tokens_thinking "
-                    "FROM tg.find_llm_replay(%s, %s, %s)",
-                    (self.user_id, uuid.UUID(self.ticket_id), req)).fetchone()
+                row = self._find_replay(spec, system, prompt, schema, params)
                 if row is not None:
                     cid = self._record(params=params, spec=spec, purpose=purpose, system=system, prompt=prompt,
                                        schema=schema, req=req, outcome="replayed", sent=False,
@@ -621,12 +775,17 @@ class LLMClient:
                 if k and k in prompt + system:
                     raise LLMError("the prompt contains the API key; refusing to send")
             counted = meta["tokens_counted"] if "tokens_counted" in meta else None
-            max_retries = int(self.cfg["retry"]["max_retries"])
+            max_retries = int(spec.opt("max_retries", self.cfg["retry"]["max_retries"]))
             empty_retried = False
+            try:
+                prov = self.provider(spec)
+            except ProviderError as exc:                 # no key, no address: the reason, not a crash
+                reasons.append(f"{spec.key}: {self.scrub(str(exc))}")
+                continue
             for attempt in range(1, max_retries + 2):
-                used = self.sent_today(spec)
-                cap = int(spec.opt("daily_cap"))
-                if used >= cap:
+                cap = spec.opt("daily_cap")               # none for a machine of our own
+                used = self.sent_today(spec) if cap is not None else 0
+                if cap is not None and used >= int(cap):
                     msg = (f"daily cap reached for {spec.model_id}: {used} calls sent since "
                            f"{self.quota_day_start().isoformat()} (cap {cap}, free-tier limit "
                            f"{spec.opt('free_tier_daily_limit')}); not sent")
@@ -636,10 +795,9 @@ class LLMClient:
                     reasons.append(f"{spec.key}: {msg}")
                     self.disclosure.calls_refused += 1
                     break
-                prov = self.provider(spec)
                 t0 = time.perf_counter()
                 try:
-                    out = prov.generate(spec, system, prompt, schema, self.params, images=images)
+                    out = _checked_reply(prov.generate(spec, system, prompt, schema, self.params, images=images))
                 except (RateLimited, TransientError) as exc:
                     ms = int((time.perf_counter() - t0) * 1000)
                     kind = "rate_limited" if isinstance(exc, RateLimited) else "error"
@@ -723,7 +881,8 @@ class LLMClient:
                          tokens_out=tok["tokens_out"] if "tokens_out" in tok else None,
                          tokens_thinking=tok["tokens_thinking"] if "tokens_thinking" in tok else None,
                          tokens_counted=meta["tokens_counted"] if "tokens_counted" in meta else None,
-                         prompt_meta=meta, prompt_bytes=len((system + prompt).encode("utf-8")))
+                         prompt_meta=meta, prompt_bytes=len((system + prompt).encode("utf-8")),
+                         cut_off="finish" in tok and re.search(r"max_tokens|length", str(tok["finish"]), re.I) is not None)
 
     def disclosure_record(self) -> dict:
         d = self.disclosure
@@ -740,4 +899,4 @@ class LLMClient:
                 "models_considered_and_rejected": [
                     {k: r[k] for k in ("provider", "model_id", "licence", "decision") if k in r}
                     for r in (self.cfg["rejected_models"] if "rejected_models" in self.cfg else [])],
-                "cost": 0, "cost_note": self.cfg["cost_note"], "attempts": d.rows}
+                "cost": 0, "cost_note": "no API was used" if self.offline else self.cfg["cost_note"], "attempts": d.rows}

@@ -16,6 +16,7 @@ import argparse, hashlib, json, os, pathlib, re, subprocess, sys, time
 
 sys.path.insert(0, str(pathlib.Path(__file__).parent))
 import common as C
+import page_text
 
 HERE = pathlib.Path(__file__).parent
 PY_PADDLE = C.WORK / ".venv-paddle" / "Scripts" / "python.exe"
@@ -27,9 +28,8 @@ MAX_PAGE_ATTEMPTS = 2
 # ---------------------------------------------------------------- router
 def route_page(pdfium, page):
     W, H = page.get_size()
-    tp = page.get_textpage()
-    text = tp.get_text_range()
-    chars = sum(1 for ch in text if not ch.isspace())
+    chars = page_text.visible_count(page)      # not the text hidden under a scan, not a font without its code table
+    drawn, curved = page_text.drawings(page)
     boxes = []
     for obj in page.get_objects(filter=[pdfium.raw.FPDF_PAGEOBJ_IMAGE], max_depth=4):
         l, b, r, t = obj.get_bounds()
@@ -44,11 +44,13 @@ def route_page(pdfium, page):
     g = np.asarray(page.render(scale=C.ROUTE_INK_DPI / 72, grayscale=True).to_pil())
     ink = float((g < 200).mean())
     d = {"text_layer_chars": chars, "image_objects": len(boxes), "image_area_frac": round(img_frac, 4),
-         "ink_frac_36dpi": round(ink, 5), "image_boxes_px72": [[round(v, 1) for v in b] for b in boxes]}
+         "ink_frac_36dpi": round(ink, 5), "image_boxes_px72": [[round(v, 1) for v in b] for b in boxes], "drawn_figure": drawn}
     if chars >= C.ROUTE_TEXT_MIN_CHARS:
         if img_frac >= C.ROUTE_MIXED_MIN_IMAGE_FRAC:
             return "MIXED", (f"text layer has {chars} chars (>= {C.ROUTE_TEXT_MIN_CHARS}) and embedded images cover "
                              f"{img_frac:.1%} (>= {C.ROUTE_MIXED_MIN_IMAGE_FRAC:.0%}): text layer + OCR of image regions"), d
+        if drawn:
+            return "MIXED", f"text layer has {chars} chars (>= {C.ROUTE_TEXT_MIN_CHARS}) and a figure may be drawn on the page", d
         return "TEXT", f"text layer has {chars} chars (>= {C.ROUTE_TEXT_MIN_CHARS}), images {img_frac:.1%}: read text layer, no OCR", d
     if ink < C.ROUTE_BLANK_MAX_INK and not boxes:
         return "BLANK", f"text layer {chars} chars, ink {ink:.4%} (< {C.ROUTE_BLANK_MAX_INK:.1%}), no images: blank, no OCR", d
@@ -58,8 +60,9 @@ def route_page(pdfium, page):
 def text_layer_words(page):
     tp = page.get_textpage(); n = tp.count_chars(); H = page.get_size()[1]
     words, cur, box = [], "", None
+    shown = set(page_text.visible_chars(tp))
     for i in range(n):
-        ch = tp.get_text_range(i, 1)
+        ch = tp.get_text_range(i, 1) if i in shown else " "
         if ch.isspace():
             if cur: words.append({"text": cur, "box_pt": box}); cur, box = "", None
             continue
@@ -120,6 +123,13 @@ def stage1_needed(run, pages):
     return out
 
 
+def numbers_in(box, lines):
+    """How many lines in this box are one number each."""
+    import chart_check
+    return sum(chart_check.number(l["text"]) is not None and box[0] <= (l["box"][0] + l["box"][2]) / 2 <= box[2]
+               and box[1] <= (l["box"][1] + l["box"][3]) / 2 <= box[3] for l in lines)
+
+
 def stage2_jobs(run, pages, force_all, charts=True):
     import stage2_worker as S2
     jobs = []
@@ -129,14 +139,16 @@ def stage2_jobs(run, pages, force_all, charts=True):
             if (t["decision"]["stage2"] or force_all) and not C.stage2_valid(run, p, t):
                 jobs.append({"page": p, "table_id": t["table_id"], "forced": force_all and not t["decision"]["stage2"]})
         s1 = C.stage1_valid(run, p) if charts else None
+        words = C.read_json(C.page_dir(run, p) / "words.json")["lines"] if s1 and s1["charts"] else []
         for c in (s1["charts"] if s1 else []):  # chart regions: read locally by the stage-2 model
-            if c["label"] in S2.CHART_READ_LABELS and not S2.chart_read_valid(run, p, c):
+            # a picture full of numbers is a chart, whatever the layout model called it; chart_check keeps only what the page confirms
+            if (c["label"] in S2.CHART_READ_LABELS or numbers_in(c["box_upright_150"], words) >= 8) and not S2.chart_read_valid(run, p, c):
                 jobs.append({"page": p, "chart_region": c["region"]})
     return jobs
 
 
 def route_key():
-    return C._hash(("controller.py",), ("ROUTE_TEXT_MIN_CHARS", "ROUTE_MIXED_MIN_IMAGE_FRAC", "ROUTE_BLANK_MAX_INK", "ROUTE_INK_DPI"))
+    return C._hash(("controller.py", "page_text.py"), ("ROUTE_TEXT_MIN_CHARS", "ROUTE_MIXED_MIN_IMAGE_FRAC", "ROUTE_BLANK_MAX_INK", "ROUTE_INK_DPI"))
 
 
 # ---------------------------------------------------------------- main
@@ -250,6 +262,16 @@ def _main(a, run):
         C.update_progress(run)
     for p in stage1_needed(run, subset):
         rec = C.load_record(run, p); rec["status"] = f"error: stage1 not completed after {starts} worker starts"; C.save_record(run, rec)
+    # 2a. a PDF whose letters are drawn: every line spelled from its letters' outlines (CPU, needs all pages to learn from)
+    done = C.read_json(run / "letter_shapes.json")
+    if starts or not done or done["stage1_hash"] != C.stage1_hash():
+        if run_worker(run, PY_PADDLE, "letter_shapes.py", [], "letters", {}):
+            C.log_event(run, "WARNING letter shapes: not used, the pages stay as the page reader read them")
+    # 2a2. the signs on the events of a time line, by a key that may stand on another page (CPU, needs all pages)
+    done = C.read_json(run / "signs.json")
+    if starts or not done or done["stage1_hash"] != C.stage1_hash():
+        if run_worker(run, PY_PADDLE, "signs.py", [], "signs", {}):
+            C.log_event(run, "WARNING signs: not used, the events of time lines are stored without them")
     # 2b. table analysis (CPU, recomputed only when the rules change) + printed labels
     for p in subset:
         if C.stage1_valid(run, p) and not C.analysis_valid(run, p):

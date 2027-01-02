@@ -98,6 +98,21 @@ def test_rebuild_reuses_identical_document_and_seals_new_build(rag, worker_conn)
     assert str(latest) == rep["m6_store"]["build_id"]
 
 
+def test_chunks_carry_the_stored_page_count_of_their_attachment(rag, worker_conn):
+    got = {(c["kind"] == "email_message", c["document_pages"]) for c in _retriever(worker_conn, rag, "synthetic").chunks().values()}
+    assert got == {(True, None), (False, 3)}
+
+
+def test_only_a_page_number_known_from_one_side_is_marked_as_guessed(rag, worker_conn):
+    sources = ["ocr (margin); offset 1 agrees with neighbours", "inferred: physical - 1 from labelled page(s) [1, 3] (both neighbours agree); x",
+               "inferred: physical - 1 from labelled page(s) [2] (one-sided); x", None]
+    pages = [{"physical": i, "printed_source": s} for i, s in enumerate(sources, 1)]
+    got = worker_conn.execute(f"SELECT {R.GUESSED_PAGES} FROM (SELECT %s::jsonb AS model) d", (json.dumps({"pages": pages}),)).fetchone()[0]
+    assert got == [3]
+    t, u, _ = rag["tickets"]["synthetic"]
+    assert not any(c["page_number_guessed"] for c in R.read_chunks(worker_conn, u, t))
+
+
 # --- access ------------------------------------------------------------------------
 
 @pytest.mark.parametrize("table", RAG_TABLES)

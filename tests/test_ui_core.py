@@ -322,3 +322,51 @@ def test_a_single_upload_is_named_by_its_file(roots):
     with open(os.path.join(jobs, jid + ".log"), "w", encoding="utf-8") as fh:
         fh.write(f"[10:00:00] pack: out/{TICKET}/20310101T000000Z-abcdef\n[10:00:00] gate: ticket {TICKET} GREEN\n")
     assert C.ticket_names()[TICKET] == "gizmo_2031"
+
+
+def test_a_long_question_is_passed_on_whole(roots, monkeypatch):
+    sent = []
+    monkeypatch.setattr(C, "_start", lambda kind, cmd, meta: sent.append(cmd))
+    q = "Q1. What is the total? " + "Please use the restated figures. " * 100
+    C.start_ask_job("3c18607a-df4b-40b9-89f5-c71be47c76ed", q, "fake", "hash")
+    assert sent[0][sent[0].index("--question") + 1] == q.strip()
+    C.start_ask_job("3c18607a-df4b-40b9-89f5-c71be47c76ed", q, "fake", "hash", fresh=True)
+    assert ["--fresh" in cmd for cmd in sent] == [False, True]           # a stored reply is only passed over when asked to
+    with pytest.raises(ValueError, match="empty"):
+        C.start_ask_job("3c18607a-df4b-40b9-89f5-c71be47c76ed", "  ", "fake", "hash")
+
+
+def test_a_full_answer_still_says_that_evidence_was_dropped():
+    (line,) = C.worth_knowing(["document issue: x", "reduced evidence"])
+    assert "not sent to the model" in line
+    rule = "a rule in the question was not checked by Python, only the model says it was followed: be brief"
+    assert C.worth_knowing([rule]) == [rule] and C._NOT_A_REASON.search(rule)
+    assert C.worth_knowing(["fallback model, reduced evidence", "units"]) == []
+
+
+# --- offline: our own server ------------------------------------------------------------------------------
+
+def _llm_config(tmp_path, monkeypatch, base_url):
+    cfg = json.load(open(C.LLM_CONFIG, encoding="utf-8"))
+    cfg["models"][cfg["profiles"]["offline"]["chain"][0]]["base_url"] = base_url
+    p = tmp_path / "llm.json"
+    p.write_text(json.dumps(cfg), encoding="utf-8")
+    monkeypatch.setattr(C, "LLM_CONFIG", str(p))
+
+
+def test_offline_without_an_address_starts_nothing(tmp_path, monkeypatch):
+    _llm_config(tmp_path, monkeypatch, "")
+    with pytest.raises(ValueError, match="not set up yet"):
+        C._check_provider("offline", "worker", None)
+    _llm_config(tmp_path, monkeypatch, "http://127.0.0.1:1/v1")
+    assert C._check_provider("offline", "worker", None) is None
+
+
+@pytest.mark.parametrize("m,text", [
+    (("gemini", "g-1", False, False), "Answered by g-1 (API)"), (("server", "q-1", False, False), "Answered by q-1 (our own server)"),
+    (("ollama", "o-1", True, False), "Answered by o-1 (our own machine), a fallback: the first model failed"),
+    (("gemini", "g-1", False, True), "Answered by g-1 (API), from a stored reply"),
+    (("database", "stored table cells", False, False), "Answered from the stored tables"),
+    ((None, None, None, None), "Answered by an unknown model")])
+def test_the_model_that_answered_is_named(m, text):
+    assert C.answered_by(dict(zip(("provider", "model", "fallback", "replayed"), m))) == text

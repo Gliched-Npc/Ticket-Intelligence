@@ -38,14 +38,14 @@ def test_one_scanned_cover_page_is_the_only_ocr_page():
     AT = _at()
     info = {"n_pages": 5, "pages_needing_ocr": [1]}
     out = AT.hybrid_pages(info, _screen_routes(["SCANNED", "TEXT", "MIXED", "TEXT", "BLANK"]))
-    assert out["pages_needing_ocr"] == [1]
-    assert out["text_pages"] == [2, 3, 4, 5]
+    assert out["pages_needing_ocr"] == [1, 3]                 # the pictures of the mixed page are read, too
+    assert out["text_pages"] == [2, 4, 5]
     assert out["page_routes"] == ["SCANNED", "TEXT", "MIXED", "TEXT", "BLANK"]
 
 
 def test_all_text_page_routes_mean_no_ocr():
     AT = _at()
-    out = AT.hybrid_pages({"n_pages": 3, "pages_needing_ocr": []}, _screen_routes(["TEXT", "MIXED", "TEXT"]))
+    out = AT.hybrid_pages({"n_pages": 3, "pages_needing_ocr": []}, _screen_routes(["TEXT", "TEXT", "BLANK"]))
     assert out["pages_needing_ocr"] == [] and out["text_pages"] == [1, 2, 3]
 
 
@@ -367,3 +367,78 @@ def test_a_conflict_is_confirmed_only_when_both_values_are_named_alike():
     hits = [f for f in out["flags"] if f.startswith(V.FLAG_UNREPORTED_CONFLICT)]
     assert hits and not any(h.endswith(V.CONFIRMED_CONFLICT) for h in hits), out["flags"]
     assert out["status"] == "answered"
+
+
+def test_each_part_is_searched_in_full_and_presentation_parts_are_not():
+    from ticketgate import answering
+    whole = "Compare the fleet costs of Alder Trust for 2031; identify any gaps and give page references."
+    asks = [{"ask_id": "A1", "quote": "Compare the fleet costs of Alder Trust for 2031", "ask": "compare",
+             "search": "Compare the fleet costs  of Alder Trust for 2031", "kind": "deliverable"},
+            {"ask_id": "A2", "quote": "identify any gaps", "ask": "identify gaps",
+             "search": "What gaps are there in the fleet costs of Alder Trust for 2031?", "kind": "deliverable"},
+            {"ask_id": "A3", "quote": "give page references", "ask": "give pages", "search": "", "kind": "deliverable"}]
+    got, errs = A.validate_asks(asks, whole)
+    assert not errs and [k["ask_id"] for k in got] == ["A1", "A2", "A3"]          # every part is still answered
+    queries = {k["ask_id"]: xs for k, xs in answering.ask_queries({"quote": whole, "asks": got})}
+    assert queries == {"A1": ["Compare the fleet costs of Alder Trust for 2031"],
+                       "A2": ["What gaps are there in the fleet costs of Alder Trust for 2031?", "identify any gaps"]}
+    # a reply without the full wording: the part's own words, as before
+    got, errs = A.validate_asks([{x: v for x, v in k.items() if x != "search"} for k in asks], whole)
+    assert not errs and [xs for _, xs in answering.ask_queries({"quote": whole, "asks": got})] == [[k["quote"]] for k in asks]
+
+
+def test_a_part_split_by_python_keeps_the_full_wording():
+    k = {"ask_id": "A1", "quote": "State the cost; explain the change", "ask": "x", "search": "Alder Trust cost 2031", "kind": "deliverable"}
+    assert [x["search"] for x in A.split_compound_asks([k])] == ["Alder Trust cost 2031"] * 2
+
+
+def test_a_broad_question_gets_more_per_part_and_added_tables_are_never_cut(monkeypatch):
+    import uuid
+
+    import test_asked as TA
+    from test_answering_wave_a import FakeConn, _mk_chunk
+    from ticketgate import answering
+    pool = [_mk_chunk(str(uuid.uuid4()), f"Depot paragraph {i}.") for i in range(60)]
+    monkeypatch.setattr(TA, "FakeConn", lambda chunks: FakeConn({**chunks, **{c["chunk_id"]: c for c in pool}}))
+    seen = {}
+
+    def search(_, query):                # ten hits of its own per search, the last one a table added whole
+        first = seen.setdefault(query, 10 * len(seen))
+        return {"hits": [{"rank": i, "chunk_id": c["chunk_id"], "kind": "paragraph", "page_physical": 1,
+                          "scores": {"rrf": 1.0, **({"expanded": "parent_table"} if i == 10 else {})}}
+                         for i, c in enumerate(pool[first:first + 10], 1)],
+                "top_weak": False, "rounds": [{"round": 0}], "rerank": None, "timings_ms": {}}
+    monkeypatch.setattr(answering, "_retrieve", search)
+
+    def sent(n_parts):
+        seen.clear()
+        parts = [f"State the cost of depot {i} now" for i in range(n_parts)]
+        text = "; ".join(parts) + "?"
+        res, _ = TA._run([text], [TA._reply(TA._q("Q1", "M1", text, parts))])
+        r = res["retrieval"]["Q1"]
+        return len(r["asks"]), len(r["evidence"]) - len(r["text_beside_added"]), len(r["tables_added"])
+
+    assert sent(1) == (0, 8 + 1, 1)                  # one part: the best 8, and the table that came 10th
+    assert sent(2) == (2, 8 + 2 * 3 + 3, 3)
+    assert sent(4) == (4, 8 + 4 * 5 + 5, 5)          # a broad question: 5 per part
+
+
+def test_the_text_beside_the_evidence_comes_too_up_to_a_limit():
+    from ticketgate import answering
+
+    def c(page, kind="paragraph", text="The scheme holds these assets for the members of the harbour club."):
+        return {"part_id": "p", "page_physical": page, "kind": kind, "text": text}
+    chunks = {"a": c(1), "b": c(1), "c": c(1), "short": c(1, text="Page 1"), "head": c(1, "heading"),
+              "t": c(2, "table"), "u": c(2), "x": c(3), "y": c(3), "z": c(4)}
+    assert answering.text_beside(["a", "b", "x", "t"], 8, chunks) == ["c", "u"]
+    assert answering.text_beside(["a", "b", "x", "t"], 2, chunks) == ["c"]          # a table far down the list brings nothing
+    many = {str(i): c(1, text="x" * 5000) for i in range(6)}
+    assert len(answering.text_beside(["0", "1"], 8, many)) == 2
+
+
+def test_the_other_tables_of_a_page_found_twice_come_too():
+    from ticketgate import answering
+    def c(kind, page, part="p1"): return {"kind": kind, "page_physical": page, "part_id": part}
+    chunks = {"a": c("table", 7), "b": c("table_row", 7), "other": c("table", 7), "text": c("paragraph", 7),
+              "once": c("table_row", 8), "not8": c("table", 8), "file2": c("table", 7, "p2"), "mail": c("email_message", None, None)}
+    assert answering.other_tables(["a", "b", "once", "mail"], chunks) == ["other"]

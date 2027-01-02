@@ -41,6 +41,13 @@ def test_flag_never_downgrades():
     assert answers[1]["flags"] == []
 
 
+def test_an_issue_is_listed_once_and_another_one_is_kept():
+    other = dict(ISSUE, key="k2", summary=ISSUE["summary"] + " and 7")
+    a = {"status": "partly", "flags": ["not told: A1: " + ISSUE["summary"]], "citation_details": [{"chunk_id": "r2"}]}
+    QI.flag_answers([a], [ISSUE, other], _chunks())
+    assert a["flags"][1:] == ["document issue: " + QI.issue_line(other)] and a["document_issues"] == ["k1", "k2"]
+
+
 def test_review_section():
     lines = QI.review_lines([ISSUE])
     assert "| arithmetic | source_inconsistency | 1 |" in lines

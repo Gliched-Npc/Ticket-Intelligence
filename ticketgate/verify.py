@@ -40,12 +40,19 @@ Nothing here trusts the model: every check reads the pack and the database.
 
 from __future__ import annotations
 
+import html
 import re
+import unicodedata
 from decimal import Decimal, InvalidOperation, ROUND_HALF_EVEN, ROUND_HALF_UP, localcontext
 
 from ticketgate import answer as A
+from ticketgate import claimcheck as CC
+from ticketgate import completeness as CP
 from ticketgate import docmodel as D
 from ticketgate import ragstore as R
+from ticketgate import rowgroup as RG
+from ticketgate import told as T
+from ticketgate import wording as W
 from ticketgate.lanes import FLAG_PREFIX as AMBER_FLAG_PREFIX
 
 FLAG_LOW_CONF = "low-confidence source reading"
@@ -56,12 +63,29 @@ FLAG_FALLBACK = "fallback model, reduced evidence"
 FLAG_APPROX = "approximate: value read from a chart image by a model (chart reading, model-read)"
 FLAG_LEAK = "output withheld: it contained internal system details"
 FLAG_ASKS = "not every ask is supported: status downgraded from answered to partly"
+NOT_A_COLUMN = " is not a column of row"
+NOT_IN_QUOTE = ", which is not in its quote"
 NOTE_REPEATED_COLUMN = "the extracted table repeats the column name"
 PROBLEM_NO_EVIDENCE = "the answer gives no cited evidence for this part of the question"
+PROBLEM_FACTS_NO_CLAIM = ("the answer states facts but gives no claim for them: give each fact as a claim with its citation "
+                          "and quote, or leave the statement out")
 FLAG_WRONG_SIZE = "the answer gives a table's number in another unit: status downgraded from answered to partly"
+WRONG_CURRENCY = "wrong currency"
+WRONG_SIGN = "lost minus sign"
+ADDED_MINUS = "minus sign not in the source"
+WRONG_DIRECTION = "wrong direction"
+WRONG_YEAR = "wrong year"
+FLAG_RULE_NOT_CHECKED = "a rule in the question was not checked by Python, only the model says it was followed"
+NOTE_RULE_NOT_CHECKED = "constraint: not checked by Python (followed as the model states)"
+FLAG_UNSOURCED = "the answer states a number that is in no cited source: status downgraded from answered to partly"
+FLAG_WRONG_SUM = "the answer's calculation differs from Python's: status downgraded from answered to partly"
 FLAG_NO_CLAIM = "no claim could be verified against its quote: downgraded to abstain"
 FLAG_DASH = "a cell printed as a dash or left empty is stated as a number or zero"
 FLAG_CONFLICT = "source conflict reported"
+FLAG_LIST = "a list in the answer is not the list in the evidence"
+FLAG_GAP = "a discrepancy our own check found is not in the answer"
+FLAG_LEFT_OUT = "the answer text says nothing on this part"
+FLAG_OWNER = "the answer does not say whose figure this is"
 FLAG_UNREPORTED_CONFLICT = "possible source conflict not reported by the model"
 WITHHELD = "[withheld: it contained internal system details]"
 KIND_CHART_READING = "chart_reading"
@@ -69,9 +93,10 @@ KIND_CHART_READING = "chart_reading"
 # A number token: optional currency, optional bracket/minus, digits with
 # separators, optional decimals, optional % or a scale suffix.
 _NUM_TOKEN = re.compile(
-    r"(?<![\w.])(?P<neg>[(\-−–])?\s?(?P<cur>[£$€¥₹])?\s?(?P<neg2>[(\-−])?"
+    r"(?<!\w)(?<!(?<!\.\.)\.)(?P<neg>[(\-−–])?\s?(?P<cur>[£$€¥₹])?\s?(?P<neg2>[(\-−])?"
     r"(?P<num>\d{1,3}(?:,\d{3})+(?:\.\d+)?|\d+(?:\.\d+)?)"
     r"(?P<close>\))?(?P<suf>%|bn|mn|m|k|p)?(?![\w])", re.I)
+_UNIT_THEN_BRACKET = re.compile(r"\s?(?:thousand|million|billion|trillion)?\)", re.I)
 _YEAR_RANGE = re.compile(r"(?<!\d)(\d{4})\s?[-/–]\s?(\d{2,4})(?!\d)")
 
 # Spans that hold numbers which are not quantities (rule 5).
@@ -93,7 +118,7 @@ _NOT_QUANTITY = [
     ("date", re.compile(r"\b\d{4}-\d{2}-\d{2}\b")),
     ("date", re.compile(r"\b\d{1,2}[/.]\d{1,2}[/.]\d{2,4}\b")),
     ("time", re.compile(r"\b\d{1,2}:\d{2}(?::\d{2})?\b")),
-    ("list marker", re.compile(r"(?m)^\s*\(?\d{1,2}[.)](?=\s)")),
+    ("list marker", re.compile(r"(?m)^[\s#*>]*\(?\d{1,2}[.)](?=\s|$)")),
     ("year range", _YEAR_RANGE),
     ("year", re.compile(r"(?<![\w.,£$€\-−(])(?:19|20)\d{2}(?![\w%]|[.,]\d)")),
 ]
@@ -112,6 +137,9 @@ _DECREASE_BEFORE = re.compile(
     r"\b(?:decrease[sd]?|declined?|declines|fell|fall(?:en|s)?|drop(?:ped|s)?|reduc(?:ed|tion)|"
     r"lower|down|less|shrank|contracted)\s+(?:of|by|to\s+a\s+lesser\s+extent\s+by)?\s*[£$€¥₹]?\s*$",
     re.I)
+
+
+_AFTER_AMOUNT = re.compile(r"[\d)](?:\s*(?:m|bn|k|%|million|billion|thousand)\)?)?\s*$", re.I)
 
 
 def states_decrease_before(text: str, start: int) -> bool:
@@ -276,6 +304,10 @@ def unit_scale(u: str | None) -> tuple[str, Decimal, str] | None:
             cur = name
             rest = (t[:m.start()] + " " + t[m.end():]).strip()
             break
+    else:                                            # "NOK million", "SEK'000": another code right before a size
+        m = re.match(rf"({D.CODES})\s?(?=(?:000s?|mn?|bn|thousands?|millions?|billions?)$)", t, re.I)
+        if m:
+            cur, rest = m.group(1).upper(), t[m.end():]
 
     # Area expressions (e.g. m², km², £m²) must not be misread as millions
     if re.search(r"(?:^|\s)(?:sq\.?\s*)?(?:km|m)\s*[²2](?:$|\s)|(?:^|\s)sq\.?\s*(?:km|m)(?:$|\s)", rest) \
@@ -361,9 +393,36 @@ def _cell_readings(chunk: dict, value: Decimal) -> list[dict]:
 
 # --- calculations (rule 4) ------------------------------------------------------
 
-def compute_spec(calc: dict, cites: list[str], cited_chunks: dict) -> dict:
+def _printed_columns(chunk: dict) -> list[set]:
+    """The signed amounts of each column of a whole table's text ('label: 1,279 | (928)' on a line)."""
+    columns: list[set] = []
+    for line in (chunk["text"] or "").split("\n") if chunk["kind"] == "table" else []:
+        first, *rest = line.split(" | ")
+        for i, cell in enumerate([first.rpartition(": ")[2], *rest]):
+            columns += [set()] if i == len(columns) else []
+            ns = [n for n in numbers_in(cell) if n["value"] is not None]
+            if len(ns) == 1:
+                columns[i].add((-ns[0]["value"] if ns[0]["neg"] else ns[0]["value"]).normalize())
+    return columns
+
+
+def _sign_changes_nothing(rec: dict, flipped: list[Decimal], result: Decimal, chunks: list[dict]) -> bool:
+    """The operands that are given with the other sign than printed leave the result right: a ratio or percentage
+    with every sign turned, or a sum or difference with one turned ('assets 1,279 less obligations 928') whose
+    result the report prints in the same column as both operands. Never for a change between two columns."""
+    if rec["operation"] in ("ratio", "percentage_change"):
+        return len(flipped) == len(rec["operands"])
+    digits = len(re.sub(r"\D", "", str(result.normalize())).strip("0"))
+    if len(flipped) != 1 or rec["conversions"] or digits < 3:          # a small number is printed again by chance
+        return False
+    vals = [Decimal(o["parsed"]).normalize() for o in rec["operands"]]
+    vals[vals.index(flipped[0])] *= -1
+    return abs(result) not in map(abs, vals) and any({*vals, result.normalize()} <= col for c in chunks for col in _printed_columns(c))
+
+
+def compute_spec(calc: dict, cites: list[str], cited_chunks: dict, amounts: dict | None = None) -> dict:
     """One canonical calculation. Returns a record with problems, the exact
-    result, the rendered text and the unit used."""
+    result, the rendered text and the unit used. amounts: label -> _Ctx.amounts."""
     op = calc["operation"]
     rec = {"description": calc["description"], "operation": op, "operands": [],
            "model_result": calc["result"], "python_result": None, "python_result_exact": None,
@@ -379,7 +438,8 @@ def compute_spec(calc: dict, cites: list[str], cited_chunks: dict) -> dict:
     elif sorted(got) != sorted(roles):
         rec["problems"].append(f"{op} needs exactly the roles {list(roles)}, got {got}")
     vals: dict[str, list] = {}
-    scales = []
+    flipped = {}                             # operands given with the other sign than printed: place -> (value, problem)
+    scales, money = [], []                   # money: the currencies the evidence gives each operand
     for o in calc["operands"]:
         v = parse_operand(o["value"])
         entry = {"role": o["role"], "value": o["value"], "chunk": o["chunk"],
@@ -399,6 +459,7 @@ def compute_spec(calc: dict, cites: list[str], cited_chunks: dict) -> dict:
                     }
                     if v.normalize() not in signed_vals:
                         rec["problems"].append(f"operand {o['value']!r} sign does not match {o['chunk']}")
+                        flipped[len(rec["operands"])] = (v.normalize(), rec["problems"][-1])
             cu = _unit_of(ch)
             mu = o["unit"].strip() if o["unit"] else ""
             if cu:
@@ -408,6 +469,14 @@ def compute_spec(calc: dict, cites: list[str], cited_chunks: dict) -> dict:
                                            f"table says {cu!r}; the table's unit is used")
             elif mu:
                 entry["unit"], entry["unit_source"] = mu, "model (chunk states none)"
+            if v is not None and amounts is not None:
+                n = next(x for x in numbers_in(join_spaced(o["value"].strip())) if x["value"] is not None)
+                money.append(_stated_currencies(n, None, amounts[o["chunk"]]))
+                said = {_said_currency(n, join_spaced(o["value"].strip()))} | ({None} if cu else _currencies_in(mu))
+                for x in sorted(said - {None}):
+                    if _contradicts(x, money[-1]):
+                        rec["problems"].append(f"{WRONG_CURRENCY}: operand {o['value']!r} is given in {x}, but "
+                                               f"{o['chunk']} gives it in {' and '.join(sorted(money[-1] - {None}))}")
         if v is None:
             rec["problems"].append(f"operand {o['value']!r} is not a single number")
         vals.setdefault(o["role"], []).append(v)
@@ -429,6 +498,10 @@ def compute_spec(calc: dict, cites: list[str], cited_chunks: dict) -> dict:
         target = min(known, key=lambda s: s[1])
         if len(known) < len(scales) and op in ("sum", "difference", "percentage_change"):
             rec["problems"].append("an operand has no unit while others do: units assumed equal")
+    sure = {next(iter(m)) for m in money if len(m) == 1} - {None, UNCLEAR}
+    if len(sure) > 1 and op != "ratio":
+        rec["problems"].append(f"mixed currencies {sorted(sure)}: not computed")
+        return rec
     factors = []
     for o, sc in zip(rec["operands"], scales):
         if sc is not None and target is not None and sc[0] == target[0] and sc[1] != target[1]:
@@ -473,9 +546,14 @@ def compute_spec(calc: dict, cites: list[str], cited_chunks: dict) -> dict:
     except (ValueError, InvalidOperation, KeyError) as exc:
         rec["problems"].append(f"not computed: {exc}")
         return rec
+    if flipped and _sign_changes_nothing(rec, [v for v, _ in flipped.values()], r,
+                                         [cited_chunks[o["chunk"]] for o in rec["operands"] if o["chunk"] in cites]):
+        rec["problems"] = [p for p in rec["problems"] if p not in {t for _, t in flipped.values()}]
     rec["python_result_exact"] = str(r)
     rec["python_result"] = fmt(r, places)
     rec["unit"] = unit
+    if op in ("sum", "difference") and len(sure) == 1:
+        rec["currency"] = next(iter(sure))
     rec["rendered"] = (f"{rec['description']}: {rec['python_result']}"
                        + ("%" if unit == "%" else (f" {unit}" if unit else ""))
                        + (f" (operands converted: {'; '.join(rec['conversions'])})" if rec["conversions"] else ""))
@@ -655,7 +733,7 @@ def _quote_match(q: str, t: str, *, allow_tokens: bool) -> bool:
         return False
     if q in t:
         return True
-    frags = [f.strip() for f in q.split("...") if f.strip()]
+    frags = [f.strip() for f in re.split(r"\.{3,}", q) if f.strip()]      # "the end....The next": the full stop goes with the ellipsis
     if not frags:
         return False
     # Ellipsis fragment order match
@@ -769,12 +847,15 @@ class _Ctx:
             pr = m["parent_message_ref"] if "parent_message_ref" in m else None
             self.parent[m["id"]] = ref_to_id[pr] if pr in ref_to_id else None
         self.group_tables = D.group_tables(pack.chunks)
+        self._amounts: dict[str, list[tuple]] = {}
+        self.computed: list[tuple] = []          # the results of the calculations, in the same form
         self.rows_by_table: dict[str, list[dict]] = {}
         for ch in pack.chunks.values():
             if ch["kind"] == "table_row" and "table_chunk_id" in ch["meta"]:
-                self.rows_by_table.setdefault(ch["meta"]["table_chunk_id"], []).append(ch)
+                for tid in {ch["meta"]["table_chunk_id"], D.table_id(ch)}:      # its part, and the table joined over pages
+                    self.rows_by_table.setdefault(tid, []).append(ch)
         for rows in self.rows_by_table.values():
-            rows.sort(key=lambda r: r["meta"]["row_index"] if "row_index" in r["meta"] else 0)
+            rows.sort(key=lambda r: (r["page_physical"] or 0, r["meta"]["row_index"] if "row_index" in r["meta"] else 0))
 
     def text_of(self, label: str) -> str | None:
         if label in self.msgs:
@@ -808,6 +889,19 @@ class _Ctx:
         if ch["kind"] == "table_row":
             return [ch]
         return list(self.rows_by_table[ch["chunk_id"]]) if ch["chunk_id"] in self.rows_by_table else []
+
+    def amounts(self, label: str) -> list[tuple]:
+        """Every number of a cited item with the size and the currency it is printed in (see _text_amounts)."""
+        if label not in self._amounts:
+            ch = self.chunk_of(label)
+            out = _text_amounts(self.text_of(label))
+            if ch is not None and ch["kind"] in ("table", "table_row"):       # a bare number of a table is read as its cell
+                out = [x for x in out if x[2]]
+                for row in self.table_rows(ch):
+                    for cell in _cells(row):
+                        out += _cell_amounts(cell["raw"], cell["column"], row)
+            self._amounts[label] = out
+        return self._amounts[label]
 
 
 _SUPERSCRIPT_TR = str.maketrans("¹²³⁴⁵⁶⁷⁸⁹⁰", "1234567890")
@@ -852,6 +946,23 @@ def _row_names_period(np_want: str, cell: dict, row: dict) -> bool:
     return not any(_DATE_PART.fullmatch(t) for t in before.split()[-1:] + after.split()[:1])
 
 
+_MONTH_YEAR = re.compile(r"\b(?:\d{1,2}\s+)?" + _MONTH + r",?\s+((?:19|20)\d\d)\b", re.I)
+
+
+def _year_ends_in_column(period_raw: str, cell: dict, row: dict) -> bool:
+    """A financial year ("2030-31") and a column headed with the month it ends in ("31 March 2031"), when no other column of
+    the row can be that year. The last months of a year belong to the next financial year, so they never fit."""
+    years = {b if len(b) == 4 else a[:2] + b for a, b in _YEAR_RANGE.findall(period_raw) if int(b[-2:]) == (int(a) + 1) % 100}
+    dates = _MONTH_YEAR.findall(cell["column"])
+    if len(years) != 1 or set(dates) != years or set(_YEAR.findall(_YEAR_RANGE.sub(" ", cell["column"]))) != years \
+            or re.search(r"\b(?:oct|nov|dec)[a-z]*\.?,?\s+\d{4}", cell["column"], re.I):
+        return False
+    (year,) = years
+    return sum(year in x["column"] or any(year[2:] == b[-2:] for _, b in _YEAR_RANGE.findall(x["column"]))
+               for x in _cells(row) if _MONTH_YEAR.sub(" ", x["column"]).split() == _MONTH_YEAR.sub(" ", cell["column"]).split()
+               or _YEAR_RANGE.search(x["column"])) == 1
+
+
 def _period_matches_cell(period_raw: str, cell: dict, row: dict, meta: dict) -> tuple[bool, bool]:
     """Returns (ok, used_token_fallback) for a single-column period check."""
     np_want = norm_period(period_raw)
@@ -866,7 +977,7 @@ def _period_matches_cell(period_raw: str, cell: dict, row: dict, meta: dict) -> 
     p_toks = [tok for tok in np_want.split() if tok not in _PERIOD_FILLER]
     if not p_toks:
         return False, False
-    if _row_names_period(np_want, cell, row):
+    if _row_names_period(np_want, cell, row) or _year_ends_in_column(period_raw, cell, row):
         return True, False
     all_where = where + " " + " ".join(norm_period(str(x["column"])) for x in _cells(row))
     where_set = set(where.split())
@@ -887,6 +998,52 @@ def _cell_matches_value(cell: dict, value_raw: str, v: Decimal | None) -> bool:
     if not value_raw.strip():
         return False
     return norm_label(value_raw) == norm_label(cell["raw"]) or quote_in(value_raw, cell["raw"])
+
+
+def _names_its_row(cl: dict, ch: dict, ctx: _Ctx, value: str) -> bool:
+    """The claimed value is the name of a stored row itself, and the claimed column is none of that row's value columns."""
+    want = norm_label(cl["row_label"])
+    rows = [r for r in ctx.table_rows(ch) if norm_label(r["meta"]["row_label"] or "") == want]
+    return bool(want and rows) and norm_label(value) == want and not any(_match_row_cells(r, cl["column_header"])[0] for r in rows)
+
+
+_JOINED = re.compile(r"\s*(?:…|\.{3,}|[|;])\s*")
+
+
+def _several_values(value: str) -> list[str]:
+    """The values of a claim that gives two or more at once ("61 | 55", "61…55"), each one number or a dash."""
+    parts = [x for x in _JOINED.split(value.strip()) if x]
+    numbers = [x for x in parts if not is_dash(x)]
+    one_each = all(len([n for n in numbers_in(norm_quote(join_spaced(x))) if n["value"] is not None]) == 1
+                   and len(x.split()) <= 3 for x in numbers)
+    return parts if len(parts) > 1 and numbers and one_each else []
+
+
+def _check_several(cl: dict, ch: dict, ctx: _Ctx, values: list[str]) -> list[str]:
+    """Each value must stand in a row the claim names, and for no other year than the one the claim's text gives it."""
+    rows = ctx.table_rows(ch)
+    label = cl["row_label"]
+    names = {norm_label(x) for x in [label, *_JOINED.split(label), *label.split(" / ")]} - {""}
+    quoted = f" {norm_label(cl['quote'])} "
+    named = [r for r in rows if not names or (x := norm_label(r["meta"]["row_label"] or "")) in names
+             or _strip_footnote_label(r["meta"]["row_label"] or "") in names or len(x) > 3 and f" {x} " in quoted]
+    held = {abs(v) for r in named for x in _cells(r) if x["raw"] is not None and not is_dash(x["raw"])
+            and (v := parse_operand(x["raw"])) is not None}
+    return [f"value {x!r} is in no row of the cited table that the claim names" for x in values
+            if not is_dash(x) and ((v := parse_operand(x)) is None or abs(v) not in held)] + _wrong_years(cl["text"], rows)
+
+
+def _wrong_years(text: str, rows: list[dict]) -> list[str]:
+    return [f'the claim gives {x} for {said}, but "{row}" prints it for {printed}' for x, said, printed, row, _ in W.wrong_year(text, rows, set())]
+
+
+def _is_sentence_of_row(quote: str, value: str, ch: dict, ctx: _Ctx) -> bool:
+    """The quote is running text that stands in the name of a row and holds the value: a text box stored as a table. It
+    proves the value as any sentence of the page does, and the value is in no cell."""
+    q = norm_quote(quote)
+    if len(q.split()) < 8 or value and not number_keys(value) <= number_keys(q):
+        return False
+    return any(quote_in(quote, r["meta"]["row_label"] or "") for r in ctx.table_rows(ch))
 
 
 def _check_cell(cl: dict, ch: dict, ctx: _Ctx, value_raw: str, rec: dict) -> None:
@@ -961,7 +1118,7 @@ def _check_cell(cl: dict, ch: dict, ctx: _Ctx, value_raw: str, rec: dict) -> Non
 
     rec["cell"] = {"row_label": row["meta"]["row_label"], "chunk_id": row["chunk_id"]}
     if not cells:
-        p.append(f"column header {cl['column_header']!r} is not a column of row "
+        p.append(f"column header {cl['column_header']!r}{NOT_A_COLUMN} "
                  f"{A.clean(row['meta']['row_label'] or '')!r} (columns: "
                  + "; ".join(x["column"] for x in _cells(row)) + ")")
         return
@@ -1010,6 +1167,18 @@ def _check_cell(cl: dict, ch: dict, ctx: _Ctx, value_raw: str, rec: dict) -> Non
                 ]
 
     rec["cell"].update(column=cell["column"], stored=cell["raw"])
+    if "value_type" in cl and cl["value_type"] == "text" and not is_dash(value_raw) and not _cell_matches_value(cell, value_raw, v) \
+            and CC.states_structure(cl, cell, row):
+        rec["notes"] = (rec["notes"] if "notes" in rec else []) + [
+            f"{value_raw!r} is what the table prints for this cell (its column, row, period or unit), not its number"]
+        return
+    # a repeated row name in a cited whole table does not say which of the rows is meant
+    if "value_type" in cl and cl["value_type"] == "text" and len(matched) == 1 and not is_dash(value_raw) \
+            and not _cell_matches_value(cell, value_raw, v) and D.table_id(row) in ctx.rows_by_table \
+            and RG.states_group(cl, cell, row, ctx.rows_by_table[D.table_id(row)]):
+        rec["notes"] = (rec["notes"] if "notes" in rec else []) + [
+            f"{value_raw!r} is the group this row stands in (the heading above it or the total below it), not its number"]
+        return
     if is_dash(cell["raw"]):
         rec["dash_cell"] = True
         if not is_dash(value_raw) and value_raw.strip():
@@ -1031,7 +1200,7 @@ def _check_cell(cl: dict, ch: dict, ctx: _Ctx, value_raw: str, rec: dict) -> Non
         p.append(f"value {value_raw!r} is not the stored cell value {cell['raw']!r}")
 
 
-_PAGE_VALUE = re.compile(r"^(?:(printed|physical|pdf)\s+)?(?:page\s+|p\.\s*)?([0-9]+|[ivxlcdm]+)\.?$", re.I)
+_PAGE_VALUE = re.compile(r"^(?:(printed|physical|pdf)\s+)?(?:page\s+|p\.\s*)?([0-9]+|[ivxlcdm]+)(?:\s*(?:of|/)\s*([0-9]+))?\.?$", re.I)
 
 
 def _check_page(cl: dict, c: str, ctx: _Ctx, rec: dict) -> None:
@@ -1052,9 +1221,15 @@ def _check_page(cl: dict, c: str, ctx: _Ctx, rec: dict) -> None:
     if not m:
         p.append(f"page {value!r} is not a page number")
         return
+    if m.group(3) and int(m.group(3)) != A.page_count(ch):
+        p.append(f"page {value!r}: the attachment has {A.page_count(ch) or 'no known number of'} pages")
+        return
     which, num = (m.group(1) or "").casefold(), m.group(2).casefold()
+    if "joined_from" in ch["meta"]:      # a table over several pages is on each of them
+        ch = next((r for r in ctx.table_rows(ch) if num in (str(r["page_physical"]), norm_quote(r["page_printed"] or "").casefold())), ch)
     phys = str(ch["page_physical"]) if ch["page_physical"] is not None else None
-    prin = norm_quote(ch["page_printed"]).casefold() if ch["page_printed"] else None
+    printed = A.page_printed(ch)
+    prin = norm_quote(printed).casefold() if printed else None
     matched = None
     if which != "printed" and phys is not None and num.lstrip("0") == phys:
         matched = "physical"
@@ -1062,12 +1237,12 @@ def _check_page(cl: dict, c: str, ctx: _Ctx, rec: dict) -> None:
         matched = "printed"
     if matched is None:
         p.append(f"page {value!r} is not the cited chunk's page (physical {ch['page_physical']}, "
-                 f"printed {ch['page_printed'] or 'none'})")
+                 f"printed {printed or 'none'})")
         return
-    rec["page"] = {"page_physical": ch["page_physical"], "page_printed": ch["page_printed"], "matched": matched}
+    rec["page"] = {"page_physical": ch["page_physical"], "page_printed": printed, "matched": matched}
 
 
-_CURRENCIES = frozenset(name for name, _ in _CURRENCY_PATTERNS)
+_CURRENCIES = frozenset(name for name, _ in _CURRENCY_PATTERNS) | frozenset(D.CODES.split("|"))
 # A row measured in something other than the table's unit ("Return per share", "Number of staff").
 _OWN_MEASURE = re.compile(r"%|\bper\b|\bpence\b|\bcents?\b|\bnumber\b|\bheadcount\b|\bftes?\b|\bratio\b|\bmultiple of\b", re.I)
 # A text that asks for or states a count or a multiple; "a number of repairs" counts nothing.
@@ -1120,22 +1295,359 @@ def _is_cell_in_full(n: dict, text: str, stored: list, unit: tuple[str, Decimal,
 
 
 def _with_unit(text: str, n: dict) -> str:
-    """The number as written with the unit word after it ("£3,922 million")."""
+    """The number as written with the unit word after it ("£3,922 million"), and any mark or code in place of its currency."""
     m = _UNIT_AFTER.match(text[n["end"]:n["end"] + 28])
-    return n["raw"] + (m.group(0).rstrip() if m else "")
+    whole = n["raw"] + (m.group(0).rstrip() if m else "")
+    said = _said_currency(n, text)
+    return whole if said is None or said in _CURRENCIES | _MEASURES else f"{said} {whole}" if said.isalpha() else said + whole
+
+
+SIZE_WORDS = {10 ** 3: "thousand", 10 ** 6: "million", 10 ** 9: "billion"}
+_MONEY_AFTER = re.compile(r"\s?(?:us\s+)?([£$€¥₹](?!\s?\d)|(?:gbp|usd|eur|jpy|chf|inr|pounds?|dollars?|euros?|yen|rupees?)\b)", re.I)
+# A size right after the amount, past brackets, emphasis or "stated in": "£3,922 (in thousands)", "**£3,922** million".
+_SIZE_AFTER = re.compile(
+    r"[\s*_`,(\[\-–—]*(?:(?:all|figures?|amounts?|are|is|stated|shown|expressed|presented|reported|in)\s+)*"
+    r"((?:[£$€¥₹]|(?:gbp|usd|eur|jpy|chf|inr|pounds?|dollars?|euros?)\b)?\s?['’]?"
+    r"(?:000(?:['’]?s)?(?:\s?m)?|k|mn?|bn|tn|hundreds?|thousands?|millions?|billions?|trillions?|lakhs?|crores?)\b)", re.I)
+# No size word fits here: a range ("£30-40"), a digit group ("£3 922"), "£3,922-a-year", an amount per something.
+_NO_SIZE_HERE = re.compile(r"[*_`]*(?:\s?[-–−/]\s?\d|[-–]\w|\s\d{3}\b|\s*(?:per|each|a\s+head|apiece)\b)", re.I)
+
+
+def _bare_currency(n: dict, text: str) -> str | None:
+    """The currency of an amount written with a sign, code or name but no size ("£3,922", "3,922 dollars")."""
+    said = _token_unit_scale(text, n)
+    if said is not None:
+        return said[0] if said[0] in _CURRENCIES and said[1] == 1 else None
+    m = _MONEY_AFTER.match(text, n["end"])
+    return unit_scale(m.group(1))[0] if m else None
+
+
+def _missing_size(n: dict, text: str, units: list) -> str | None:
+    """The size word a bare money amount lacks, when every cell it repeats has the same one; else None."""
+    cur, sizes = _bare_currency(n, text), {int(u[1]) for u in units}
+    if cur is None or n["value"] == 0 or len(sizes) != 1 or not sizes <= set(SIZE_WORDS) \
+            or not all(_same_dimension(u[0], cur) for u in units) \
+            or _SIZE_AFTER.match(text, n["end"]) or _NO_SIZE_HERE.match(text, n["end"]):
+        return None
+    return SIZE_WORDS[sizes.pop()]
+
+
+def _size_goes_at(n: dict) -> int:
+    """Right after the amount, inside a bracket that opened before it: "(staff of £3,922 thousand)"."""
+    return n["end"] - (n["raw"].endswith(")") and "(" not in n["raw"])
 
 
 def _said_in(n: dict, text: str, unit: tuple[str, Decimal, str]) -> str:
     """How a text gives the digits of a cell printed in unit: "same", "none" (no size
-    stated: "£3,922" for £'000) or "other" ("£3,922 million", "$3,922k")."""
+    stated: "£3,922" for £'000) or "other" ("£3,922 million", "$3,922k"). A size stated elsewhere
+    in the text is enough for a plain "3,922", not for "£3,922": that reads as 3,922 pounds."""
     said = _token_unit_scale(text, n)
     if said is not None and not (_same_dimension(unit[0], said[0]) or (said[0] == "count" and unit[0] in _CURRENCIES)):
         return "other" if said[0] in _CURRENCIES or said[0] == "percent" else "same"      # "3,922 tonnes": its own unit
     if said is not None and said[1] != 1:
         return "same" if said[1] == unit[1] else "other"
-    elsewhere = D.find_unit([text])[1]       # "£3,922 (in thousands)"
-    return "same" if unit[1] == 1 or (elsewhere and unit_scale(elsewhere) is not None
-                                      and unit_scale(elsewhere)[1] == unit[1]) else "none"
+    if n["value"] == 0:
+        return "same"
+    if unit[1] == 1:                         # "3,922" from a table in plain pounds: say the currency
+        return "none" if said is None and unit[0] in _CURRENCIES and unit[0] not in _currencies_in(text) else "same"
+    after = _SIZE_AFTER.match(text, n["end"])
+    near = unit_scale(after.group(1)) if after else None
+    if near is not None and near[1] == unit[1]:
+        return "same"
+    if _bare_currency(n, text) is not None:
+        return "none"
+    elsewhere = D.find_unit([text])[1]       # "in thousands: 3,922"
+    return "same" if (elsewhere and unit_scale(elsewhere) is not None
+                      and unit_scale(elsewhere)[1] == unit[1]) else "none"
+
+
+# --- currencies ---------------------------------------------------------------------
+
+UNCLEAR = "unclear"
+_CUR_SIGN = re.compile(r"[£$€¥₹]|\b(?:gbp|usd|eur|jpy|chf|inr)\b", re.I)
+# "59 billion pounds", "59bn US dollars", "3,922 £m"; a sign before the next number is that number's own ("59 £60").
+_CUR_AFTER = re.compile(r"[\s-]?(?:(?:bn|mn|m|k|tn|thousand|million|billion|trillion)\b[\s-]?)?(?:us[\s-]?)?"
+                        r"([£$€¥₹]|(?:gbp|usd|eur|jpy|chf|inr|pounds?|dollars?|euros?|yen|rupees?)\b)(?!\s?(?!000)\d)", re.I)
+
+
+def _currencies_in(text: str | None) -> set[str]:
+    t = norm_quote(text or "").lower()
+    return {name for name, rx in _CURRENCY_PATTERNS if rx.search(t)}
+
+
+def _signs_in(text: str | None) -> set[str]:
+    """Currencies written as a sign or a code; "Euro area" and "pounds lost" are words in a name."""
+    return _currencies_in(" ".join(_CUR_SIGN.findall(norm_quote(text or ""))))
+
+
+# Other currency codes, in capitals as they are written ("TRY 500", never "try 500"), and measures that are not money:
+# digits printed in one of these are no amount in pounds, and the other way round.
+_CODE = f"(?:{D.CODES})"
+_CODE_BEFORE = re.compile(r"(?<!\w)(" + _CODE + r")\s?$")
+_CODE_AFTER = re.compile(r"\s?(?:(?:bn|mn|m|k|tn|thousand|million|billion|trillion)\s?)?(" + _CODE + r")\b")
+_MEASURES = frozenset({"tonne", "km", "watt", "wh", "fte"})
+_MEASURE_WORD = re.compile(r"\b(?:[kmgt]wh|[kmg]w|km|kilomet(?:re|er)s?|(?:metric\s+)?tons?|tonnes?|ftes?)\b", re.I)
+_MARK_AFTER = re.compile(r"\s?([#?\u00bf\u00a4\ufffd])\s?(?:bn|mn|m|k|thousands?|millions?|billions?)\b", re.I)
+
+
+def _foreign_mark(n: dict, text: str) -> str | None:
+    """A mark that stands where the currency belongs and is none ("#1,250m", "\ufffd1,250", "1,250 ?m"). "#5" is an
+    item number: for "#" the number must be written as an amount (a size, or digits grouped by commas)."""
+    before = re.search(r"(?:^|[\s(\[*_\"'/|:])(\S)$", text[:n["start"] + len(n["raw"]) - len(n["raw"].lstrip())])
+    m = before.group(1) if before else ""
+    if m == "#" and (n["suffix"] in ("bn", "mn", "m", "k") or "," in n["num_raw"] or _SIZE_AFTER.match(text, n["end"])):
+        return m
+    if m and (m in "?\u00bf\u00a4\ufffd" or unicodedata.category(m) in ("Sc", "Co", "Cn")) and not _CUR_SIGN.match(m):
+        return m
+    after = _MARK_AFTER.match(text, n["end"])
+    return after.group(1) if after else None
+
+
+def _said_currency(n: dict, text: str) -> str | None:
+    """The currency an answer gives an amount, or the mark it has in its place: that is never what the source says."""
+    return _amount_currency(n, text) or (None if n["suffix"] == "%" or _CUR_SIGN.search(n["raw"]) else _foreign_mark(n, text))
+
+
+def _amount_currency(n: dict, text: str) -> str | None:
+    """The currency (or the measure that is not money) written with this very amount, before or after it;
+    None when there is none or two."""
+    if n["suffix"] == "%":
+        return None
+    before = _CUR_SIGN.search(n["raw"]) or _UNIT_PREFIX_CUR.search(text[max(0, n["start"] - 6):n["start"]])
+    after = _CUR_AFTER.match(text, n["end"])
+    found = _currencies_in(before.group(0) if before else "") | _currencies_in(after.group(1) if after else "")
+    if not found:
+        code = _CODE_BEFORE.search(text[:n["start"]]) or _CODE_AFTER.match(text, n["end"])
+        u = _token_unit_scale(text, n)
+        return code.group(1) if code else u[0] if u is not None and u[0] in _MEASURES else None
+    return found.pop() if len(found) == 1 else None
+
+
+def _text_amounts(text: str) -> list[tuple]:
+    """(value, size or None if not known, currency, None or UNCLEAR) of every number in a text."""
+    t = norm_quote(text)
+    out = []
+    for n in numbers_in(t):
+        if n["value"] is not None:
+            u = _token_unit_scale(t, n)
+            out.append((n["value"], u[1] if u else Decimal(1), _amount_currency(n, t)))
+    return out
+
+
+def _cell_currency(column: str, row: dict) -> str | None:
+    """The currency a table states for the bare numbers of a column: the column's own, else the table's.
+    UNCLEAR when another column has its own, or the row or column names another currency ("US dollar loans" in £m)."""
+    label = row["meta"]["row_label"] or ""
+    if _OWN_MEASURE.search(label) or _OWN_MEASURE.search(column):
+        return None
+    own = _signs_in(column)
+    if not own:
+        own = _currencies_in(_unit_of(row)) or _signs_in(row["meta"]["title"] if "title" in row["meta"] else "")
+        if own and any(_signs_in(x["column"]) for x in _cells(row)):
+            return UNCLEAR
+    if not own:
+        return None
+    named = own | _currencies_in(f"{column} {label}")
+    return named.pop() if len(named) == 1 else UNCLEAR
+
+
+def _cell_amounts(raw: str | None, column: str, row: dict) -> list[tuple]:
+    """_text_amounts of a table cell; a cell that is only a number takes the size and currency of its table."""
+    out = _text_amounts(raw or "")
+    if re.search(r"[%A-Za-z]", raw or ""):
+        return out
+    unit = _cell_unit({"column": column, "stored": raw or "", "row_label": row["meta"]["row_label"]}, row)
+    # a row, column or title that names a measure ("Power bought, MWh") may be printed in it, whatever the table's unit is
+    named = " ".join(str(x) for x in (row["meta"]["row_label"], column, row["meta"]["title"] if "title" in row["meta"] else "",
+                                      _unit_of(row)) if x)
+    measures = {u[0] for w in _MEASURE_WORD.findall(named) if (u := unit_scale(w))}
+    return [(v, unit[1] if unit else None, cur or _cell_currency(column, row)) for v, _, cur in out] \
+        + [(v, None, x) for v, _, cur in out if not cur for x in sorted(measures)]
+
+
+def _stated_currencies(n: dict, size: Decimal | None, amounts: list[tuple]) -> set:
+    """The currencies (None: not stated) of the amounts that n, written at a size, repeats or rounds.
+    A size of None on either side fits any; an amount written with no size fits the same digits."""
+    exact, rounded = set(), set()
+    for v, f, cur in amounts:
+        if size is None or f is None or f == size or (size == 1 and v == n["value"]):
+            scaled = v
+        else:
+            scaled = v * f / size
+        if scaled == n["value"]:
+            exact.add(cur)
+        elif _rounds_to(n, scaled):
+            rounded.add(cur)
+    return exact or rounded
+
+
+def _contradicts(said: str, stated: set) -> bool:
+    return bool(stated - {None}) and not stated & {said, UNCLEAR}
+
+
+def _currency_check(n: dict, text: str, *pools: list[tuple]) -> tuple[str | None, set]:
+    """(currency stated with n, the currencies of the first evidence that has this amount)."""
+    said = _said_currency(n, text)
+    if said is None:
+        return None, set()
+    u = _token_unit_scale(text, n)
+    return said, next((s for p in pools if (s := _stated_currencies(n, u[1] if u else Decimal(1), p))), set())
+
+
+def _currency_problem(n: dict, text: str, stated: set) -> str:
+    return f"{_with_unit(text, n)}, but the evidence gives this amount in {' and '.join(sorted(stated - {None}))}"
+
+
+def _unsaid_currency(n: dict, text: str, printed: list[tuple], cited: dict) -> str | None:
+    """The one currency the evidence gives an amount that the answer writes with a size and no currency ("9.6bn").
+    A chart's bare values take the currency of its caption ("Assets (£bn)"). None when the answer names one at all."""
+    u = _token_unit_scale(text, n)
+    if u is None or u[0] != "count" or _currencies_in(text):
+        return None
+    found = _stated_currencies(n, u[1], printed)
+    if not found - {None}:
+        found = {c for ch in cited.values() if "chart" in ch["meta"] and "caption" in ch["meta"]["chart"]
+                 and ("num", n["value"]) in number_keys(ch["text"]) for c in _signs_in(ch["meta"]["chart"]["caption"])
+                 if (s := unit_scale(D.find_unit([ch["meta"]["chart"]["caption"]])[1])) and s[1] == u[1]}
+    return found.pop() if len(found) == 1 and found <= _CURRENCIES else None
+
+
+# Words that say an amount is owed, lost or taken off, so it needs no minus of its own.
+_MINUS_SAID = re.compile(
+    r"\b(?:minus|negative|liabilit\w+|debts?|ow(?:e[sd]?|ing)|deficits?|loss(?:es)?|lost|shortfalls?|overspen[dt]\w*|outflows?|"
+    r"decreas\w+|declin\w+|fell|fall(?:s|en|ing)?|dropp?\w*|reduc\w+|lower|less|fewer|shrank|contracted|"
+    r"write-?(?:offs?|downs?)|excess)\b", re.I)
+_NET_OF_DEBTS = re.compile(r"\bassets?\s+(?:less|minus|net\s+of)\s+(?:\w+\s+){0,2}(?:liabilit\w+|debts?)", re.I)
+# Words that say an amount is there to have: a minus amount cannot be one. "Transfers to reserves" and
+# "surplus on disposals" are flows, which a report may print in brackets only because they are taken off.
+_PLUS_SAID = re.compile(
+    r"\b(?:net\s+assets?|net\s+worth|assets?\s+(?:less|minus|net\s+of)|(?<!to )(?<!from )(?:total\s+)?reserves|"
+    r"(?:total|taxpayers['\u2019]?|shareholders['\u2019]?|owners['\u2019]?)\s+equity|(?:surplus|profits?)\b(?!\)?\s+(?:on|from)\b))", re.I)
+# "Surplus/(deficit)", "(increase)/decrease": the name itself says what an amount in brackets is.
+_TWO_WAY = re.compile(r"\w\s*/\s*\(([^()]+)\)|\(([^()]+)\)\s*/\s*\w")
+_AGREES = re.compile(r"\W*(?:yes|correct|(?:that|this|it|the\s+\w+)\s+is\s+(?:indeed\s+)?(?:correct|right|true))\b", re.I)
+_SENTENCE_END = re.compile(r"(?<=[.!?])\s+|\n+")
+
+
+def _sentence_at(text: str, pos: int) -> str:
+    start = max((m.end() for m in _SENTENCE_END.finditer(text) if m.end() <= pos), default=0)
+    m = _SENTENCE_END.search(text, pos)
+    return text[start:m.start() if m else len(text)]
+
+
+_PART_END = re.compile(r"[,;]\s|\b(?:and|but|while|whereas)\b", re.I)
+
+
+def _own_part(text: str, n: dict, amounts: list[dict]) -> str:
+    """The part of n's sentence that is about n: from where the part of the amount before it ends to the first comma or
+    "and" after n. The last amount's part runs to the end of the sentence, the first one's from its start."""
+    sentence = _sentence_at(text, n["start"])
+    at = text.rfind(sentence, 0, n["start"] + len(sentence))
+    inside = [m for m in amounts if at <= m["start"] < at + len(sentence)]
+    i = inside.index(n)
+
+    def end(j: int) -> int:
+        if j == len(inside) - 1:
+            return at + len(sentence)
+        m = _PART_END.search(text, inside[j]["end"], inside[j + 1]["start"])
+        return m.start() if m else inside[j + 1]["start"]
+
+    return text[end(i - 1) if i else at:end(i)]
+
+
+def _column_kind(column: str) -> str:
+    """A column's name without its year or date: this year's and last year's column hold the same kind of amount."""
+    return " ".join(w for w in re.findall(r"[^\W\d_]+", column.lower()) if w != "restated" and not re.fullmatch(_MONTH, w))
+
+
+def _in_brackets(n: dict, text: str) -> bool:
+    """"(772)", "(£772)m" and "(£772m)", where the size stands inside the brackets."""
+    return "(" in n["raw"] and (")" in n["raw"] or text[n["end"]:n["end"] + 1] == ")")
+
+
+def lost_minus(answer: str, claims: list[dict], chunks: dict) -> list[tuple[str, str, str]]:
+    """(number as said, as printed, row) for each cell found for a claim that holds a minus amount the text states as a plus.
+    Brackets are also how a report prints what it takes off (costs, debts, income in a table of costs), so a
+    bracket counts only when the answer calls the amount something to have, when the name of the row or column says
+    what brackets mean, or when the row has a plus amount for another year.
+    An amount is judged by its own part of the sentence when that part names it, else by the whole sentence.
+    shortcut: English words only, and a part ends at the first "and" ("£7m of loans and debts and net assets of £5m" passes);
+    add words per language when reports in other languages come in."""
+    cells = [(r["cell"], parse_operand(r["cell"]["stored"] or "")) for r in claims
+             if "cell" in r and "stored" in r["cell"]]
+    plus = {v.normalize() for _, v in cells if v is not None and v > 0}
+    said = [n for n in numbers_in(mask_non_quantities(answer)[0]) if n["value"] is not None]
+    out = []
+    for cell, v in cells:
+        if v is None or v >= 0 or abs(v).normalize() in plus:
+            continue
+        row = chunks[cell["chunk_id"]]
+        unit = unit_scale(cell["unit"]) if "unit" in cell else None
+        same = [n for n in said if n["value"] == abs(v) or unit and _is_cell_in_full(n, answer, [abs(v)], unit)]
+        parts = [_own_part(answer, n, said) for n in same]
+        label = set(re.findall(r"[^\W\d_]{4,}", (cell["row_label"] or "").lower()))
+        named = [t for t in parts if _PLUS_SAID.search(t) or label and label <= set(re.findall(r"[^\W\d_]{4,}", t.lower()))]
+        around = parts if named else [_sentence_at(answer, n["start"]) for n in same]
+        names = [x or y for name in (cell["row_label"] or "", cell["column"]) for x, y in _TWO_WAY.findall(name)]
+        in_brackets = {w.lower() for name in names for w in re.findall(r"[^\W\d_]{4,}", name)}
+        if not same or any(n["neg"] or _in_brackets(n, answer) for n in same) or any(
+                _MINUS_SAID.search(t := _NET_OF_DEBTS.sub(" ", s)) or any(w in t.lower() for w in in_brackets) for s in around):
+            continue
+        other_years = [parse_operand(x["raw"] or "") for x in _cells(row) if _column_kind(x["column"]) == _column_kind(cell["column"])]
+        if "(" not in cell["stored"] or names or any(o is not None and o > 0 for o in other_years) \
+                or any(map(_PLUS_SAID.search, around)):
+            found = (_with_unit(answer, same[0]), cell["stored"], cell["row_label"])
+            if found not in out:
+                out.append(found)
+    return out
+
+
+def added_minus(answer: str, question: str, chunks: list[dict]) -> list[str]:
+    """Each amount the answer writes as a minus while the cited sources print it, and only as a plus.
+    "(£772m)" can be an aside, so brackets count only when the answer also writes a printed minus amount in brackets
+    and nowhere gives this amount without them.
+    shortcut: an amount said in another size than printed ("(£0.77bn)" for 772) is not found; compare units when that comes up."""
+    def key(n: dict) -> tuple:
+        return n["value"], n["suffix"] == "%"
+
+    plus, minus, in_words = set(), set(), {key(n) for n in numbers_in(question) if n["neg"] or n["value"] is not None and _in_brackets(n, question)}
+    for ch in chunks:
+        label = (ch["meta"]["row_label"] or "") if "row_label" in ch["meta"] else ""
+        for n in numbers_in(ch["text"]):
+            if n["value"] is not None:
+                (minus if n["neg"] or _in_brackets(n, ch["text"]) else
+                 in_words if _MINUS_SAID.search(f"{label} {_whole_sentence(ch['text'], n['start'])}") else plus).add(key(n))
+    said = [n for n in numbers_in(mask_non_quantities(answer)[0]) if n["value"] is not None]
+    # a bare "(2)" is a list or note number
+    bracketed = [n for n in said if _in_brackets(n, answer) and not re.fullmatch(r"\(\d{1,2}\)", n["raw"])]
+    plain = {key(n) for n in said if not n["neg"] and not _in_brackets(n, answer)}
+    # "((2))" and "(-2)": there the outer brackets are punctuation, and so are the others in this answer
+    as_minus = any(key(n) in minus and not re.search(r"[-−–]", n["raw"]) and not (")" in n["raw"] and answer[n["end"]:n["end"] + 1] == ")")
+                   for n in bracketed)
+    bracketed = [n for n in bracketed if key(n) not in plain] if as_minus else []
+    signed = [n for n in said if re.match(r"[-−–](?=\S)|[£$€¥₹]\s?[-−]", n["raw"])]
+    return _dedup_strs([_with_unit(answer, n) + ")" * (n in bracketed and ")" not in n["raw"])
+                        for n in bracketed + signed if key(n) in plus - minus - in_words])
+
+
+_NAMED_BY_NUMBER = re.compile(r"\b(articles?|levels?|tiers?|stages?|phases?|tranches?|grades?|clauses?|schedules?|chapters?|annex(?:es)?|"
+                              r"regulations?|categor(?:y|ies)|class(?:es)?|bands?|zones?|groups?|types?)\s+$", re.I)
+
+
+def _is_name_in_report(n: dict, text: str, ctx: _Ctx) -> bool:
+    """The number is part of a name ("Level 3", "Article 142") that the report prints: no amount, so no quote has to hold it."""
+    m = _NAMED_BY_NUMBER.search(text[:n["start"] + len(n["raw"]) - len(n["raw"].lstrip("-−–( "))])
+    if m is None or n["neg"] or not n["raw"].isdigit():
+        return False
+    name = re.compile(rf"\b{re.escape(m.group(1).rstrip('s'))}\w{{0,2}}\s+{n['raw']}\b(?![.,]\d)", re.I)
+    return any(name.search(c["text"] or "") for c in ctx.pack.chunks.values())
+
+
+def _is_page_count(n: dict, text: str, chunks: list[dict]) -> bool:
+    """n is written as the page count of one of these chunks' attachment ("page 12 of 12", "a 12-page report")."""
+    return any(A.page_count(ch) == n["value"] for ch in chunks) and (
+        re.match(r"[\s-]*(?:(?:physical|pdf)\s+)?pages?\b", text[n["end"]:], re.I) is not None
+        or re.search(r"\bpages?\s*\(?\d+\)?\s*(?:of|/)\s*$", text[:n["start"]], re.I) is not None)
 
 
 def check_claim(cl: dict, ctx: _Ctx, computed: list) -> dict:
@@ -1157,7 +1669,12 @@ def check_claim(cl: dict, ctx: _Ctx, computed: list) -> dict:
     vt = cl["value_type"] if "value_type" in cl and cl["value_type"] in A.VALUE_TYPES else (
         "number" if value else "none")
     qp: list[str] = []                       # quote problems (forgiven by a verified cell)
-    if not norm_quote(q) and vt == "page":
+    several = _several_values(value) if vt in ("number", "text") else []
+    own_notes = "\n".join(ch["meta"]["quality_issues"]) if ch is not None and "quality_issues" in ch["meta"] else ""
+    from_notes = bool(own_notes and norm_quote(q)) and not quote_in(q, src) and quote_in(q, own_notes)
+    if from_notes:
+        rec["notes"].append("the quote is the finding of our own check of this table, not words of the document")
+    elif not norm_quote(q) and vt == "page":
         pass                                 # a page claim is checked on page metadata; no quote needed
     elif not norm_quote(q):
         qp.append("quote missing")
@@ -1191,6 +1708,11 @@ def check_claim(cl: dict, ctx: _Ctx, computed: list) -> dict:
                 p.append(f"value {value!r} is typed as a date but is not a date")
             elif norm_quote(value).casefold() not in nq:
                 qp.append(f"date {value!r} is not in the quote")
+        elif several:
+            for x in several:
+                vq = [n for n in numbers_in(norm_quote(join_spaced(x))) if n["value"] is not None]
+                if vq and not _number_supported(vq[0], qkeys, qvals, []):
+                    qp.append(f"value {x!r} is not in the quote")
         elif vt == "text":
             # B6: a value spanning fragments joins them with "…", fragments in order in the quote
             if norm_quote(value).casefold() not in nq and not quote_in(value.casefold(), q.casefold()):
@@ -1210,6 +1732,17 @@ def check_claim(cl: dict, ctx: _Ctx, computed: list) -> dict:
         vt in ("number", "none")
         or (vt == "text" and (is_dash(value) or bool(cl["row_label"].strip()) or bool(cl["column_header"].strip())))
     )
+    if run_cell and (from_notes or several):
+        run_cell = False
+        if not from_notes:
+            p += _check_several(cl, ch, ctx, several)
+            rec["notes"].append("several values of the table at once: each is in the quote and in a named row; the columns were only checked by year")
+    if run_cell and vt == "text" and not qp and not _quantities(cl["text"]) and _names_its_row(cl, ch, ctx, value):
+        run_cell = False                     # 'the table has a row X', with the heading of the name column: no cell to find
+        rec["notes"].append(f"names the row {value!r} of the table; no value of it is claimed")
+    if run_cell and (not (cl["row_label"].strip() and cl["column_header"].strip()) or "header unknown" in cl["column_header"]) and not qp and _is_sentence_of_row(q, value, ch, ctx):
+        run_cell = False
+        rec["notes"].append("the quote is a sentence that the table holds as the name of a row: checked as text")
     if run_cell:
         vraw = value
         if not vraw:
@@ -1244,7 +1777,12 @@ def check_claim(cl: dict, ctx: _Ctx, computed: list) -> dict:
     # numbers the claim states must be in its own quote (or the checked cell,
     # or a Python result); every number of the quote counts
     stated = norm_quote(join_spaced(cl["text"]))
-    for n in _quantities(cl["text"]):
+    beside = {(norm_label(x["column"]), n["value"]) for x in _cells(ctx.pack.chunks[rec["cell"]["chunk_id"]])
+              for n in numbers_in(norm_quote(x["raw"] or ""))} if cell_ok else set()
+    shown = W.worked_out(mask_non_quantities(stated)[0], lambda n: _number_supported(n, qkeys, qvals, computed))
+    for n in _quantities(stated):
+        if n["start"] in shown or _is_name_in_report(n, stated, ctx):
+            continue
         if unit is not None and _is_cell_in_full(n, stated, stored, unit):
             if n["value"] not in stored:
                 rec["notes"].append(f"{n['raw']} is the stored cell {rec['cell']['stored']} in {unit[2]}")
@@ -1252,8 +1790,25 @@ def check_claim(cl: dict, ctx: _Ctx, computed: list) -> dict:
         if unit is not None and n["value"] in stored and _said_in(n, stated, unit) == "other":
             p.append(f"the claim states {_with_unit(stated, n)}, but the cell {rec['cell']['stored']} is in {unit[2]}")
             continue
-        if not _number_supported(n, qkeys, qvals, computed):
-            p.append(f"the claim states {n['raw']}, which is not in its quote")
+        if any(v == n["value"] and col and norm_label(stated[:n["start"]]).endswith(col) for col, v in beside):
+            continue                         # "previously reported 90, adjustment 5": another column of the checked row, by its name
+        if not _number_supported(n, qkeys, qvals, computed) and not _is_page_count(n, stated, [ch] if ch else []):
+            p.append(f"the claim states {n['raw']}{NOT_IN_QUOTE}")
+    # a stated currency against the one its evidence states: the checked cell, else the quote, else the cited item
+    cell_pool = _cell_amounts(rec["cell"]["stored"], rec["cell"]["column"], ctx.pack.chunks[rec["cell"]["chunk_id"]]) \
+        if cell_ok else []
+    quote_pool = [x for x in _text_amounts(q) if x[2]] if not qp else []
+    done = set()
+    for t in (norm_quote(join_spaced(value)) if vt != "page" else "", stated):
+        for n in _quantities(t):
+            said, found = _currency_check(n, t, cell_pool, quote_pool, ctx.amounts(c), ctx.computed)
+            if said is None or (n["value"], said) in done:
+                continue
+            done.add((n["value"], said))
+            if _contradicts(said, found):
+                p.append(f"{WRONG_CURRENCY}: the claim states {_currency_problem(n, t, found)}")
+            elif found - {None} != {said} and said not in _MEASURES:
+                rec["notes"].append(f"currency of {n['raw']} not checked: the evidence does not state one for sure")
     # attribution of email text (A5)
     if c in ctx.msgs:
         m = ctx.msgs[c]
@@ -1313,6 +1868,18 @@ def unit_in_answer(unit: str, answer: str) -> bool:
     return re.search(cur + r"\s?[-−(]*\d[\d,.]*\)?\s?" + scale + r"(?![a-z0-9])", spaced) is not None
 
 
+def _wrong_calculation(rec: dict) -> bool:
+    """The model chooses which number of a difference comes first, so there only the size can be wrong."""
+    stated = parse_operand(rec["model_result"])
+    if rec["python_result_exact"] is None or stated is None:
+        return False
+    if rec["operation"] != "difference":
+        return rec["matches_model"] is False or rec["sign_differs"]
+    exact = abs(Decimal(rec["python_result_exact"]))
+    q = Decimal(1).scaleb(-_places_of(rec["model_result"]))
+    return abs(stated) not in (exact.quantize(q, rounding=ROUND_HALF_EVEN), exact.quantize(q, rounding=ROUND_HALF_UP))
+
+
 def check_constraint(k: dict, e: dict, a: dict, cited: dict, sign_flags: list[str]) -> tuple[str, list[str], list[str]]:
     """B5: a constraint ask needs no claim. Python checks what it can:
     a unit constraint (the unit of every cited table appears in the answer),
@@ -1336,7 +1903,7 @@ def check_constraint(k: dict, e: dict, a: dict, cited: dict, sign_flags: list[st
         checked = True
         problems += [f"constraint: {f}" for f in sign_flags]
     if not checked:
-        notes.append("constraint: not checked by Python (followed as the model states)")
+        notes.append(NOTE_RULE_NOT_CHECKED)
     status = e["status"]
     if problems and status == "supported":
         status = "partly"
@@ -1349,7 +1916,7 @@ def _claim_matches_clean_calc(r: dict, clean_calcs: list[dict]) -> dict | None:
     if not clean_calcs:
         return None
     for pr in r["problems"]:
-        if ("not an id in the prompt" in pr or "attributed to the message" in pr
+        if ("not an id in the prompt" in pr or pr.startswith(WRONG_CURRENCY) or "attributed to the message" in pr
                 or "sender" in pr or "date" in pr or FLAG_DASH in pr):
             return None
     cl = r["claim"]
@@ -1372,6 +1939,57 @@ def _claim_matches_clean_calc(r: dict, clean_calcs: list[dict]) -> dict | None:
         if ("num", n["value"]) == ("num", abs(res_d).normalize()) or _rounds_to(n, res_d):
             return cc
     return None
+
+
+_COLUMN_JOINERS = frozenset({"and", "to", "from", "vs", "versus", "against", "less", "minus", "with"})
+
+
+def _names_calc_columns(r: dict, ctx: _Ctx, clean_calcs: list[dict]) -> bool:
+    """A claim that states no number and names several columns in one field ("2031 / 2030") says which cells a
+    calculation used. True when these columns, no more and no fewer, hold the calculation's amounts in the named row."""
+    cl = r["claim"]
+    if "cell" not in r or not r["problems"] or not all(NOT_A_COLUMN in p for p in r["problems"]) \
+            or cl["value"].strip() or _quantities(cl["text"]):
+        return False
+    cite = cl["citation"].strip()
+    operands = [o for c in clean_calcs for o in c["operands"] if o["chunk"] == cite]
+    row = next(x for x in ctx.table_rows(ctx.chunk_of(cite)) if x["chunk_id"] == r["cell"]["chunk_id"])
+    left, named = f" {norm_label(cl['column_header'])} ", []
+    for x in sorted(_cells(row), key=lambda x: -len(norm_label(x["column"]))):      # "2031 Group" before "2031"
+        name = norm_label(x["column"])
+        if name and f" {name} " in left:
+            left = left.replace(f" {name} ", " | ", 1)
+            named.append(parse_operand(x["raw"] or ""))
+    if len(named) < 2 or not set(left.replace("|", " ").split()) <= _COLUMN_JOINERS:
+        return False
+    used = {parse_operand(o["value"]) for o in operands}
+    return None not in named and None not in used and used == set(named)
+
+
+def _accept_cited_numbers(asks: list[dict], ctx: _Ctx, calcs: list[dict], all_clean: bool, clean_calcs: list[dict]) -> None:
+    """A claim refused only because its one quote does not hold all its numbers is accepted when each of them is
+    the stored cell its words name (see claimcheck.cells_prove). A calculation ask also needs every calculation right."""
+    cited = {r["claim"]["citation"].strip() for k in asks for r in k["claims"] if r["verified"]}
+    cited |= {o["chunk"] for c in clean_calcs for o in c["operands"]}
+    for k in asks:
+        for r in k["claims"]:
+            if r["verified"] or "cell" not in r or "column" not in r["cell"] or "dash_cell" in r \
+                    or not all(p.endswith(NOT_IN_QUOTE) for p in r["problems"]) or (_is_calc_ask(k) and not all_clean):
+                continue
+            rows = {x["chunk_id"] for c in cited | {r["claim"]["citation"].strip()} if (ch := ctx.chunk_of(c)) is not None
+                    for x in ctx.table_rows(ch)}
+            if CC.cells_prove(r, ctx, rows, clean_calcs):
+                r["notes"] += r["problems"] + ["accepted: every number is the stored cell its words name"
+                                               + (", and the calculation was done again" if clean_calcs else "")]
+                r["problems"], r["verified"], r["several"] = [], True, True
+        good = [r["verified"] for r in k["claims"]]
+        if k["kind"] != "constraint" and k["model_status"] == "supported" and k["status"] != "supported" and good and all(good):
+            k["status"] = "supported"
+            k["problems"] = [p for p in k["problems"] if not p.startswith("status ")]
+        elif k["kind"] != "constraint" and k["status"] == "not_supported" and k["model_status"] in ("supported", "partly") and any(good):
+            k["status"] = "partly"
+            k["problems"] = [p for p in k["problems"] if not p.startswith("status ")] + (
+                ["status supported downgraded to partly"] if k["model_status"] == "supported" else [])
 
 
 def check_asks(a: dict, q: dict, ctx: _Ctx, computed: list, cited: dict | None = None,
@@ -1402,6 +2020,11 @@ def check_asks(a: dict, q: dict, ctx: _Ctx, computed: list, cited: dict | None =
         if not c["problems"] and c["matches_model"] is True and c["python_result_exact"] is not None
         and not (c["sign_differs"] if "sign_differs" in c else False)
     ]
+    facts_no_claim = bool(a["status"] == "abstain" and a["answer"] and not any(e["claims"] for e in given.values())
+                          and CC.states_facts(a["answer"], q["quote"], [ctx.text_of(x) for x in sorted(ctx.in_prompt)
+                                                                        if ctx.chunk_of(x) is not None]))
+    if facts_no_claim:                       # not shown: nothing of it was checked
+        a["model_answer_withheld"], a["answer"] = a["answer"], ""
     out = []
     for k in A.asks_of(q):
         rec = {"ask_id": k["ask_id"], "ask": k["ask"], "quote": k["quote"], "kind": A.ask_kind(k),
@@ -1435,8 +2058,14 @@ def check_asks(a: dict, q: dict, ctx: _Ctx, computed: list, cited: dict | None =
                         if matched_cc is not None:
                             r["notes"].extend(r["problems"])
                             r["notes"].append("accepted via verified calculations[] (derived value)")
-                            r["problems"] = []
-                            r["verified"] = True
+                        elif all_calcs_clean and _names_calc_columns(r, ctx, clean_calcs):
+                            r["notes"].extend(r["problems"])
+                            r["notes"].append("accepted: the named columns hold the amounts of the verified calculation")
+                        else:
+                            continue
+                        r["problems"], r["verified"] = [], True
+                        if "cell" in r and "stored" not in r["cell"]:
+                            del r["cell"]                   # a row without one column is no cell
             ok = sum(1 for r in rec["claims"] if r["verified"])
             bad = len(rec["claims"]) - ok
             if not rec["claims"] and _is_calc_ask(k) and all_calcs_clean:
@@ -1453,12 +2082,16 @@ def check_asks(a: dict, q: dict, ctx: _Ctx, computed: list, cited: dict | None =
                     rec["problems"].append(PROBLEM_NO_EVIDENCE)
             if rec["status"] != e["status"]:
                 rec["problems"].append(f"status {e['status']} downgraded to {rec['status']}")
+        if facts_no_claim:
+            rec["problems"].append(PROBLEM_FACTS_NO_CLAIM)
+        out.append(rec)
+    _accept_cited_numbers(out, ctx, calc_list, all_calcs_clean, clean_calcs)
+    for k, rec in zip(A.asks_of(q), out):
         for i, r in enumerate(rec["claims"]):
             for pr in r["problems"] + [n for n in r["notes"] if n.startswith(NOTE_REPEATED_COLUMN)]:
                 flags.append(f"ask {k['ask_id']} claim {i + 1}: {pr}")
         for pr in rec["problems"]:
             flags.append(f"ask {k['ask_id']}: {pr}")
-        out.append(rec)
     return out, flags
 
 
@@ -1507,6 +2140,10 @@ def check_conflicts(a: dict, ctx: _Ctx) -> tuple[list[dict], list[str], list[str
             vals[side] = vq[0]
             if ("num", vq[0]["value"]) not in {("num", n["value"]) for n in _quantities(q)}:
                 probs.append(f"side {side}: value {v!r} is not in its quote")
+            t = norm_quote(join_spaced(v))
+            said, found = _currency_check(vq[0], t, [x for x in _text_amounts(q) if x[2]], ctx.amounts(c))
+            if said is not None and _contradicts(said, found):
+                probs.append(f"side {side}: {WRONG_CURRENCY}: {_currency_problem(vq[0], t, found)}")
             if ("num", vq[0]["value"]) not in ans_keys:
                 probs.append(f"side {side}: value {v!r} is not reported in the answer text")
             if c not in cites:
@@ -1673,8 +2310,7 @@ def _same_table(a_ch: dict | None, b_ch: dict | None) -> bool:
     if a_ch["chunk_id"] == b_ch["chunk_id"]:
         return True
     am, bm = a_ch["meta"], b_ch["meta"]
-    at = am["table_chunk_id"] if "table_chunk_id" in am else (a_ch["chunk_id"] if a_ch["kind"] == "table" else None)
-    bt = bm["table_chunk_id"] if "table_chunk_id" in bm else (b_ch["chunk_id"] if b_ch["kind"] == "table" else None)
+    at, bt = (D.table_id(c) if c["kind"] == "table" or "table_chunk_id" in c["meta"] else None for c in (a_ch, b_ch))
     if at and bt and at == bt:
         return True
     ak = am["table_key"] if "table_key" in am else None
@@ -1698,6 +2334,56 @@ def _named_alike(src_ctx: str, other_ctx: str) -> bool:
     """A conflict is confirmed only when the words next to both values name the
     same measure (at least two subject words in common)."""
     return len(_subject_words(src_ctx) & _subject_words(other_ctx)) >= 2
+
+
+_BRACKETED = re.compile(r"/?\s*\([^()]*\)")
+_MONTH_WORD = re.compile(r"\b(?:january|february|march|april|may|june|july|august|september|october|november|december)\b", re.I)
+_BODY = re.compile(r"\b[A-Z](?:&?[A-Z])+\b")
+_WRAP = r"\n(?=\s*[a-z(£$€\d])"       # a line that goes on in small letters, a number or a bracket is the same sentence
+_PER = re.compile(r"\bper\s+(?!cent\b|annum\b|year\b)([a-z]{3,4})")     # 'per capita', 'per visitor': another measure
+
+
+def _name_stems(text: str) -> set[str]:
+    """The words of a measure's name without endings, dates and a bracketed opposite: 'Net benefit asset/(Liability)' is
+    'net benefit assets'."""
+    return {w[:5] for w in _subject_words(_MONTH_WORD.sub(" ", _BRACKETED.sub(" ", text or "")))}
+
+
+def _bodies(*texts) -> set[str]:
+    """The bodies and schemes named by their short names ('NRAM', 'B&B')."""
+    return {w for t in texts for w in _BODY.findall(t or "") if w not in _ACRONYM_SKIP}
+
+
+def _same_name(a: str, b: str, prose: bool) -> bool:
+    """Two printed names of one measure may differ a little; a sentence says more than the name, so there one name has
+    to be in the other."""
+    x, y = _name_stems(a), _name_stems(b)
+    if prose:
+        return min(len(x), len(y)) >= 2 and (x <= y or y <= x)
+    return bool(x | y) and len(x & y) >= 0.75 * len(x | y)
+
+
+def _clause_before(text: str, start: int, end: int) -> str:
+    """The words a number in a sentence belongs to: back to the number, sentence or line before it, else those after it."""
+    prev = [n["end"] for n in numbers_in(mask_non_quantities(text[:start])[0])]
+    lead = re.split(r"[.;!?](?=\s)|\n", text[max(prev, default=0):start])[-1]
+    if len(_name_stems(lead)) < 2 and (opened := text[:start].rfind("(")) > text[:start].rfind(")"):
+        return _clause_before(text, opened, opened)   # 'Profit in 2030 (900, 2031 950)': the name stands before the bracket
+    return lead if len(_name_stems(lead)) >= 2 else lead + " " + re.split(r"[.;!?](?=\s|$)|\n|\d", text[end:])[0]
+
+
+def _whole_sentence(text: str, at: int) -> str:
+    """The sentence around a position, which may go on over several lines."""
+    line = _WRAP.replace("(?=", "(?!")
+    lead = re.split(rf"[.;!?](?=\s)|{line}", text[:at])[-1]
+    if lead.lstrip().startswith("(") and lead != text[:at]:       # a sentence in brackets goes with the one before it
+        lead = re.split(rf"[.;!?](?=\s)|{line}", text[:at - len(lead)].rstrip(" .\n"))[-1] + " " + lead
+    return lead + re.split(rf"[.;!?](?=\s|$)|{line}", text[at:])[0]
+
+
+def _headings(ch: dict | None) -> list[str]:
+    m = ch["meta"] if ch is not None else {}
+    return [str(x) for x in [*((m["heading_chain"] if "heading_chain" in m else None) or []), m["title"] if "title" in m else None] if x]
 
 
 def _confirmed(u1, u2, p1: set, p2: set) -> bool:
@@ -1756,7 +2442,7 @@ def unreported_conflicts(a: dict, ctx: _Ctx) -> list[str]:
 
     for k in a["asks"] if "asks" in a else []:
         for r in k["claims"]:
-            if not r["verified"]:
+            if not r["verified"] or "several" in r:      # a sentence of several cells names no one measure
                 continue
             cl = r["claim"]
             src_label = cl["citation"].strip()
@@ -1764,6 +2450,9 @@ def unreported_conflicts(a: dict, ctx: _Ctx) -> list[str]:
             src_unit = unit_scale(_unit_of(src_ch)) if src_ch is not None else None
             q_raw = norm_quote(cl["quote"])
             q_masked = mask_non_quantities(q_raw)[0]
+            src_full = norm_quote(ctx.text_of(src_label) or "")
+            # a quote may leave out whose amount it is: read it where it stands, if it stands there once
+            said_in, said_at = (src_full, src_full.index(q_raw)) if q_raw and src_full.count(q_raw) == 1 else (q_raw, 0)
 
             # Path A: prose lead-words match (preserved & enhanced with masking + scale normalization)
             if _is_prose_item(src_ch):
@@ -1801,7 +2490,8 @@ def unreported_conflicts(a: dict, ctx: _Ctx) -> list[str]:
                                 continue
                             src_ctx = _window(q_raw, n["start"], n["end"])
                             other_ctx = _window(other_norm, m.start("v"), m.end("v"))
-                            if _not_comparable(src_ctx, other_ctx):
+                            if _not_comparable(src_ctx, other_ctx) or _bodies(_whole_sentence(said_in, said_at + n["start"])) \
+                                    != _bodies(_whole_sentence(other_norm, m.start("v"))):
                                 continue
                             key = (src_label, n["value"], other_lab, o["value"])
                             if key in seen:
@@ -1868,6 +2558,29 @@ def unreported_conflicts(a: dict, ctx: _Ctx) -> list[str]:
                                            _printed_unit(x["raw"], x["column"], row["meta"]["row_label"] or "", row), "",
                                            (numbers_in(norm_quote(x["raw"])) or [None])[0], c_tok) == (True, True)
                     for x in _cells(row))
+            # the row the value is from: the cited row's, or the checked cell's when a whole table is cited
+            src_row = (src_ch["meta"]["row_label"] or "") if src_ch is not None and src_ch["kind"] == "table_row" else \
+                (r["cell"]["row_label"] or "") if "cell" in r else None
+            # what the value is: its name, column and body; a sentence names all three itself
+            in_table = src_row is not None
+            src_at = (q_hit[0]["start"], q_hit[0]["end"]) if q_hit else (len(q_raw), len(q_raw))
+            src_name = src_row if in_table else _clause_before(q_raw, *src_at)
+            if not in_table and len(_name_stems(src_name)) < 2:      # 'the figure was 900': the claim says which figure
+                src_name = next((_clause_before(cl["text"], n["start"], n["end"]) for n in numbers_in(cl["text"] or "")
+                                 if n["value"] == abs(c_val).normalize()), src_name)
+            src_col = (r["cell"]["column"] if "cell" in r and "column" in r["cell"] else cl["column_header"] or "") if in_table else ""
+            src_said = _whole_sentence(q_raw, src_at[0]) if not in_table else ""
+            src_bodies = _bodies(src_row, src_col, *_headings(src_ch)) if in_table else _bodies(src_said)
+            # the source names an owner the quote leaves out: what the amount may be compared with is not known
+            owner_left_out = not in_table and not src_bodies and _bodies(_whole_sentence(said_in, said_at + src_at[0]))
+
+            def same_thing(name: str, col: str, bodies: set, other_table: bool) -> bool:
+                if owner_left_out or not _same_name(src_name, name, not (in_table and other_table)) or bodies != src_bodies \
+                        or set(_PER.findall(f"{src_name} {src_col}".casefold())) != set(_PER.findall(f"{name} {col}".casefold())):
+                    return False
+                if in_table and other_table:
+                    return _name_stems(src_col) == _name_stems(col)
+                return _name_stems(src_col or col) <= _name_stems(f"{src_said} {name}")
             rows_shown = [ch for _, ch, _, _ in candidates if ch is not None and ch["kind"] == "table_row"]
 
             for other_lab, other_ch, other_txt, other_in_prompt in candidates:
@@ -1878,6 +2591,9 @@ def unreported_conflicts(a: dict, ctx: _Ctx) -> list[str]:
                 if (src_ch is not None and src_ch["kind"] in ("table", "table_row") and other_ch["kind"] in ("table", "table_row")
                         and D.covers_group(src_ch, ctx.group_tables) != D.covers_group(other_ch, ctx.group_tables)):
                     continue             # the group's figure beside the organisation's own: both are right
+                if (src_ch is not None and "measure" in src_ch["meta"] and "measure" in other_ch["meta"]
+                        and norm_label(src_ch["meta"]["measure"]) != norm_label(other_ch["meta"]["measure"])):
+                    continue             # two figures printed under their own names: two measures
                 src_chart_root = _chart_root_id(src_ch)
                 if src_chart_root is not None and src_chart_root == _chart_root_id(other_ch):
                     continue
@@ -1929,7 +2645,8 @@ def unreported_conflicts(a: dict, ctx: _Ctx) -> list[str]:
                         if not compat or eq:
                             continue
                         other_ctx = " ".join([r_lbl, cell["column"]] + [str(x) for x in heads])
-                        if _not_comparable(src_ctx, other_ctx):
+                        if _not_comparable(src_ctx, other_ctx) or not same_thing(
+                                r_lbl, cell["column"], _bodies(r_lbl, cell["column"], *_headings(other_ch)), True):
                             continue
                         key = (src_label, abs(c_val).normalize(), other_lab, abs(ov).normalize())
                         if key in seen:
@@ -1937,8 +2654,8 @@ def unreported_conflicts(a: dict, ctx: _Ctx) -> list[str]:
                         seen.add(key)
                         confirmed = _confirmed(c_unit, o_unit, c_periods, cell_periods) \
                             and _named_alike(src_ctx, other_ctx)
-                        if src_ch is not None and src_ch["kind"] == "table_row":       # two rows: the same printed name
-                            confirmed = confirmed and _subject_words(src_ch["meta"]["row_label"] or "") == r_words
+                        if src_row is not None:       # two rows: the same printed name
+                            confirmed = confirmed and _subject_words(src_row) == r_words
                         flags.append(f"{FLAG_UNREPORTED_CONFLICT}: {src_label} gives {cl['value'] or c_val}, "
                                      f"{other_lab} ({A.clean(r_lbl)} / {cell['column']}) gives {cell['raw']}"
                                      + (f" {CONFIRMED_CONFLICT}" if confirmed else ""))
@@ -1949,8 +2666,12 @@ def unreported_conflicts(a: dict, ctx: _Ctx) -> list[str]:
                         hdr_ctx = str(other_ch["meta"]["chart"]["caption"])
                     hdr_periods = _period_tokens(hdr_ctx)
                     hdr_acros = _acronyms(hdr_ctx)
-                    for raw_line in other_txt.splitlines():
-                        line = norm_quote(raw_line)
+                    lines = [norm_quote(x) for x in other_txt.splitlines()]
+                    whole, at = "\n".join(lines), 0
+                    if other_ch["kind"] == "paragraph":      # its name and owner may stand on the line above
+                        whole = re.sub(_WRAP, " ", whole)
+                    for line, raw_line in zip(lines, other_txt.splitlines()):
+                        start, at = at, at + len(line) + 1
                         line_masked = mask_non_quantities(line)[0]
                         # a caption names the whole chart, not each value on it: the measure comes from the line
                         l_words = _subject_words(line_masked)
@@ -1978,7 +2699,9 @@ def unreported_conflicts(a: dict, ctx: _Ctx) -> list[str]:
                             if not compat or eq:
                                 continue
                             o_ctx = _window(line, o["start"], o["end"])
-                            if _not_comparable(src_ctx, o_ctx + " " + hdr_ctx):
+                            if _not_comparable(src_ctx, o_ctx + " " + hdr_ctx) or not same_thing(
+                                    _clause_before(whole, start + o["start"], start + o["end"]), "",
+                                    _bodies(_whole_sentence(whole, start + o["start"]), hdr_ctx), False):
                                 continue
                             key = (src_label, abs(c_val).normalize(), other_lab, o["value"])
                             if key in seen:
@@ -2047,6 +2770,7 @@ def verify_answers(obj: dict, pack: A.Pack, prompt: str, *, reduced: set, fallba
             out.append(_abstain(q, ["no answer returned for this question: abstain"], reduced, fallback))
             continue
         a = dict(by_q[q["qid"]])
+        a["answer"] = html.unescape(a["answer"])         # some models write "&pound;65", which no reader and no check knows as money
         a["model_status"] = a["status"]
         a["answer_model_text"] = a["answer"]
         # 2. citations
@@ -2092,30 +2816,47 @@ def verify_answers(obj: dict, pack: A.Pack, prompt: str, *, reduced: set, fallba
         # 4. calculations
         calcs = []
         computed_exact: list[Decimal] = []
+        amounts = {c: ctx.amounts(c) for c in cites}
+        as_printed = {(n["value"], n["neg"]) for ch in cited_chunks.values() if ch is not None for n in numbers_in(ch["text"])}
         for k, calc in enumerate(a["calculations"]):
-            rec = compute_spec(calc, cites, cited_chunks)
+            rec = compute_spec(calc, cites, cited_chunks, amounts)
             rec["sign_differs"] = False
             for p in rec["problems"]:
                 flags.append(f"calculation {k + 1}: {p}")
             if rec["python_result_exact"] is not None:
                 r = Decimal(rec["python_result_exact"])
                 computed_exact.append(r)
+                cu = unit_scale(rec["unit"])
+                ctx.computed.append((abs(r), cu[1] if cu else None, rec["currency"] if "currency" in rec else
+                                     next(iter(s)) if len(s := _currencies_in(rec["unit"])) == 1 else None))
                 if rec["matches_model"] is False:
                     flags.append(f"calculation {k + 1}: model result {calc['result']!r} differs from "
                                  f"Python {rec['python_result']}; Python's result is shown")
                 masked = mask_non_quantities(a["answer"])[0]
+                percent = "%" in (rec["unit"] or "") or "percent" in calc["operation"]
+                other_sign, best = [], 0
                 for n in numbers_in(masked):
-                    if n["value"] is None:
+                    if n["value"] is None or percent != ("%" in (n["suffix"] or "") or masked[n["end"]:].lstrip().startswith("per")):
                         continue
-                    if r < 0 and not n["neg"] and states_decrease_before(masked, n["start"]):
-                        continue                    # "a decrease of 92" agrees with -92
+                    if n["value"] >= 10 and (n["value"], n["neg"]) in as_printed:
+                        continue                    # the source itself prints it with this sign
                     places = _places_of(n["num_raw"])
                     q_dec = Decimal(1).scaleb(-places)
-                    if (abs(r).quantize(q_dec, rounding=ROUND_HALF_EVEN) == n["value"]
-                            or abs(r).quantize(q_dec, rounding=ROUND_HALF_UP) == n["value"]) \
-                            and r != 0 and n["neg"] != (r < 0):
+                    if r == 0 or n["value"] not in (abs(r).quantize(q_dec, rounding=ROUND_HALF_EVEN), abs(r).quantize(q_dec, rounding=ROUND_HALF_UP)):
+                        continue
+                    best = max(best, places)
+                    if n["raw"][0] in "-−–" and _AFTER_AMOUNT.search(masked[:n["start"]]):
+                        continue                    # "£90m − £20m" takes away, it is no minus amount
+                    if r < 0 and not n["neg"] and states_decrease_before(masked, n["start"]):
+                        continue                    # "a decrease of 92" agrees with -92
+                    if r < 0 and n["raw"].startswith("(") and _UNIT_THEN_BRACKET.match(masked, n["end"]):
+                        continue                    # "(£92m)": the unit stands inside the minus brackets
+                    if n["neg"] != (r < 0):
+                        other_sign.append((places, n["raw"]))
+                for places, raw in other_sign:
+                    if places == best:        # "1%" is not the same amount when "0.91%" stands there too
                         rec["sign_differs"] = True
-                        flags.append(f"calculation {k + 1}: the answer text writes {n['raw']} but Python's "
+                        flags.append(f"calculation {k + 1}: the answer text writes {raw} but Python's "
                                      f"result is {rec['python_result']} (sign differs)")
             calcs.append(rec)
         a["calculations"] = calcs
@@ -2124,6 +2865,25 @@ def verify_answers(obj: dict, pack: A.Pack, prompt: str, *, reduced: set, fallba
         a["asks"], ask_flags = check_asks(a, q, ctx, computed_exact, cited_chunks,
                                           [f for f in flags if "(sign differs)" in f], calcs=calcs)
         flags += ask_flags
+        # 3d. a list whose members are all real may still hold a wrong one or miss one
+        sums = [c["operands"] for c in calcs if c["operation"] == "sum"]
+        for aid, wrong in CP.list_problems(a["asks"], a["answer"], q["quote"], ctx, sums) if a["status"] != "abstain" else []:
+            flags.append(f"{FLAG_LIST}: {aid}: {wrong}")
+            k = next(k for k in a["asks"] if k["ask_id"] == aid)
+            if k["status"] == "supported":
+                k["status"] = "partly"
+        # 3e. what the text tells the reader: discrepancies, parts it skips, whose figure it gives
+        gap_notes, says_none, owners, skipped = [], False, [], []
+        if a["status"] != "abstain":
+            gap_ask, gap_notes, says_none = T.gaps(a["asks"], a["answer"], pack.chunks.values(),
+                                                   [c for c in cited_chunks.values() if c is not None])
+            skipped = T.left_out(a["asks"], a["answer"], q["quote"])
+            owners = T.unnamed_owner(a["asks"], a["answer"], q["quote"], ctx.chunk_of, pack.chunks)
+            flags += [f"{FLAG_GAP}: {gap_ask}: {x}" for x in gap_notes] + [f"{FLAG_LEFT_OUT}: {x}" for x in skipped]
+            flags += [f"{FLAG_OWNER}: {n} is from a section about {who} (page {page})" for n, who, page in owners]
+            for k in a["asks"]:
+                if k["status"] == "supported" and (k["ask_id"] in skipped or gap_notes and k["ask_id"] == gap_ask):
+                    k["status"] = "partly"
         a["conflicts"], conf_flags, _ = check_conflicts(a, ctx)
         flags += conf_flags
         unreported = unreported_conflicts(a, ctx)
@@ -2183,21 +2943,62 @@ def verify_answers(obj: dict, pack: A.Pack, prompt: str, *, reduced: set, fallba
                 cell_units.setdefault(x["value"], []).append(unit_scale(r["cell"]["unit"]))
                 if count_not_money(f"{k['ask']}\n{r['claim']['text']}", cell_units[x["value"]][-1]):
                     counted.add(x["value"])
-        no_unit, wrong_size = {}, False
+        # the other cells of the cited rows: the answer may repeat them without a claim
+        row_units: dict[Decimal, list] = {}
+        for ch in cited_chunks.values():
+            for x in _cells(ch) if ch["kind"] == "table_row" else []:
+                u = _cell_unit({"column": x["column"], "stored": x["raw"] or "", "row_label": ch["meta"]["row_label"]}, ch)
+                for v in numbers_in(norm_quote(x["raw"] or "")):
+                    if v["value"] is not None:
+                        row_units.setdefault(v["value"], []).append(u)
+        # digits that may be plain money: a cell with no certain unit, a sentence of a source, the question, a calculation
+        plain = {x["value"] for k in a["asks"] for r in k["claims"] if r["verified"] and "cell" in r and "unit" not in r["cell"]
+                 for x in numbers_in(norm_quote(r["cell"]["stored"] or ""))}
+        plain |= {x["value"] for ch in cited_chunks.values() if ch["kind"] not in ("table", "table_row")
+                  for x in numbers_in(ch["text"]) if x["value"] is not None and _bare_currency(x, ch["text"])}
+        plain |= {k[1] for k in q_keys if k[0] == "num"}
+        plain |= {v for v, _, u in computed_with_units if u is not None
+                  and any(cu is not None and u[1] != cu[1] for us in (cell_units, row_units) if v in us for cu in us[v])}
+        plain |= {v * u[1] for v, us in cell_units.items() for u in us if u[1] != 1}
+        # amounts our own check of a cited table names, as the sum its rows really add up to
+        noted = {("num", x) for ch in cited_chunks.values() if "contradictions" in ch["meta"]
+                 for note in ch["meta"]["contradictions"] for x in T._numbers(note)}
+
+        def has_source(n) -> bool:
+            key = ("num", n["value"])
+            return key in cited_keys or key in q_keys or key in computed_keys or key in noted
+        shown = W.worked_out(masked, has_source)
+        no_unit, no_currency, wrong_size, wrong_currency, sizes = {}, {}, False, False, []
+        printed = [x for c in cites for x in amounts[c]] + ctx.computed
+        asked = _text_amounts(q["quote"])
         for n in numbers_in(masked):
             if n["value"] is None:
                 continue
+            said, found = _currency_check(n, a["answer"], printed)
+            if said is not None and _contradicts(said, found) and (n["value"], said) not in {(v, cur) for v, _, cur in asked}:
+                flags.append(f"{WRONG_CURRENCY}: the answer states {_currency_problem(n, a['answer'], found)}")
+                unsupported.append(_with_unit(a["answer"], n))
+                wrong_currency = True
+                continue
+            if (cur := _unsaid_currency(n, a["answer"], printed, cited_chunks)) and n["value"] not in counted:
+                no_currency[_with_unit(a["answer"], n)] = cur
             if n["value"] in cell_units:
                 said = {_said_in(n, a["answer"], u): u for u in cell_units[n["value"]]}
                 if set(said) == {"other"}:
                     unsupported.append(_with_unit(a["answer"], n))
                     wrong_size = True
                     continue
-                if "none" in said and "same" not in said and not (
+                size = _missing_size(n, a["answer"], cell_units[n["value"]])
+                if size and n["value"] not in plain | counted:
+                    sizes.append((_size_goes_at(n), size))
+                elif "none" in said and "same" not in said and not (
                         n["value"] in counted and _token_unit_scale(a["answer"], n) is None):    # "£30" is money
                     no_unit[n["num_raw"]] = said["none"][2]
-            key = ("num", n["value"])
-            if key in cited_keys or key in q_keys or key in computed_keys:
+            elif n["value"] in row_units and n["value"] not in plain and None not in row_units[n["value"]]:
+                if size := _missing_size(n, a["answer"], row_units[n["value"]]):
+                    sizes.append((_size_goes_at(n), size))
+            if has_source(n) or n["start"] in shown or _is_name_in_report(n, a["answer"], ctx) \
+                    or _is_page_count(n, a["answer"], list(cited_chunks.values())):
                 continue
             src = next((raw for v, raw, _ in cited_nums if _rounds_to(n, v)), None)
             if src is None:
@@ -2229,8 +3030,53 @@ def verify_answers(obj: dict, pack: A.Pack, prompt: str, *, reduced: set, fallba
             unsupported.append(n["raw"])
         for u in unsupported:
             flags.append(f"number not in any cited chunk: {u}")
+        if unsupported and a["status"] == "answered":
+            flags.append(FLAG_UNSOURCED)
+            a["status"] = "partly"
+        if any(_wrong_calculation(c) for c in calcs) and a["status"] == "answered":
+            flags.append(FLAG_WRONG_SUM)
+            a["status"] = "partly"
         if wrong_size and a["status"] == "answered":
             flags.append(FLAG_WRONG_SIZE)
+            a["status"] = "partly"
+        if wrong_currency and a["status"] == "answered":
+            flags.append(f"{WRONG_CURRENCY}: status downgraded from answered to partly")
+            a["status"] = "partly"
+        # also for an answer marked "abstain" or withheld: the repair call has to be told
+        wrote = a["answer"] or a["answer_model_text"]
+        found_claims = [r for k in a["asks"] for r in k["claims"]]
+        no_minus = lost_minus(wrote, found_claims, pack.chunks)
+        flags += [f'{WRONG_SIGN}: the answer states {said} but "{row}" is printed as {raw}' for said, raw, row in no_minus]
+        if _AGREES.match(wrote):              # "Yes, it was negative £5m" still agrees with "net assets of £5m"
+            agreed = lost_minus(q["quote"], found_claims, pack.chunks)
+            flags += [f'{WRONG_SIGN}: the answer agrees with {said} in the question but "{row}" is printed as {raw}'
+                      for said, raw, row in agreed]
+            no_minus += agreed
+        if no_minus and a["status"] == "answered":
+            flags.append(f"{WRONG_SIGN}: status downgraded from answered to partly")
+            a["status"] = "partly"
+        too_many = [x for x in added_minus(wrote, q["quote"], list(cited_chunks.values()))
+                    if not number_keys(x) & computed_keys]
+        flags += [f"{ADDED_MINUS}: the answer states {x} but the source prints it without a minus" for x in too_many]
+        if too_many and a["status"] == "answered":
+            flags.append(f"{ADDED_MINUS}: status downgraded from answered to partly")
+            a["status"] = "partly"
+        # a wrong "increased" or a wrong year is right digits in a wrong sentence: no number check sees it
+        turned = W.wrong_direction(wrote)
+        flags += [f'{WRONG_DIRECTION}: the answer says "{w} from {x} to {y}"' for w, x, y, _ in turned]
+        cited_rows = {r["chunk_id"]: r for ch in cited_chunks.values() if ch["kind"] in ("table", "table_row")
+                      for r in ctx.table_rows(ch)}
+        in_prompt_chunks = [pack.chunks[labels[c]] for c in in_prompt if c in labels and labels[c] in pack.chunks]
+        elsewhere = {n["value"] for ch in in_prompt_chunks if ch["kind"] not in ("table", "table_row") for n in numbers_in(ch["text"])}
+        elsewhere |= {n["value"] for ch in in_prompt_chunks if ch["kind"] in ("table", "table_row") for r in ctx.table_rows(ch)
+                      for t in [r["meta"]["row_label"], *(x["raw"] for x in _cells(r))] if len((t or "").split()) > 8
+                      for n in numbers_in(t)}        # a sentence kept as a row or in a cell
+        other_year = W.wrong_year(wrote, list(cited_rows.values()),
+                                  elsewhere | {k[1] for k in q_keys | computed_keys if k[0] == "num"})
+        flags += [f'{WRONG_YEAR}: the answer gives {x} for {said}, but "{row}" (page {page}) prints it for {printed_for}'
+                  for x, said, printed_for, row, page in other_year]
+        if (other_year or any(sure for *_, sure in turned)) and a["status"] == "answered":
+            flags.append(f"{WRONG_YEAR if other_year else WRONG_DIRECTION}: status downgraded from answered to partly")
             a["status"] = "partly"
         a["numbers_unsupported"] = unsupported
         a["numbers_rounded"] = rounded
@@ -2275,7 +3121,8 @@ def verify_answers(obj: dict, pack: A.Pack, prompt: str, *, reduced: set, fallba
             if ch["kind"] == "chart" and ch["chunk_id"] not in read_chart_ids:
                 flags.append(f"{c} is a chart or image region that was not read; values come from OCR "
                              f"words in no guaranteed order")
-            if ch["kind"] == "figure_text":
+            # a drawing whose values are printed inside their own shapes is stored without the flag
+            if ch["kind"] == "figure_text" and not ("mode" in ch["meta"] and "quality_flags" in ch and "approximate" not in ch["quality_flags"]):
                 flags.append(f"{c} is figure text grouped by position (OCR lines paired by geometry; no model "
                              f"read the image): each value-label pairing is approximate")
         a["approximate_sources"] = [c for c, ch in cited_chunks.items() if ch["kind"] == KIND_CHART_READING]
@@ -2300,14 +3147,47 @@ def verify_answers(obj: dict, pack: A.Pack, prompt: str, *, reduced: set, fallba
         a["repair_candidates"] = repair_cands
         a["problems"] = _dedup_strs([rc["detail"] for rc in repair_cands])
         # the final text lists the asks the evidence does not support (A2)
-        a["unsupported_asks"] = [{"ask_id": k["ask_id"], "ask": k["ask"], "status": k["status"]}
+        a["unsupported_asks"] = [{"ask_id": k["ask_id"], "ask": k["ask"], "status": k["status"],
+                                  **({"left_out": True} if k["ask_id"] in skipped else {})}
                                  for k in a["asks"] if k["status"] != "supported"]
+        if a["answer"] and a["status"] != "abstain":
+            for end, size in reversed(sizes):        # "£3,922" -> "£3,922 thousand"; answer_model_text stays as written
+                a["answer"] = f"{a['answer'][:end]} {size}{a['answer'][end:]}"
         if a["answer"] and no_unit and a["status"] != "abstain":
             a["answer"] += "\n\nUnit in the table: " + "; ".join(f"{x} is in {u}" for x, u in no_unit.items()) + "."
+        unit_pages = sorted({(ch["page_physical"], ch["meta"]["unit_page"], _unit_of(ch)) for ch in cited_chunks.values()
+                             if "unit_page" in ch["meta"]})
+        if a["answer"] and unit_pages and a["status"] != "abstain":
+            a["answer"] += "\n\nUnit: " + "; ".join(f"the table on page {p} prints no unit; page {o} prints the same rows and figures in {u}"
+                                                    for p, o, u in unit_pages) + "."
+        if a["answer"] and no_currency and a["status"] != "abstain":
+            a["answer"] += "\n\nCurrency in the source: " + "; ".join(f"{x} is in {u}" for x, u in no_currency.items()) + "."
+        if a["answer"] and (no_minus or too_many):   # first, so that nobody reads a wrong "yes" without it
+            a["answer"] = "Careful about plus and minus: " + "; ".join(_dedup_strs(
+                [f'"{row}" is printed as {raw}, which is a minus amount' for _, raw, row in no_minus]
+                + [f"{x} is written as a minus below, but the source prints it without one" for x in too_many])) + ".\n\n" + a["answer"]
+        if a["answer"] and (turned or other_year) and a["status"] != "abstain":
+            a["answer"] = "Careful with the wording below: " + "; ".join(_dedup_strs(
+                [f'it says "{w} from {x} to {y}", but {y} is {"lower" if re.match(W._UP, w, re.I) else "higher"} than {x}'
+                 + ("" if sure else " (both are minus amounts)") for w, x, y, sure in turned]
+                + [f'it gives {x} for {said}, but "{row}" on page {page} prints it for {printed_for}'
+                   for x, said, printed_for, row, page in other_year])) + ".\n\n" + a["answer"]
+        if a["answer"] and a["status"] != "abstain":
+            if gap_notes:
+                a["answer"] += "\n\nAlso found by our own check of the tables used: " + "; ".join(gap_notes) + "."
+            elif says_none:
+                a["answer"] += "\n\nAbout discrepancies: none were found in the pages checked. This does not show that there are none."
+            if owners:
+                a["answer"] += "\n\nWhose figures: " + "; ".join(
+                    f"{n} is from a section about {who} (page {page}), which the text above does not say" for n, who, page in owners) + "."
         if a["answer"] and a["unsupported_asks"] and a["status"] != "abstain":
             a["answer"] += "\n\nNot supported by the cited evidence: " + "; ".join(
-                f"{k['ask_id']} {k['ask']}" + (" (only partly)" if k["status"] == "partly" else "")
+                f"{k['ask_id']} {k['ask']}" + (" (not dealt with in the text above)" if "left_out" in k else
+                                              " (only partly)" if k["status"] == "partly" else "")
                 for k in a["unsupported_asks"]) + "."
+        if a["status"] != "abstain":
+            flags += [f"{FLAG_RULE_NOT_CHECKED}: {k['ask']}" for k in a["asks"]
+                      if k["status"] == "supported" and NOTE_RULE_NOT_CHECKED in k["notes"]]
         if q["qid"] in reduced:
             flags.append(FLAG_REDUCED)
         if fallback:
@@ -2370,7 +3250,7 @@ def _build_repair_candidates(a: dict, calcs: list[dict], dv: list[str], flags: l
                 continue
             if "no entry for this ask" in pr:
                 cands.append({"category": "missing_ask", "ask_id": aid, "citation": None, "detail": pr, "hint": None})
-            elif pr == PROBLEM_NO_EVIDENCE:
+            elif pr in (PROBLEM_NO_EVIDENCE, PROBLEM_FACTS_NO_CLAIM):
                 cands.append({"category": "missing_claim", "ask_id": aid, "citation": None, "detail": pr, "hint": None})
             elif pr.startswith("constraint:") or "constraint ask" in pr:
                 cat = "dash_rule" if FLAG_DASH in pr else "constraint"
@@ -2409,6 +3289,28 @@ def _build_repair_candidates(a: dict, calcs: list[dict], dv: list[str], flags: l
         if f.startswith(FLAG_UNREPORTED_CONFLICT) and f.endswith(CONFIRMED_CONFLICT):
             cands.append({"category": "unreported_conflict", "ask_id": None, "citation": None, "detail": f,
                           "hint": "report both values with their citations in conflicts, or explain why they differ"})
+        if f.startswith(FLAG_LIST):
+            cands.append({"category": "incomplete_list", "ask_id": None, "citation": None, "detail": f,
+                          "hint": "give every item of the stored list and no other, each with its claim"})
+        if f.startswith(FLAG_GAP):
+            cands.append({"category": "unreported_discrepancy", "ask_id": None, "citation": None, "detail": f,
+                          "hint": "give it in the answer with both amounts and the page, as a claim"})
+        if f.startswith(FLAG_LEFT_OUT):
+            cands.append({"category": "missing_ask", "ask_id": f.rsplit(": ", 1)[1], "citation": None, "detail": f,
+                          "hint": "say in the answer text what was found on this part"})
+        if f.startswith(FLAG_OWNER):
+            cands.append({"category": "unnamed_owner", "ask_id": None, "citation": None, "detail": f,
+                          "hint": "say whose figure it is; for the group give the figure of the group's own table"})
+        if f.startswith(f"{WRONG_CURRENCY}: the answer states"):
+            cands.append({"category": "wrong_currency", "ask_id": None, "citation": None, "detail": f,
+                          "hint": "write the amount with the currency and size its source states"})
+        if f.startswith(f"{WRONG_SIGN}: the answer "):
+            cands.append({"category": "wrong_sign", "ask_id": None, "citation": None, "detail": f,
+                          "hint": "write the minus, or say what it is (a net liability, a deficit, a loss, a fall); "
+                                  "when the question gives it as a plus amount, begin with No and say what is printed"})
+        if f.startswith(f"{ADDED_MINUS}: the answer "):
+            cands.append({"category": "wrong_sign", "ask_id": None, "citation": None, "detail": f,
+                          "hint": "write the amount as the source prints it, without a minus and without brackets"})
         if f in (FLAG_UNCITED, FLAG_NO_CLAIM):
             cands.append({"category": "status_downgrade", "ask_id": None, "citation": None, "detail": f, "hint": None})
     return cands
@@ -2548,7 +3450,7 @@ def readback(conn, user_id: str, ticket_id: str, build_id: str, pack: A.Pack, an
                 "readback": "ok" if r is not None and cid not in report["hash_mismatch"] else "FAILED",
                 "kind": r["kind"] if r else None,
                 "page_physical": r["page_physical"] if r else None,
-                "page_printed": r["page_printed"] if r else None,
+                "page_printed": A.page_printed(r) if r else None,
                 "part_id": r["part_id"] if r else None, "message_ref": r["message_ref"] if r else None,
                 "table": r["meta"]["table_key"] if r and "table_key" in r["meta"] else None,
                 "row": r["meta"]["row_label"] if r and "row_label" in r["meta"] else None,

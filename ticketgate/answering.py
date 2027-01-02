@@ -13,15 +13,17 @@ import json
 import math
 import re
 import time
+from collections import Counter
 
 from ticketgate import answer as A
+from ticketgate import asked as K
 from ticketgate import facts as F
 from ticketgate import llm as L
 from ticketgate import quality as QI
 from ticketgate import verify as V
 
-FALLBACK_RULE = ("\n8. You are a fallback model working with reduced evidence: when the evidence does not "
-                 "clearly support an answer, abstain rather than guess.")
+CUT_OFF = "the model's reply was cut off at its output limit, also after one repair: abstain"
+FLAG_UNLISTED = "the latest message also asks this, and it is not answered here: "
 
 
 class AnsweringError(Exception):
@@ -42,18 +44,20 @@ def _extract_prompt_fn(thread, repair_note: str | None):
 
 def _answer_prompt_fn(pack: A.Pack, repair_note: str | None, *, purpose: str = "answer"):
     def make(budget, count, spec):
-        if len(pack.questions) > 1 and spec.provider == "ollama":
-            return None, {"reason": "multi-question batch skipped for small-budget ollama; split per question",
+        if len(pack.questions) > int(spec.opt("questions_per_call", len(pack.questions))):
+            return None, {"reason": f"takes {spec.opt('questions_per_call')} question(s) per call; split per question",
                           "tokens_counted": None}
-        p = pack.fit(budget, count)
+
+        def whole(p: str) -> str:
+            if repair_note:
+                p = p.replace("TASK: answer\n", f"TASK: {purpose}\n" + repair_note + "\n", 1)
+            return p
+        p = pack.fit(budget, lambda s: count(whole(s)))     # what is added must fit too
         if p is None:
             return None, {"reason": f"even one evidence item per question exceeds the budget {budget}",
                           "tokens_counted": pack.tokens_counted}
-        if spec.provider == "ollama":
-            p = p.replace(A.RULES_ANSWER, A.RULES_ANSWER + FALLBACK_RULE, 1)
-        if repair_note:
-            p = p.replace("TASK: answer\n", f"TASK: {purpose}\n" + repair_note + "\n", 1)
-        return p, {"tokens_counted": count(p), "chunk_ids": pack.chunk_ids_in_prompt(),
+        p = whole(p)
+        return p, {"tokens_counted": pack.tokens_counted, "chunk_ids": pack.chunk_ids_in_prompt(),
                    "labels": dict(pack.labels), "kept": {k: list(v) for k, v in pack.kept.items()},
                    "reduced": sorted(pack.reduced), "prompt": p}
     return make
@@ -67,6 +71,8 @@ def _restore(pack: A.Pack, meta: dict) -> str:
 
 
 ASK_EXTRA = 3        # best hits of each ask added after the whole question's evidence
+MANY_ASKS = 4        # a question with this many asks to search for is a broad one ...
+MANY_EXTRA = 5       # ... and gets this many hits per ask; with 3, evidence that came 4th was missed
 
 
 def merge_ranked(lists: list[list[str]], k: int, per_ask: int = ASK_EXTRA) -> list[str]:
@@ -79,6 +85,54 @@ def merge_ranked(lists: list[list[str]], k: int, per_ask: int = ASK_EXTRA) -> li
         for c in lst[:per_ask]:
             if c not in out:
                 out.append(c)
+    return out
+
+
+def whole_tables(hits: list[dict]) -> list[str]:
+    """The tables the search added whole because one of their rows was found. They stand last in its list, so a cut
+    at the best hits would always drop them."""
+    return [h["chunk_id"] for h in hits if "expanded" in h["scores"] and h["scores"]["expanded"] == "parent_table"]
+
+
+def other_tables(ids: list[str], chunks: dict) -> list[str]:
+    """The tables not in ids of each page that ids hold two or more pieces of: the tables of one page mostly belong to
+    one subject, and which of them ranks well changes with small changes in the wording of a question."""
+    def page(c): return c["part_id"], c["page_physical"]
+    found = Counter(page(chunks[c]) for c in ids if c in chunks and chunks[c]["page_physical"] is not None)
+    return [cid for cid, c in chunks.items() if c["kind"] == "table" and cid not in ids and found[page(c)] >= 2]
+
+
+BESIDE_CHARS = 12_000    # of text beside the evidence, per question: about an eighth of what a question sends already
+
+
+def text_beside(ids: list[str], best: int, chunks: dict) -> list[str]:
+    """The paragraphs not in ids of each page that ids hold two or more pieces of, or that one of the best tables stands on:
+    the sentence that explains a table ("the scheme holds these assets") seldom ranks well itself. Fullest pages first."""
+    def page(c): return c["part_id"], c["page_physical"]
+    found = Counter(page(chunks[c]) for c in ids if c in chunks and chunks[c]["page_physical"] is not None)
+    found.update({page(chunks[c]): 1 for c in ids[:best] if c in chunks and chunks[c]["kind"] in ("table", "table_row")})
+    out, left = [], BESIDE_CHARS
+    for cid, c in sorted(((cid, c) for cid, c in chunks.items() if c["kind"] == "paragraph" and cid not in ids and found[page(c)] >= 2
+                          and len(_own_text(c)) >= 60), key=lambda x: -found[page(x[1])]):
+        if len(c["text"]) <= left:
+            out.append(cid)
+            left -= len(c["text"])
+    return out
+
+
+def ask_queries(q: dict) -> list[tuple[dict, list[str]]]:
+    """What to search for each deliverable ask of a question with two or more: the ask written out in full, then its
+    own words, which alone can lose the topic. Nothing for an ask that only says how to present the answer (search "")."""
+    whole = q["quote"].strip()
+    asks = [k for k in (q["asks"] if "asks" in q else [])
+            if k["kind"] == "deliverable" and k["quote"].strip() and k["quote"].strip() != whole]
+    if len(asks) < 2:
+        return []
+    out = []
+    for k in asks:
+        full = k["search"] if "search" in k else None
+        if full != "":
+            out.append((k, [x for x in dict.fromkeys([full, k["quote"]]) if x and x.strip() != whole]))
     return out
 
 
@@ -147,6 +201,38 @@ def named_figures(text: str, chunks: dict, ids: list[str]) -> list[str]:
     return out
 
 
+_PAGE_REF = re.compile(
+    r"\b(?:(?P<end>first|last|final)\s+(?:physical\s+)?(?:pdf\s+)?page\b"
+    r"|(?P<printed>printed\s+)?(?:pages\s+(?:numbers?\s+|nos?\.?\s*)?|pp\.\s*)(?P<many>\d+(?:(?:\s*(?:,|and|&|to|[-\u2013])\s*)+\d+)*)"
+    r"|(?P<printed1>printed\s+)?(?:page\s+(?:number\s+|no\.?\s*)?|p\.\s*)(?P<one>\d+))", re.I)
+MAX_NAMED_PAGES = 10     # shortcut: a question naming more pages gets none of them; raise it if such questions are missed
+
+
+def named_pages(text: str, chunks: dict, ids: list[str]) -> list[str]:
+    """The stored text of the pages the text names ("the final page", "pages 4-6"), top of the page first.
+    Search ranks by words and a chunk does not say which page it is on. A page number is the physical one
+    unless the text says "printed page 4"; a table comes whole, without its rows."""
+    physical, printed, last = set(), set(), False
+    for m in _PAGE_REF.finditer(text):
+        if m["end"]:
+            if m["end"].lower() == "first":
+                physical.add(1)
+            else:
+                last = True
+            continue
+        found = printed if m["printed"] or m["printed1"] else physical
+        for a, b in re.findall(r"(\d+)(?:\s*(?:to|[-\u2013])\s*(\d+))?", m["many"] or m["one"], re.I):
+            found.update(range(int(a), min(int(b or a), int(a) + MAX_NAMED_PAGES) + 1))
+    if not (physical or printed or last) or len(physical) + len(printed) > MAX_NAMED_PAGES:
+        return []
+    out = [c for cid, c in chunks.items() if cid not in ids and c["page_physical"] is not None
+           and (c["page_physical"] in physical or last and c["page_physical"] == A.page_count(c)
+                or c["page_printed"] in {str(n) for n in printed})
+           and not (c["kind"] == "table_row" and "table_chunk_id" in c["meta"] and c["meta"]["table_chunk_id"] in chunks)]
+    out.sort(key=lambda c: (c["part_id"], c["page_physical"], c["bbox"][1] if c["bbox"] else 0, c["chunk_id"]))
+    return [c["chunk_id"] for c in out]
+
+
 def _accepts_kw(fn, name: str) -> bool:
     try:
         params = inspect.signature(fn).parameters
@@ -167,11 +253,11 @@ def _batch_questions(questions: list[dict], ranked: dict, chunks: dict, thread: 
         return [list(questions)]
     chain = client.chain()
     first_budget = int(chain[0].opt("prompt_token_budget")) if chain and chain[0].opt("prompt_token_budget") else 200_000
-    if first_budget <= 20_000:
+    max_q = int(chain[0].opt("questions_per_call", 3)) if chain else 3
+    if first_budget <= 20_000 or max_q == 1:
         return [[q] for q in questions]
     base_est = math.ceil((len(A.RULES_ANSWER) + sum(len(m["text"]) + 120 for m in thread)) / 3) + 500
     target_tokens = 16_000
-    max_q = 3
     batches: list[list[dict]] = []
     cur: list[dict] = []
     cur_est = base_est
@@ -197,10 +283,36 @@ def _instructions_for(instructions: list[dict], qs: list[dict]) -> list[dict]:
             if "ALL" in k["applies_to"] or not k["applies_to"] or any(qid in qids for qid in k["applies_to"])]
 
 
+def _amounts(text: str) -> set[tuple]:
+    return {(n["value"], n["neg"]) for n in V.numbers_in(text) if n["value"] is not None}
+
+
+def _wrong_amounts(a: dict) -> set[tuple]:
+    """The amounts of the answer our checks doubt: in no source, or with a wrong sign, size, currency or owner."""
+    told = [f"{x}: the answer " for x in (V.WRONG_SIGN, V.ADDED_MINUS, V.WRONG_CURRENCY)] + [f"{V.FLAG_OWNER}: "]
+    said = [f[len(x):] for f in a["flags"] for x in told if f.startswith(x)] + list(a["numbers_unsupported"])
+    return {(n["value"], n["neg"]) for s in said for n in V.numbers_in(s)[:1] if n["value"] is not None}
+
+
+def _wrong_results(a: dict) -> int:
+    return sum(c["matches_model"] is False for c in a["calculations"]) + sum("(sign differs)" in f for f in a["flags"])
+
+
+def _takes_repair(old: dict, new: dict) -> bool:
+    """A corrected answer replaces the first one only when it has no more problems, no more wrong results and brings
+    no doubted amount of its own. One the first answer states too is not new: with better proof a check only sees it now."""
+    n = len(_actionable_verify_problems(new))
+    return n <= len(_actionable_verify_problems(old)) and _wrong_results(new) <= _wrong_results(old) \
+        and _wrong_amounts(new) <= _amounts(old["answer"]) | _wrong_amounts(old) \
+        and not (old["status"] != "abstain" and new["status"] == "abstain" and n > 0)
+
+
 def _actionable_verify_problems(a: dict) -> list[str]:
     if any(f.startswith(V.FLAG_LEAK) for f in a["flags"]):
         return []
-    if a["model_status"] == "abstain" and a["status"] == "abstain":
+    if a["model_status"] == "abstain" and a["status"] == "abstain" \
+            and not any(V.PROBLEM_FACTS_NO_CLAIM in k["problems"] for k in a["asks"]) \
+            and not any(f.startswith(V.WRONG_SIGN) for f in a["flags"]):
         return []
     probs: list[str] = []
     if "repair_candidates" in a and isinstance(a["repair_candidates"], list):
@@ -277,10 +389,11 @@ def _read_chart(chart_reader, chunk: dict, page_context: list[str], questions: l
 
 
 def run(*, conn, user_id: str, ticket_id: str, retriever, client: L.LLMClient,
-        evidence_k: int = 8, log=print, after_retrieval=None, chart_reader=None,
+        evidence_k: int | None = None, log=print, after_retrieval=None, chart_reader=None,
         earlier_questions: str = "skip", retrieval_mode: str = "question+asks",
         quality_issues: list[dict] | None = None, database_step: str = "pick") -> dict:
-    """after_retrieval(): called once retrieval is done and before call 2,
+    """evidence_k: pieces of evidence per question; None: the setting of the profile's first model, else 8.
+    after_retrieval(): called once retrieval is done and before call 2,
     e.g. to release GPU workers so a local model has the memory.
     chart_reader: a ticketgate.charts.ChartReader to read the chart that is a
     question's top evidence (off when None).
@@ -289,7 +402,7 @@ def run(*, conn, user_id: str, ticket_id: str, retriever, client: L.LLMClient,
     retrieval_mode: "question+asks" (default) also searches with each
     deliverable ask of a question that has two or more, adds each ask's best
     hits (merge_ranked) and the footnotes of retrieved tables
-    (footnotes_for); "question" searches with the whole question only
+    (footnotes_for) and the text of pages the question names (named_pages); "question" searches with the whole question only
     (as before task 7, for replaying older runs).
     quality_issues: the ticket's document issues (Task 8, ticketgate.quality):
     listed on their evidence chunks in the prompt as known source issues, and
@@ -305,6 +418,8 @@ def run(*, conn, user_id: str, ticket_id: str, retriever, client: L.LLMClient,
         raise ValueError("earlier_questions must be 'skip' or 'answer'")
     if retrieval_mode not in ("question", "question+asks"):
         raise ValueError("retrieval_mode must be 'question' or 'question+asks'")
+    if evidence_k is None:
+        evidence_k = int(client.chain()[0].opt("evidence_k", 8))
     t_all = time.perf_counter()
     times: dict[str, float] = {}
     calls: list[dict] = []
@@ -314,6 +429,7 @@ def run(*, conn, user_id: str, ticket_id: str, retriever, client: L.LLMClient,
 
     t0 = time.perf_counter()
     chunks = dict(retriever.chunks())      # a copy: chart readings are added to it, never to the build
+    chunks = QI.units_from_same_rows(chunks)
     if quality_issues:
         chunks = QI.annotate_chunks(chunks, quality_issues)
     emails = [c for c in chunks.values() if c["kind"] == "email_message"]
@@ -326,15 +442,17 @@ def run(*, conn, user_id: str, ticket_id: str, retriever, client: L.LLMClient,
     t0 = time.perf_counter()
     res = client.call("extract", A.SYSTEM_EXTRACT, A.EXTRACT_SCHEMA, _extract_prompt_fn(thread, None))
     calls.append(_call_info(res, "extract"))
-    ext, parse_problem = _parse_extract(res.text, thread)
-    if parse_problem or ext.problems:
+    ext, parse_problem = _parse_extract(res.text, thread, unlisted=earlier_questions == "skip")
+    # a typed question is known without the model: only a reply that cannot be read is worth asking again
+    typed = A.typed_message(thread) is not None and K.pointer(A.typed_message(thread)["text"]) is None
+    if parse_problem or (ext.problems and not typed):
         note = ("Your previous output had these problems; output a corrected JSON object:\n- "
                 + "\n- ".join(([parse_problem] if parse_problem else []) + ext.problems[:30]))
         log(f"extraction: {len(ext.problems) + bool(parse_problem)} problems; one repair call")
         res2 = client.call("extract_repair", A.SYSTEM_EXTRACT, A.EXTRACT_SCHEMA,
                            _extract_prompt_fn(thread, note))
         calls.append(_call_info(res2, "extract_repair"))
-        ext2, parse_problem2 = _parse_extract(res2.text, thread)
+        ext2, parse_problem2 = _parse_extract(res2.text, thread, unlisted=earlier_questions == "skip")
         if parse_problem2 is None and ext2.questions and (
             parse_problem is not None
             or not ext.questions
@@ -342,8 +460,12 @@ def run(*, conn, user_id: str, ticket_id: str, retriever, client: L.LLMClient,
             or (len(ext2.problems) == len(ext.problems) and len(ext2.questions) >= len(ext.questions))
         ):
             ext, parse_problem = ext2, None
+    unlisted = []
     if earlier_questions == "skip":
+        unlisted = A.unlisted_requests(ext.questions, thread)
         ext.questions, ext.earlier = A.select_questions(ext.questions, thread)
+    if unlisted:
+        log(f"extraction: {len(unlisted)} request(s) of the latest message could not be taken up as questions")
     if ext.earlier:
         log(f"extraction: {len(ext.earlier)} question(s) from earlier messages not answered separately: "
             + ", ".join(q["qid"] for q in ext.earlier))
@@ -370,19 +492,14 @@ def run(*, conn, user_id: str, ticket_id: str, retriever, client: L.LLMClient,
         for q in rag_qs:
             if q["quote"] not in batch_q:
                 batch_q.append(q["quote"])
-            if retrieval_mode == "question+asks" and "asks" in q:
-                asks = [k for k in q["asks"] if k["kind"] == "deliverable" and k["quote"].strip()
-                        and k["quote"].strip() != q["quote"].strip()]
-                if len(asks) >= 2:
-                    for k in asks:
-                        if k["quote"] not in batch_q:
-                            batch_q.append(k["quote"])
+            if retrieval_mode == "question+asks":
+                batch_q += [x for x in dict.fromkeys(x for _, xs in ask_queries(q) for x in xs) if x not in batch_q]
         if batch_q:
             retriever.embed_texts(batch_q)
     ranked, retrieval = {}, {}
     for qid, h in db_hits.items():
         ranked[qid] = [h["chunk_id"]]
-        retrieval[qid] = {"mode": "database", "evidence": [h["chunk_id"]], "asks": {}, "footnotes_added": [],
+        retrieval[qid] = {"mode": "database", "evidence": [h["chunk_id"]], "asks": {}, "tables_added": [], "footnotes_added": [],
                           "named_figures_added": [], "top_weak": False, "weak_reason": None, "rounds": 0,
                           "rerank": None, "timings_ms": {}, "round_log": [], "hits": [],
                           "database_cell": _database_cell(h)}
@@ -390,29 +507,40 @@ def run(*, conn, user_id: str, ticket_id: str, retriever, client: L.LLMClient,
     for q in rag_qs:
         r = _retrieve(retriever, q["quote"])
         ids = [h["chunk_id"] for h in r["hits"] if h["kind"] != "email_message"][:evidence_k]
-        ask_recs = {}
-        asks = [k for k in q["asks"] if k["kind"] == "deliverable" and k["quote"].strip()
-                and k["quote"].strip() != q["quote"].strip()] if "asks" in q else []
-        if retrieval_mode == "question+asks" and len(asks) >= 2:
-            lists = [ids]
-            for k in asks:
-                rk = _retrieve(retriever, k["quote"])
-                lk = [h["chunk_id"] for h in rk["hits"] if h["kind"] != "email_message"][:evidence_k]
-                lists.append(lk)
-                ask_recs[k["ask_id"]] = {"query": k["quote"], "top_weak": rk["top_weak"],
-                                         "weak_reason": rk["weak_reason"] if "weak_reason" in rk else None, "hits": lk}
-            ids = merge_ranked(lists, evidence_k)
+        ask_recs, tables = {}, whole_tables(r["hits"])
+        asks = ask_queries(q) if retrieval_mode == "question+asks" else []
+        if asks:
+            lists, per_ask = [ids], MANY_EXTRA if len(asks) >= MANY_ASKS else ASK_EXTRA
+            for k, queries in asks:
+                for i, query in enumerate(queries):
+                    rk = _retrieve(retriever, query)
+                    lk = [h["chunk_id"] for h in rk["hits"] if h["kind"] != "email_message"][:evidence_k]
+                    lists.append(lk)
+                    tables += whole_tables(rk["hits"])
+                    rec = {"query": query, "top_weak": rk["top_weak"],
+                           "weak_reason": rk["weak_reason"] if "weak_reason" in rk else None, "hits": lk}
+                    if i == 0:
+                        ask_recs[k["ask_id"]] = rec
+                    else:
+                        ask_recs[k["ask_id"]]["own_words"] = rec
+            ids = merge_ranked(lists, evidence_k, per_ask)
+            tables += other_tables(list(dict.fromkeys(ids + tables)), chunks)
+        tables = [c for c in dict.fromkeys(tables) if c not in ids] if retrieval_mode == "question+asks" else []
+        ids = ids + tables
         notes = footnotes_for(ids, chunks) if retrieval_mode == "question+asks" else []
         figs = named_figures(q["quote"], chunks, ids + notes) if retrieval_mode == "question+asks" else []
-        ids = figs + ids + notes          # a figure the question names comes first
+        pages = named_pages(q["quote"], chunks, figs + ids + notes) if retrieval_mode == "question+asks" else []
+        ids = pages + figs + ids + notes          # a page or figure the question names comes first
         # rows by their own name: the question's words, then the other names the first call gave for the item
         rows = [*F.named_rows([q["quote"]], names), *F.named_rows(q["names"] if "names" in q else [], names)] \
             if retrieval_mode == "question+asks" else []
         rows = [c for c in dict.fromkeys(rows) if c not in ids]
         ids = ids + rows
+        beside = text_beside(ids, evidence_k, chunks) if asks else []
+        ids = ids + beside                        # last: the first to go when the prompt is too long
         ranked[q["qid"]] = ids
-        retrieval[q["qid"]] = {"mode": retrieval_mode, "evidence": ids, "asks": ask_recs, "footnotes_added": notes, "named_figures_added": figs,
-                               "named_rows_added": rows, "top_weak": r["top_weak"], "weak_reason": r["weak_reason"] if "weak_reason" in r else None,
+        retrieval[q["qid"]] = {"mode": retrieval_mode, "evidence": ids, "asks": ask_recs, "tables_added": tables, "footnotes_added": notes, "named_figures_added": figs, "named_pages_added": pages,
+                               "named_rows_added": rows, "text_beside_added": beside, "top_weak": r["top_weak"], "weak_reason": r["weak_reason"] if "weak_reason" in r else None,
                                "rounds": len(r["rounds"]),
                                "rerank": r["rerank"], "timings_ms": r["timings_ms"],
                                "round_log": [{k: v for k, v in rd.items() if k != "query"} for rd in r["rounds"]],
@@ -519,11 +647,13 @@ def run(*, conn, user_id: str, ticket_id: str, retriever, client: L.LLMClient,
         prompt = _restore(sub_pack, res.prompt_meta)
         batch_res = res
         obj, problems = _parse_answer(res.text)
-        status = "valid"
+        status, was_cut = "valid", False
         if problems:
             log(f"answer ({','.join(q['qid'] for q in qs)}): schema problems ({len(problems)}); one repair call")
             note = ("Your previous output did not match the schema; output a corrected JSON object. "
                     "Problems:\n- " + "\n- ".join(problems[:30]))
+            if res.cut_off:
+                note += "\nIt was cut off at the output limit: write shorter."
             res2 = client.call("answer_repair", A.SYSTEM_ANSWER, A.ANSWER_SCHEMA,
                                _answer_prompt_fn(sub_pack, note))
             calls.append(_call_info(res2, "answer_repair"))
@@ -538,7 +668,7 @@ def run(*, conn, user_id: str, ticket_id: str, retriever, client: L.LLMClient,
                     for q1 in qs:
                         _run_batch([q1])
                     return
-                problems = problems2
+                problems, was_cut = problems2, res2.cut_off
                 status = "invalid after one repair"
         final_res = batch_res
         if batch_res.fallback:
@@ -552,15 +682,14 @@ def run(*, conn, user_id: str, ticket_id: str, retriever, client: L.LLMClient,
             pack.kept[q["qid"]] = list(sub_pack.kept[q["qid"]])
         pack.reduced |= sub_pack.reduced
 
-        fallback_ollama = batch_res.fallback and batch_res.provider == "ollama"
         if problems:
-            ver = V.all_abstain(sub_pack, "model output did not match the schema after one repair: abstain",
-                                reduced=sub_pack.reduced, fallback=fallback_ollama)
+            ver = V.all_abstain(sub_pack, CUT_OFF if was_cut else "model output did not match the schema after one repair: abstain",
+                                reduced=sub_pack.reduced, fallback=False)
         else:
             for a_raw in obj["answers"]:
                 raw_by_qid[a_raw["qid"]] = a_raw
-            ver = V.verify_answers(obj, sub_pack, prompt, reduced=sub_pack.reduced, fallback=fallback_ollama)
-        if batch_res.fallback and not fallback_ollama:
+            ver = V.verify_answers(obj, sub_pack, prompt, reduced=sub_pack.reduced, fallback=False)
+        if batch_res.fallback:
             for a in ver:
                 a["flags"].append(f"fallback model {batch_res.model} (primary failed or was refused)")
         for a in ver:
@@ -583,11 +712,13 @@ def run(*, conn, user_id: str, ticket_id: str, retriever, client: L.LLMClient,
     failing_items = [(q, _actionable_verify_problems(verified_by_qid[q["qid"]]))
                      for q in ext.questions if q["qid"] in raw_by_qid]
     failing_items = [(q, ps) for q, ps in failing_items if ps]
-    if failing_items:
-        failing_qs = [q for q, _ in failing_items]
+    first = client.chain()[0]
+    size = int(first.opt("questions_per_call", len(failing_items) or 1))
+    for group in [failing_items[i:i + size] for i in range(0, len(failing_items), size)]:
+        failing_qs = [q for q, _ in group]
         lines = ["Your previous answers had verification problems; output corrected JSON answers for ONLY "
                  "these questions (keep every quote verbatim and every table cell row_label/column_header/period accurate):"]
-        for q, ps in failing_items:
+        for q, ps in group:
             lines.append(f"\nQuestion {q['qid']} previous answer: {json.dumps(raw_by_qid[q['qid']], ensure_ascii=False)}")
             lines.append(f"Question {q['qid']} verification problems:")
             for p in ps[:15]:
@@ -607,11 +738,12 @@ def run(*, conn, user_id: str, ticket_id: str, retriever, client: L.LLMClient,
             rep_obj, rep_probs = _parse_answer(res_v.text)
             if not rep_probs:
                 rep_prompt = _restore(repair_pack, res_v.prompt_meta)
+                # dropped for the first answer, so the correction never saw it either
+                repair_pack.reduced |= pack.reduced & {q["qid"] for q in failing_qs}
                 prompts_used.append(rep_prompt)
-                rep_fb_ollama = res_v.fallback and res_v.provider == "ollama"
                 rep_ver = V.verify_answers(rep_obj, repair_pack, rep_prompt,
-                                           reduced=repair_pack.reduced, fallback=rep_fb_ollama)
-                if res_v.fallback and not rep_fb_ollama:
+                                           reduced=repair_pack.reduced, fallback=False)
+                if res_v.fallback:
                     for a in rep_ver:
                         a["flags"].append(f"fallback model {res_v.model} (primary failed or was refused)")
                 for ra in rep_ver:
@@ -619,29 +751,29 @@ def run(*, conn, user_id: str, ticket_id: str, retriever, client: L.LLMClient,
                     old = verified_by_qid[qid]
                     if any(f.startswith(V.FLAG_LEAK) for f in ra["flags"]):
                         continue
-                    old_n = len(_actionable_verify_problems(old))
-                    new_n = len(_actionable_verify_problems(ra))
-                    if new_n <= old_n and not (old["status"] != "abstain" and ra["status"] == "abstain" and new_n > 0):
+                    if _takes_repair(old, ra):
                         verified_by_qid[qid] = ra
                         pack.kept[qid] = list(repair_pack.kept[qid])
+                        pack.reduced |= repair_pack.reduced & {qid}
         except L.AllModelsFailed as exc:
             log(f"verify_repair: skipped ({client.scrub(str(exc))[:200]})")
 
     # --- no answer: look once more with more rows found by the other names, which
-    # change from run to run. Only an answer that passes every check replaces "no answer".
+    # change from run to run, and without the text beside tables, which can make a small model give up. Only an answer that passes every check replaces "no answer".
     again = {}
     for q in rag_qs if retrieval_mode == "question+asks" else []:
         a = verified_by_qid[q["qid"]]
         if a["status"] != "abstain" or any(f.startswith(V.FLAG_LEAK) for f in a["flags"]):
             continue
         more = [c for c in F.named_rows(q["names"] if "names" in q else [], names, F.SECOND_LOOK_ROWS) if c not in ranked[q["qid"]]]
-        if more:
+        if more or retrieval[q["qid"]]["text_beside_added"]:
             again[q["qid"]] = more
     if again:
         t1 = time.perf_counter()
         first = {qid: (verified_by_qid[qid], pack.kept[qid], ranked[qid]) for qid in again}
         for qid, more in again.items():
-            ranked[qid] = ranked[qid] + more
+            beside = retrieval[qid]["text_beside_added"]
+            ranked[qid] = [c for c in ranked[qid] if c not in beside] + more
             for cid in more:
                 global_lab.setdefault(cid, f"C{len(global_lab) + 1}")
         try:
@@ -667,7 +799,8 @@ def run(*, conn, user_id: str, ticket_id: str, retriever, client: L.LLMClient,
         if not F.same_number(rag, h):
             cited = [chunks[cid] for cid, lab in global_lab.items() if lab in rag["citations"]]
             if not (F.same_main_number(quotes[qid], rag, h) and _same_document(rag, h, cited)):
-                retrieval[qid]["not_from_database"] = "the stored cell and the RAG answer do not give the same number"
+                retrieval[qid]["not_from_database"] = "the stored cell and the RAG answer do not give the same number, " \
+                                                      "or the question asks for more than this cell"
                 continue
             a["more_detail"] = {"answer": rag["answer"], "pages": sorted({c["page_physical"] for c in cited})}
         db_answers[qid] = verified_by_qid[qid] = a
@@ -695,12 +828,14 @@ def run(*, conn, user_id: str, ticket_id: str, retriever, client: L.LLMClient,
             return chart_reader.read_back(ids, chunks)
     rb = V.readback(conn, user_id, ticket_id, retriever.build_id, pack, answers, read_derived=read_derived)
     QI.flag_answers(answers, quality_issues or [], chunks)
+    for a in answers if unlisted else []:
+        a["flags"].append(FLAG_UNLISTED + "; ".join(f'"{s[:160]}"' for s in unlisted))
     tick("verify_readback", t0)
     times["answering_total"] = round(time.perf_counter() - t_all, 3)
     combined_prompt_sha = L.sha256_text(prompts_used[0]) if len(prompts_used) == 1 else L.sha256_text("\n---\n".join(prompts_used))
     return {"thread": thread, "extraction": {"questions": ext.questions, "instructions": ext.instructions,
                                              "dropped": ext.dropped, "problems": ext.problems,
-                                             "earlier_questions": ext.earlier},
+                                             "earlier_questions": ext.earlier, "unlisted_requests": unlisted},
             "retrieval": retrieval, "pack": pack, "prompt_sha256": combined_prompt_sha,
             "answers": answers, "schema_status": schema_status, "readback": rb, "calls": calls,
             "answer_model": ({"provider": final_res.provider, "model": final_res.model,
@@ -824,16 +959,19 @@ def _picked_answers(client, questions: list[dict], ranked: dict, chunks: dict, t
     return answers, why
 
 
-def _parse_extract(text: str, thread):
+def _parse_extract(text: str, thread, unlisted: bool = False):
     try:
         obj = A.parse_json(text)
     except (json.JSONDecodeError, ValueError) as exc:
-        return A.Extraction([], [], []), f"output is not JSON ({exc})"
-    # the other row names only help the search: missing or malformed ones are no reason to ask again
-    errs = [e for e in A.schema_errors(obj, A.EXTRACT_SCHEMA) if ".names" not in e]
+        return A.Extraction(A.typed_questions([], thread), [], []), f"output is not JSON ({exc})"
+    # the other row names and the full wording of an ask only help the search: missing or malformed ones are no reason to ask again
+    errs = [e for e in A.schema_errors(obj, A.EXTRACT_SCHEMA) if ".names" not in e and ".search" not in e]
     ext = A.validate_extraction(obj, thread)
     if errs:
         ext.problems = errs[:20] + ext.problems
+    if unlisted:
+        ext.problems += [f"questions: the latest message asks this and no question holds it: {s[:200]!r}"
+                         for s in A.unlisted_requests(ext.questions, thread)]
     return ext, None
 
 

@@ -39,17 +39,17 @@ ISSUE_SOURCES = ("text", "table", "figure", "chart_reading", "email")
 SHA_RE = re.compile(r"^[0-9a-f]{64}$")
 JOB_RE = re.compile(r"^[0-9a-f]{32}$")
 LEGACY = "legacy"
-PROVIDERS = ("fake", "gemini", "ollama")
+PROVIDERS = ("fake", "gemini", "ollama", "offline")
 EMBEDDERS = ("worker", "hash")
 DEV_PROVIDERS = ("fake",)
 DEV_EMBEDDERS = ("hash",)
 DEFAULTS_PATH = os.path.join(UI_DIR, "defaults.json")
 LLM_CONFIG = os.path.join(PROJECT_ROOT, "config", "llm.json")
-GEMINI_PROFILES = ("testing", "live", "live_alt")
+GEMINI_PROFILES = ("testing", "live", "live_alt", "live_helium")
 FREE_TIER_NOTE = "Free tier: about 20 calls a day on this model. Use Advanced to pick Flash-Lite for testing."
 GEMINI_KEY_MISSING = ("GEMINI_API_KEY is not set (environment or .env): Gemini cannot run, and nothing "
                       "falls back to another provider. Set the key, or pick another provider under Advanced.")
-_PROVIDER_LABELS = {"gemini": "Gemini", "ollama": "Ollama (small tickets only)", "fake": "fake (UI_DEV only)"}
+_PROVIDER_LABELS = {"gemini": "Gemini", "ollama": "Ollama (small tickets only)", "offline": "Offline (our own server)", "fake": "fake (UI_DEV only)"}
 STATUSES = ("answered", "partly", "abstain")
 NO_RECEIPT = "no receipt recorded"
 MAX_JSON_BYTES = 64 * 1024 * 1024
@@ -122,8 +122,8 @@ def dev_mode() -> bool:
 
 
 def provider_options() -> tuple:
-    """Gemini and Ollama; the test provider only with UI_DEV=1."""
-    return ("gemini", "ollama") + (DEV_PROVIDERS if dev_mode() else ())
+    """Gemini, our own server and Ollama; the test provider only with UI_DEV=1."""
+    return ("gemini", "offline", "ollama") + (DEV_PROVIDERS if dev_mode() else ())
 
 
 def embedder_options() -> tuple:
@@ -163,6 +163,14 @@ def load_defaults() -> dict:
     if "read_charts" in d:
         out["read_charts"] = d["read_charts"] is True
     return out
+
+
+def offline_problem() -> str | None:
+    """Why the offline model cannot be used yet; None when its address is set."""
+    cfg = load_json(LLM_CONFIG)
+    model = cfg["models"][cfg["profiles"]["offline"]["chain"][0]]
+    return None if model["base_url"].strip() else (
+        "The offline server is not set up yet: its address (base_url) is empty in config/llm.json. Nothing was sent anywhere.")
 
 
 def gemini_key_present() -> bool:
@@ -573,7 +581,7 @@ def _answer_view(a: dict) -> dict:
             "more_detail": _more_detail(_f(a, "more_detail")),
             "citations": cites, "calculations": calcs, "claims": claims,
             "has_asks": "asks" in a, "conflicts": _f(a, "conflicts"),
-            "flags": _strs(_f(a, "flags", [])), "missing_evidence": _strs(missing),
+            "flags": sorted(_strs(_f(a, "flags", [])), key=lambda f: bool(_NOT_A_REASON.search(f))), "missing_evidence": _strs(missing),
             "numbers_unsupported": _strs(_f(a, "numbers_unsupported", [])),
             "numbers_rounded": _strs(_f(a, "numbers_rounded", [])),
             "low_confidence": [{k: s[k] for k in ("citation", "quality_class", "table", "row") if k in s}
@@ -581,6 +589,27 @@ def _answer_view(a: dict) -> dict:
             "instructions_applied": [{k: s[k] for k in ("message", "quote", "scope") if k in s}
                                      for s in _f(a, "instructions_applied", []) or [] if isinstance(s, dict)],
             "withheld": _f(a, "model_answer_withheld")}
+
+
+# flags that only tell about the sources or the run, never why an answer is not full: shown after the reasons
+_NOT_A_REASON = re.compile(r"^(?:document issue|source conflict reported|fallback model|a rule in the question was not checked)\b|added to the citations$"
+                           r"|is a chart or image region|is figure text grouped")
+
+
+def answered_by(m: dict) -> str:
+    """The model behind a run's answers, in words."""
+    if m["provider"] == "database":
+        return "Answered from the stored tables"
+    where = {"gemini": "API", "server": "our own server", "ollama": "our own machine"}
+    return (f"Answered by {m['model'] or 'an unknown model'}" + (f" ({where[m['provider']]})" if m["provider"] in where else "")
+            + (", a fallback: the first model failed" if m["fallback"] else "") + (", from a stored reply" if m["replayed"] else ""))
+
+
+def worth_knowing(flags: list[str]) -> list[str]:
+    """What the reader of a full answer must see without opening a tab."""
+    return ["Some of the evidence found was not sent to the model, to stay within its size limit."
+            if f == "reduced evidence" else f for f in flags
+            if f == "reduced evidence" or f.startswith("a rule in the question was not checked")]
 
 
 def _more_detail(d) -> dict | None:
@@ -927,6 +956,8 @@ def _check_provider(provider: str, embedder: str, model) -> str | None:
     """Validate the choice; return the Gemini profile for the model (None otherwise)."""
     if provider not in PROVIDERS or embedder not in EMBEDDERS:
         raise ValueError("bad provider or embedder")
+    if provider == "offline" and offline_problem():
+        raise ValueError(offline_problem())
     if provider != "gemini":
         return None
     models = gemini_models()
@@ -963,19 +994,21 @@ def start_answer_job(sha: str, provider: str, embedder: str, model: str | None =
 
 
 def start_ask_job(ticket: str, question: str, provider: str, embedder: str, model: str | None = None,
-                  read_charts: bool = False) -> dict:
+                  read_charts: bool = False, fresh: bool = False) -> dict:
     if not UUID_RE.match(ticket):
         raise ValueError("bad ticket, provider or embedder")
     profile = _check_provider(provider, embedder, model)
-    q = " ".join(str(question).split())
-    if not q or len(q) > 500:
-        raise ValueError("the question must be 1-500 characters")
+    q = "\n".join(filter(None, (" ".join(ln.split()) for ln in str(question).splitlines())))    # lines may be numbered questions
+    if not q:
+        raise ValueError("the question is empty")
     cmd = [PIPELINE_PY, "-I", BACKEND_SCRIPT, "ask", "--ticket", ticket, "--question", q,
            "--provider", provider, "--embedder", embedder, "--user", ui_user(), "--vault", vault_root()]
     if profile is not None:
         cmd += ["--profile", profile]
     if read_charts and provider == "gemini":
         cmd += ["--read-charts"]                 # chart images go to the Gemini vision model
+    if fresh:
+        cmd += ["--fresh"]                       # a new call even when the same one is stored
     if ui_database():
         cmd += ["--database", ui_database()]
     return _start("ask", cmd, {"ticket": ticket, "provider": provider, "embedder": embedder,

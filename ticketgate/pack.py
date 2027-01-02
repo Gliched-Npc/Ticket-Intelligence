@@ -319,6 +319,8 @@ def write(out_dir: str, result: dict, meta: dict, *, conn, user_id: str, ticket_
     for q in earlier:
         limitations.append(f"Not answered separately: {q['qid']} from {q['message']} (\"{q['quote'][:160]}\"), "
                            f"{q['not_answered_because']}.")
+    for s in result["extraction"]["unlisted_requests"] if "unlisted_requests" in result["extraction"] else []:
+        limitations.append(f"Asked in the latest message but not answered: \"{s[:160]}\".")
     if result["extraction"]["dropped"]:
         limitations.append(f"{len(result['extraction']['dropped'])} extracted items failed validation and were "
                            "dropped (see extraction.dropped).")
@@ -393,7 +395,7 @@ def _markdown(doc: dict) -> str:
          f"Answering model: {doc['answer_model']['provider']} `{doc['answer_model']['model']}`"
          + (" (fallback)" if doc["answer_model"]["fallback"] else "")
          + (" (replayed from the record)" if doc["answer_model"]["replayed"] else "") + ".",
-         f"Status: {doc['status_counts']}. Delivered from: {doc['delivery_counts']}. Output schema: {doc['schema_status']}. Readback ok: {doc['readback']['ok']}.",
+         f"Status: {doc['status_counts']}. Exact table value: {doc['delivery_counts']['database']}, stored text (RAG): {doc['delivery_counts']['rag']}. Output schema: {doc['schema_status']}. Readback ok: {doc['readback']['ok']}.",
          ""]
     for a in doc["answers"]:
         st = a["status"] + (f", model said {a['model_status']}" if a["model_status"] and
@@ -498,8 +500,8 @@ def _pages(detail: dict) -> str:
 
 def _delivery(a: dict) -> str:
     if a["delivery"] == "database":
-        return "DATABASE (a stored table cell, checked against that cell; no retrieval, no model)"
-    return "RAG (retrieved passages answered by the model, then checked)"
+        return "Database: exact table value (copied from the stored table cell, then checked against it)"
+    return "Database: stored text (RAG) (the closest stored passages, answered by the model, then checked)"
 
 
 def _review(doc: dict, pack: A.Pack) -> str:

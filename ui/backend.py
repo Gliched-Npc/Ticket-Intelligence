@@ -5,6 +5,8 @@ with the pipeline's own interpreter (it imports ticketgate); prints one line
 
     python -I ui/backend.py texts  --ticket T --build B --ids a,b,c --user U
     python -I ui/backend.py board  --user U
+    python -I ui/backend.py page   --ticket T --page N --pdf I --user U      (0: the email's own chunks)
+    python -I ui/backend.py vector --ticket T --build B --ids a --user U
     python -I ui/backend.py ask    --ticket T --question Q --provider fake --embedder hash --user U --vault V
 
 Only existing functions are called: ragstore.read_chunks (per-user access,
@@ -17,12 +19,14 @@ decided by the system only; there is no review path (task 7).
 from __future__ import annotations
 
 import argparse
+import base64
 import datetime as dt
 import hashlib
 import json
 import os
 import re
 import sys
+import tempfile
 import uuid
 
 UI_DIR = os.path.dirname(os.path.abspath(__file__))
@@ -67,6 +71,96 @@ def cmd_texts(args) -> dict:
             out[r["chunk_id"]] = {"text": str(text)[:MAX_TEXT], "truncated": len(str(text)) > MAX_TEXT,
                                   "kind": r["kind"], "page_physical": r["page_physical"]}
         return {"texts": out}
+    finally:
+        conn.close()
+
+
+def _page_table(t: dict) -> dict:
+    """The reading of a stored table that its chunks show first."""
+    r = t["readings"][t["primary"]]
+    return {"title": t["title"], "unit": t["unit"], "columns": [r["label_header"], *r["columns"]],
+            "rows": [[w["label"], *(c["raw"] for c in w["cells"])] for w in r["rows"]]}
+
+
+def cmd_page(args) -> dict:
+    """One PDF page as stored: its image, extracted blocks and chunks. Page 0: the email's chunks."""
+    from ticketgate import pack as P, quality as Q, ragstore as R
+    if not UUID_RE.match(args.ticket) or args.page < 0:
+        return {"error": "bad arguments"}
+    conn = connect(args, "worker")
+    try:
+        try:
+            rows = R.read_chunks(conn, args.user, args.ticket)
+        except Exception:  # noqa: BLE001 - no access, no sealed build, ticket not GREEN: nothing shown
+            return {"error": "chunks not available to this user (no access, or no sealed build)"}
+        kinds: dict[str, int] = {}
+        for r in rows:
+            kinds[r["kind"]] = kinds[r["kind"]] + 1 if r["kind"] in kinds else 1
+        docs = {r["document_id"]: r for r in rows if r["document_id"]}
+        if args.pdf < 0 or args.pdf >= max(1, len(docs)):
+            return {"error": "no such PDF"}
+        doc = docs[sorted(docs)[args.pdf]] if docs else None
+        on_page = [r for r in rows if r["page_physical"] == (args.page or None)
+                   and r["document_id"] == (doc["document_id"] if args.page and doc else None)]
+        # down the page, then across; the rows of a table share its box, so they go by row number
+        on_page.sort(key=lambda r: (*((r["bbox"][1], r["bbox"][0]) if r["bbox"] else (0, 0)),
+                                    r["meta"]["row_index"] if r["kind"] == "table_row" else -1))
+        out = {"build": rows[0]["build_id"] if rows else "", "n_chunks": len(rows), "kinds": kinds,
+               "n_pdfs": len(docs), "n_pages": doc["document_pages"] if doc else 0, "page": None, "image": None,
+               "chunks": [{"id": r["chunk_id"], "kind": r["kind"], "tokens": r["token_count"], "bbox": r["bbox"],
+                           "text": r["text_norm"][:MAX_TEXT]} for r in on_page],
+               "marks": [], "marked_pages": []}
+        if doc is not None:
+            issues = _document_issues(conn, args.user, args.ticket, out["build"])
+            out["marks"] = Q.marks(issues, doc["document_id"], args.page)
+            out["marked_pages"] = sorted({e["location"]["page_physical"] for i in Q.contradictions(issues)
+                                          for e in i["evidence"] if e["location"]["document_id"] == doc["document_id"]
+                                          and e["location"]["page_physical"]})
+        if not args.page or doc is None:
+            return out
+        row = conn.execute(
+            "SELECT p FROM tg.read_documents(%s, %s, true) d, jsonb_array_elements(d.model->'pages') p "
+            "WHERE d.document_id = %s AND (p->>'physical')::int = %s",
+            (args.user, args.ticket, doc["document_id"], args.page)).fetchone()
+        if row is None:
+            return {"error": "no such page"}
+        p = row[0]
+        out["page"] = {"size": p["size"], "route": p["route"], "printed": p["printed"],
+                       "blocks": [{"kind": b["kind"], "text": b["text"][:MAX_TEXT],
+                                   "table": _page_table(b["table"]) if b["table"] else None}
+                                  for b in sorted(p["blocks"], key=lambda b: b["order"])]}
+        turn = p["orientation"]["applied_transpose"] if p["orientation"] else None
+        with tempfile.TemporaryDirectory() as tmp, connect(args, "app") as app:
+            try:
+                img = P.render_pages(app, args.user, args.ticket, doc["part_id"], [args.page], tmp,
+                                     rotations={args.page: turn} if turn else None)[args.page]
+                with open(img, "rb") as fh:
+                    out["image"] = base64.b64encode(fh.read()).decode("ascii")
+            except Exception as exc:  # noqa: BLE001 - the stored text is still worth showing; the page says so
+                log(f"page image: {type(exc).__name__}")
+        return out
+    finally:
+        conn.close()
+
+
+def cmd_vector(args) -> dict:
+    """The stored embedding of one chunk and the 5 chunks closest to it."""
+    from ticketgate import ragstore as R
+    if not all(UUID_RE.match(x) for x in (args.ticket, args.build, args.ids)):
+        return {"error": "bad arguments"}
+    conn = connect(args, "worker")
+    try:
+        try:
+            vec = R.read_embeddings(conn, args.user, args.ticket, build_id=args.build, ids=[args.ids])[args.ids][0]
+            near = [(c, d) for c, d in R.search_dense(conn, args.user, args.ticket, vec, 6, exact=True,
+                                                      build_id=args.build) if c != args.ids][:5]
+            rows = {r["chunk_id"]: r for r in R.read_chunks(conn, args.user, args.ticket, build_id=args.build,
+                                                            ids=[c for c, _ in near])}
+        except Exception:  # noqa: BLE001 - as in cmd_texts
+            return {"error": "embedding not available to this user"}
+        return {"vector": [float(x) for x in vec],
+                "near": [{"similarity": round(1 - d, 3), "page": rows[c]["page_physical"], "kind": rows[c]["kind"],
+                          "text": rows[c]["text_norm"][:500]} for c, d in near]}
     finally:
         conn.close()
 
@@ -181,12 +275,13 @@ def _document_issues(conn, user: str, ticket: str, build_id: str) -> list:
 
 def cmd_ask(args) -> dict:
     from ticketgate import answering, llm as L, pack as P, ragstore as R, retrieve as RT, runrecord
-    q = " ".join(args.question.split())
-    if not UUID_RE.match(args.ticket) or not q or len(q) > 500 or args.provider not in ("fake", "gemini", "ollama"):
+    from ticketgate import asked
+    q = asked.typed_text(args.question)
+    if not UUID_RE.match(args.ticket) or not q or args.provider not in ("fake", "gemini", "ollama", "offline"):
         return {"error": "bad arguments"}
-    profile = {"fake": "fake", "ollama": "ollama", "gemini": "testing"}[args.provider]
+    profile = "testing" if args.provider == "gemini" else args.provider
     if args.provider == "gemini" and args.profile:
-        if args.profile not in ("testing", "live", "live_alt"):
+        if args.profile not in ("testing", "live", "live_alt", "live_helium"):
             return {"error": "bad arguments"}
         profile = args.profile
     conn = connect(args, "worker")
@@ -212,7 +307,7 @@ def cmd_ask(args) -> dict:
                           "header_date_raw": now.strftime("%a, %d %b %Y %H:%M:%S +0000"),
                           "source": "dashboard", "header_message_id": f"<{cid}@dashboard.invalid>",
                           "own_text": q}}
-        client = L.LLMClient(app, user_id=args.user, ticket_id=args.ticket, profile=profile, force=False)
+        client = L.LLMClient(app, user_id=args.user, ticket_id=args.ticket, profile=profile, force=args.fresh)
         released = False
 
         def release():
@@ -295,7 +390,7 @@ def main() -> int:
     if hasattr(sys.stdout, "reconfigure"):
         sys.stdout.reconfigure(encoding="utf-8")
     ap = argparse.ArgumentParser()
-    ap.add_argument("command", choices=["texts", "board", "ask", "stop", "uploads"])
+    ap.add_argument("command", choices=["texts", "board", "ask", "stop", "uploads", "page", "vector"])
     ap.add_argument("--user", required=True)
     ap.add_argument("--database", default=None)
     ap.add_argument("--vault", default=os.path.join(UI_DIR, "vault"))
@@ -307,15 +402,18 @@ def main() -> int:
     ap.add_argument("--embedder", default="worker", choices=["worker", "hash"])
     ap.add_argument("--profile", default="")
     ap.add_argument("--read-charts", action="store_true")
+    ap.add_argument("--fresh", action="store_true")         # send even if the same call is stored
     ap.add_argument("--run", default="")
     ap.add_argument("--stage", default="")
     ap.add_argument("--reason", default="")
     ap.add_argument("--out-root", default="")
     ap.add_argument("--sha", default="")
     ap.add_argument("--message-id", default="")
+    ap.add_argument("--page", type=int, default=0)
+    ap.add_argument("--pdf", type=int, default=0)
     args = ap.parse_args()
     fn = {"texts": cmd_texts, "board": cmd_board, "ask": cmd_ask, "stop": cmd_stop,
-          "uploads": cmd_uploads}[args.command]
+          "uploads": cmd_uploads, "page": cmd_page, "vector": cmd_vector}[args.command]
     emit(fn(args))
     return 0
 

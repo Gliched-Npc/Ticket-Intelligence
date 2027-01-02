@@ -15,6 +15,7 @@ from collections import Counter
 
 from ticketgate import docmodel as D
 from ticketgate.db import PROJECT_ROOT
+from ticketgate.group_heads import repeating
 
 DEFAULT_PYTHON = os.path.join(PROJECT_ROOT, "work", ".venv-docling", "Scripts", "python.exe")
 DEFAULT_MODEL_DIR = os.path.join(PROJECT_ROOT, "work", "models", "docling")
@@ -283,12 +284,19 @@ def period_columns(table: dict, n_head: int, value_cols: list[int], words: list,
 
     ys = [max(w.bottom for w in ws) for ws in heads]
     names: dict[int, str] = {}
+    printed: dict[int, str] = {}         # also a name that is only a unit
     for k in span:
         own = below(k, max(ys))
         name = D.clean_text(" ".join(own)) if own else ""
-        if own and not _REFERENCE.search(name) and any(D.find_unit([t])[0] is None and any(ch.isalpha() for ch in t)
+        if own and not _REFERENCE.search(name):
+            printed[k] = name.lower()
+        if k in printed and any(D.find_unit([t])[0] is None and any(ch.isalpha() for ch in t)
                                                        for t in own):
             names[k] = name.lower()
+    everything = sorted(printed, key=lambda k: span[k][0])
+    blocks = repeating([printed[k] for k in everything], len(heads)) if len(heads) > 1 else None
+    if blocks and blocks == (0, len(everything) // len(heads)):
+        names = printed                  # 'Number | %' under each heading: here the unit tells the columns apart
     cols = sorted(names, key=lambda k: span[k][0])
     mids = [(ws[0].x0 + ws[-1].x1) / 2 for ws in heads]
     texts = [D.clean_text(" ".join(w.text for w in ws)) for ws in heads]
@@ -330,8 +338,18 @@ def period_columns(table: dict, n_head: int, value_cols: list[int], words: list,
         ways = shaded or (ways if len(ways) > 1 else [])
     if len(ways) != 1:
         return {}, texts, cols
+    groups, bare = ways[0], []
+    blocks = repeating([names[k] for k in cols], len(heads)) if len(heads) > 1 else None
+    if blocks and blocks[0] == 0 and blocks[1] * len(heads) < len(cols) and len(set(head_colour)) == 1:
+        # a last column whose name does not repeat ('Change') is the last heading's only if that heading is printed further
+        # to the right over its columns than the others are over theirs
+        same = [cols[i * blocks[1]:(i + 1) * blocks[1]] for i in range(len(heads))]
+        aside = [m - (span[g[0]][0] + span[g[-1]][1]) / 2 for m, g in zip(mids, same)]
+        step = min(b - a for a, b in zip((centre[k] for k in cols), (centre[k] for k in cols[1:])))
+        if max(aside) - min(aside) <= step / 4:      # one more column would move the middle by half a step
+            groups, bare = same, cols[blocks[1] * len(heads):]
     # a column between two of one heading's columns is that heading's too, whatever its own name or values
-    return {k: texts[i] for i, g in enumerate(ways[0]) for k in value_cols if g[0] <= k <= g[-1]}, texts, []
+    return {**{k: texts[i] for i, g in enumerate(groups) for k in value_cols if g[0] <= k <= g[-1]}, **{k: "" for k in bare}}, texts, []
 
 
 def heading_problems(table: dict, n_head: int, names: dict[int, str | None], words: list,
@@ -514,6 +532,56 @@ def _heading_again(name: str | None, t: str) -> bool:
             and f" {t.lower()} " in f" {(name or '').lower()} ")
 
 
+def whole_names(table: dict, rules: list[tuple]) -> dict:
+    """A name beside several rows, in a cell of its own: the table reader gives it to the row in its middle, or cuts a
+    wrapped name over the rows. Where lines are drawn between the rows of the other columns and not across the first
+    column, the rows between two lines across it have the one name that is printed there. The cell gets all these
+    rows and is marked "whole". Without such lines nothing is changed."""
+    cells = [c for c in table["cells"] if "box" in c and c["box"] and c["text"].strip()]
+    names = [c for c in cells if c["c0"] == 0 and c["c1"] == 1]
+    rest = [c for c in cells if c["c0"] > 0]
+    if not names or not rest:
+        return table
+    x0, y0, x1, y1 = table["bbox"]
+    left = min(c["box"][0] for c in names)
+    inside = sorted((r for r in rules if y0 - 4 <= r[2] <= y1 + 4 and r[1] > x0 and r[0] < x1), key=lambda r: r[2])
+    levels: list[list[tuple]] = []
+    for r in inside:
+        if levels and r[2] - levels[-1][0][2] <= 2:
+            levels[-1].append(r)
+        else:
+            levels.append([r])
+
+    def over(level: list[tuple], x: float) -> bool:
+        return any(r[0] - 1 <= x <= r[1] + 1 for r in level)
+    starts = {k: min(c["box"][0] for c in rest if c["c0"] == k) for k in {c["c0"] for c in rest}}
+    across = [n for n, lv in enumerate(levels) if over(lv, left)]
+    changed, out = False, list(table["cells"])
+    for a, b in zip(across, across[1:]):
+        inner = levels[a + 1:b]
+        # a line under the numbers only (above a total) is not a line between rows
+        if not inner or not all(over(lv, x) for lv in inner for x in starts.values()):
+            continue
+        top, end = levels[a][0][2], levels[b][0][2]
+        ys = {r: [c for c in rest if c["r0"] == r and top < (c["box"][1] + c["box"][3]) / 2 < end] for r in range(table["n_rows"])}
+        rows = [r for r in ys if ys[r]]
+        own = [c for c in names if top < (c["box"][1] + c["box"][3]) / 2 < end]
+        cuts = [lv[0][2] for lv in inner]
+        bands = [sum(y < min((c["box"][1] + c["box"][3]) / 2 for c in ys[r]) for y in cuts) for r in rows]
+        if not own or bands != list(range(len(rows))) or len(rows) != len(cuts) + 1 or rows != list(range(rows[0], rows[-1] + 1)) \
+                or any(c["r0"] < rows[0] or c["r1"] > rows[-1] + 1 or c["header"] for c in own):
+            continue
+        own.sort(key=lambda c: c["box"][1])
+        if len(own) == 1 and (own[0]["r0"], own[0]["r1"]) == (rows[0], rows[-1] + 1):
+            continue                     # the reader saw the merged cell itself
+        boxes = [c["box"] for c in own]
+        out = [c for c in out if not any(c is o for o in own)]
+        out.append({**own[0], "r0": rows[0], "r1": rows[-1] + 1, "text": " ".join(c["text"].strip() for c in own), "whole": True,
+                    "box": [min(q[0] for q in boxes), min(q[1] for q in boxes), max(q[2] for q in boxes), max(q[3] for q in boxes)]})
+        changed = True
+    return {**table, "cells": sorted(out, key=lambda c: (c["r0"], c["c0"]))} if changed else table
+
+
 def split_repeated(table: dict) -> list[dict]:
     """A table whose headings are printed again lower down is two tables read as one ('2024 | Stock | Loans' above
     '2023 | Stock | Loans'): each with its own headings. Only where the lower one prints a name of its own, beside
@@ -644,6 +712,10 @@ def to_reading(table: dict, page_words: set[str], reader: str, lines: list[list[
                and any(_is_number(t) for row in body for t in row[first + 2:]))
     if grouped:
         label_cols = [first, first + 1]
+    else:
+        for c in table["cells"]:
+            for r in range(c["r0"], c["r1"]) if "whole" in c else ():
+                grid[r][0] = D.clean_text(c["text"])
     value_cols = [k for k in range(n_cols) if k not in label_cols]
     # without a label column the first column holds the row names
     under = value_cols if label_cols else value_cols[1:]
@@ -660,7 +732,7 @@ def to_reading(table: dict, page_words: set[str], reader: str, lines: list[list[
     if any(sum(_heading_again(header[k], row[k]) for k in under) >= 2 for row in body):
         doubts.append("the headings are printed again lower down; the rows below may belong to another period")
     columns = [header[k] for k in value_cols]
-    cores = {_core(w) for w in page_words}
+    cores = {_core(D.clean_text(w)) for w in page_words}
     printed = [[_plain(t) for t in ln] for ln in lines or []]
 
     def glued(t: str) -> bool:

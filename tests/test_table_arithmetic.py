@@ -178,9 +178,9 @@ def _tb(labels, spanning=()):
             "column_header_labels": list(labels), "header_spanning_labels": list(spanning)}
 
 
-def test_a_flat_header_stays_with_stage_1():
+def test_a_flat_header_triggers_no_rule_but_is_read_again():
     e = T.escalation(_tb(["2031-32", "2030-31"]), 0.5)
-    assert e["stage2"] is False and "header_hierarchy" not in e["triggered"]
+    assert e["stage2"] is True and "header_hierarchy" not in e["triggered"]
 
 
 @pytest.mark.parametrize("labels,spanning", [
@@ -211,3 +211,11 @@ def test_percent_rows_and_side_by_side_totals():
     assert D.check_total_rows(side) == "PASS"
     wrong = rd(["2031", "2031"], [("Staff", ["400", ""]), ("Rent", ["200", ""]), ("Total cost", ["", "650"])])
     assert D.check_total_rows(wrong) == "FAIL"
+
+
+def test_items_followed_by_the_same_items_added_up_by_group_agree_with_the_total():
+    """Ferries and barges by port, then all ferries and all barges, then the total: the rows above are twice the total."""
+    rows = [("North ferries", ["30", "20"]), ("North barges", ["(5)", "(4)"]), ("South ferries", ["8", "9"]),
+            ("All ferries", ["38", "29"]), ("All barges", ["(5)", "(4)"]), ("Total", ["33", "25"])]
+    assert D.check_total_rows(_reading(rows, ["2031", "2030"])) == "PASS"
+    assert D.check_total_rows(_reading([*rows[:4], ("All barges", ["(5)", "(9)"]), rows[5]], ["2031", "2030"])) == "FAIL"

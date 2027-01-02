@@ -1445,3 +1445,184 @@ New empty setup: database `tickets_fresh2`, files `work/fresh_2026-12-25/`, app 
 report (63 pages, not opened before): 12 of 12 main numbers right, one of them labelled "Partly answered". Only 4 of 9 table questions came from the database.
 `85d9419`: a clean RAG answer whose first number is the cell's is enough; RAG's text is kept under the answer. Effect is small: 1 of 55 saved
 rejections moves. Full tests: 1,310 passed, 1 skipped, 0 failed. Details: end of `docs/12_unseen_test.md`.
+
+### Inside the PDF page (31 December)
+View-only app page for any stored report (dropdown as on Ask): PDF page with the chunk boxes, what was extracted, the chunks, and the embedding of the picked chunk with its
+5 closest chunks. Reads only what is stored (`backend.py page` and `vector`). A table row has no box of its own: its whole table is boxed.
+
+### Page 17, a time line stored with its meaning (31 December)
+Three general fixes, one commit each, on `page-17-meaning` (on top of `a1b1d01` of `page-183-meaning`): a month without an event stays in the time line;
+the signs (icons) beside the events take their meaning from the key the document prints, on whatever page (`extraction/signs.py`, runs once all pages are read);
+each month is one chunk with its year, its events and what their signs mean, plus one chunk per sign with all its events.
+Finance: 34 of 34 signs right by eye. Over all 254 pages only page 17 changed (12 chunks more).
+The extraction code changed, so finance shows this only after a new reading. The stored data is NOT rebuilt yet: the user decides.
+Open: the same signs on pages 22, 36 and 48 are not linked; the reader looks for signs only on time lines.
+### Page 18, stored with its meaning (31 December)
+Five general fixes, one commit each: a row of big values is stored with its section, explanation, text beside it and source; loose words of a figure
+are dropped when every value has its name; blocks of only periods or values name their figure; a clearly larger heading on the same page is kept above;
+an icon takes the heading beside it (`frozen-run/7`). Compared over all 254 pages: 138 chunks changed, 1 dropped, 3,404 facts the same.
+Search by meaning only: "Which KPIs measure SO1 Growth, and their values?" finds the values at 24 and 15 (was 1,153 and 725).
+Sixth fix, after reading every piece alone as for page 183: the explanation, name and source of a figure say which figure they belong to.
+The stored data is NOT rebuilt yet: the user decides. Open: page 21 has no explanation (its text is inside a picture region), page 23 has a
+section named only "KPI:" and two results without a source; page 20 icon section.
+
+### Page 22, sentences and icons (31 December)
+Branch `page-22-meaning`, on top of `page-183-meaning`. Two general fixes: a sentence cut by a column break before a name or a number is joined again
+(an open bracket, a comma, or a last word such as "the" or "of" says it goes on); an icon is stored in the section of the heading beside it, and a photo
+beside another column no longer counts as an icon. Compared over five reports: 104 pieces joined into the one before, no word lost, no table text changed.
+The titles of continued tables come from `page-200-meaning`. The icons in table rows (19, 21, 22, 24, 25; ten rows) are read by `extraction/signs.py` from the key on page 16 and stand in the row and the whole table;
+a table whose row names are not all found gets none, with a flag. Tables write out their short names (FRS on 21 and 22; 491 finance pieces changed, only added to).
+The icons show only after `signs.py` has run on the reading (about 1.5 minutes for tables). Open: the icons beside paragraphs on page 36.
+The stored data is NOT rebuilt.
+
+### Page 49, stored with its meaning (31 December)
+Commits on `page-49-meaning` (from `a1b1d01`), general rules only. A number in brackets in a figure gets the period the figure gives it (pages 49, 50);
+printed figure values with a sure name (pages 7, 49, 50, 99-102) carry no "approximate" flag or warning; rows with the same words cut into other columns are no difference between readings; the picture copy
+of a figure read elsewhere keeps only the words that reading lacks; a table or figure carries the sentence that says what it is for; exact lookup ignores the
+note column, and the second column names a row where the first repeats. Compared over all 254 pages: 182 chunks changed, no cell, row label or quality mark
+changed. 909 exact questions: 139 answered (was 131), none changed. Not done on purpose: exact cells for the figure's rounded amounts, because page 144 has the
+same amounts in £m and the two would look like a conflict. The stored data is NOT rebuilt yet: the user decides.
+
+### Page 76, stored with its meaning (31 December)
+Branch `page-76-meaning`, on top of `page-183-meaning` (which gives drawings their title and section). Four general fixes: the words of a diagram are
+read box by box when the usual order tears a box apart (`frozen-run/9`); boxes and titled areas are said in the order of the page; a figure without a
+caption beside it gives the title it prints itself, so a question naming "Figure 12" also gets its links; short names in a diagram are spelled out.
+Compared over all 254 pages: 21 entries changed, none dropped, no number lost. Full tests: 1,943 passed, 16 skipped.
+Search with reranker, in memory: "What does Figure 12 show?" and "levels of the hierarchy" now bring the links. Worse: "What does the Audit and Risk
+Committee connect to?" now brings page 65 and not page 76; with "in the risk management framework" added, page 76 is first.
+The stored data is NOT rebuilt.
+
+### Page 56, text printed on a picture (31 December, branch `page56-picture-text`)
+A page that is one picture with a large title opens a part of the report (pages 12, 46, 56, 142, 218, 238). The title is now a heading, text printed
+level under it is stored as paragraphs with their own sub-heading, and every later page carries the part's name until the next part opens (`frozen-run/8`).
+A picture that was checked no longer says "not yet read" in its details. Slanted lines (photographed page, 238) stay with the picture.
+Compared over all 254 pages: the content changed on those six pages only; 3,118 other entries gained the name of their part, none lost a section.
+Search trial without reranker, 42 expected items: in the top 10 38 (was 36), in the top 30 39 (was 40; the whole-table entry of page 144 for Q4).
+"Which report includes the auditor's opinion?" 3 (was 24). The stored data is NOT rebuilt yet: one rebuild after the other page branches are in.
+Not done: what a photo shows is not described; the entry says so.
+Page 55 (coloured shapes, no words): such a page (also 11, 217, 253) now names its colours, says no key gives them a meaning, and no longer takes the
+section printed before it; it keeps the name of its part. A photo gets no colours: its large even areas cover less than 90% of the page.
+Prakash's "56: only colours" fits PDF page 55, not 56; to be confirmed.
+
+### All page fixes merged (31 December)
+`docling-tables` now holds the branches of pages 17, 22, 49, 51, 56, 76, 183 and 200-201 (page 18 was there already); `frozen-run/10`. Settled by hand: one function
+for short names (page 51's, plus names like HB(RC) from page 76); a bracket in a figure is dated (page 49), page 183's general note stays only where no date is found;
+"approximate" goes only when value and name are sure; an introducing sentence is stored once.
+Compared over all 254 pages with the version before: 3,247 -> 3,145 chunks (paragraphs joined), no table cell or row name changed, no number lost.
+Search, 38 questions, approximation with reranker: entry first 24 -> 26; top 8 33 -> 32. Worse: the Outturn total of page 109, 2 -> 5. Weak before and after: energy use (33 -> 32).
+"Which key events related to stability?" has no entry until the signs of page 17 are read.
+Tests: 2,023 passed in the copy; the files that need the main folder's tools run again there: 144 + 291 + 34 (UI) passed.
+NOT done: the new reading of finance.eml (page 17 signs and August, signs in table rows), the reload, Q1-Q9 on the new text.
+
+### Contradictions highlighted on the PDF page (31 December, branch contradictions-on-page)
+"Inside the PDF" marks in yellow the numbers of the report that contradict each other, with one sentence each and the list of pages. Only what the
+report says against itself, every number read again as stored; extraction errors, doubtful findings and missing references are not marked.
+Checks: a Total column is compared with the columns it covers; a sum per kind of row with its rows; a note heading that starts with an abbreviation
+is found (13 false "Note 15" findings gone); a total that is off counts as a misprint only when another column adds up or one digit differs.
+Finance, all five checked by eye: 18 (0.4% / 0.2%), 109 (Capital 29,296,261 / 29,296,161), 115 (1,852,317 / 1,852,117), 183 (10,544 / 10,554),
+233 (2024-25 totals leave out 13.6). The four other loaded reports: the two new checks raise nothing.
+Merged into `docling-tables`; both stored finance copies were checked again (`scripts/validate_document.py --reread`): the five pages show in the app.
+Exact places need the frozen OCR lines; a report read from its own text layer gets the box of the block or table.
+
+### A question that names a page gets that page's text (31 December)
+Q8 ("the email on the final page") abstained after the reload. The address was stored right on page 254 but never sent to the model: search ranks by words
+and nothing told it which page is the final one. It had passed narrowly before; the new section line ("Trust Statement > ...") tipped it out.
+Now "the first / last / final page", "page 183", "pages 4-6" and "printed page 253" add the stored text of those pages, first in the evidence
+(`answering.named_pages`, recorded as `named_pages_added`). A page number is the physical one unless the question says "printed page". More than 10 pages
+named: none are added. A question that names no page is unchanged.
+Not done: the ticket's own emails still take places in the search result before they are dropped.
+
+### A page number nobody printed is no longer called printed (31 December)
+Q8 said "physical page 254, printed page 253", but the back page prints no number: extraction had worked 253 out from page 253 before it, and that was lost
+on the way to the answer. Such a number (no number found, numbered pages on one side only) is no longer given to the model, confirmed in a claim or listed in
+the sources. Finance: pages 2, 3 and 254. Pages 5, 8, 112 and 113 keep theirs: they do print it, white on red, where OCR missed it.
+A question can still ask for "printed page 253" and gets page 254. Nothing is reloaded: the source of the number was stored already.
+
+### Gemini Helium can be picked (1 January)
+Under Advanced (profile `live_helium`): Helium first, Flash-Lite if it fails. Nothing else uses it and the default stays Flash 3.6.
+Two tiny test calls answered right, in 31 and 35 seconds. 20 free calls a day. Three finance questions were answered with the right main figures, in about 8 minutes. Not tried on pictures, so chart reading goes to Flash-Lite.
+
+### Quiet failures made visible (2 January)
+Same rules for every model. An answer with a number in no cited source, or a sum Python disagrees with, is now "partly" (the model chooses the order of a
+difference, so there only the size counts). The size limit counts the whole prompt, also a correction's note, and "reduced evidence" survives a correction and
+shows on the card. A rule only the model says it followed is named. `gemini_tiebreaker` is obeyed: with it off no image of an identifier is sent, so two readings that
+differ stay open. An Ask that ends without a result is an error. The model's settings are part of the key of a stored reply: the first repeat of an old question
+sends new calls; `--replay-only` still finds the old ones.
+Tests: 2,259 passed. 26 saved asks replayed without sending: 23 keep their status; 3 are not found, before these changes either.
+NOT done: a right number with a wrong meaning in a sentence; a page that search never sent; anything for the offline model.
+
+Live test after these fixes (2 January, Flash-Lite, every call fresh): Q1-Q9 word for word as in the three rounds of 1 January, 8 answered, Q5 still wrongly
+"partly". Q10 "partly", the main figures are right and UKAR's income is named as UKAR's. The test showed one false alarm: "(£877.6m)" was not read as a minus, because the unit stands
+inside the bracket; fixed in the sign check only.
+
+### One claim with two years of the same row (2 January)
+Q5 was "partly" although right: its claim gives 28,873 and 30,169, the quote holds only the first. `cells_prove` can confirm the second from the stored row, but
+stopped at harmless words. Now "exact", two or more words that repeat a heading over the table, and words after the last number that are in its own column name
+count as explained. Swapped years, another column or row, "not restated", another month, unit or sign are still refused.
+Rechecked on the 78 stored answers of the finance report: only Q5 changes (its 3 wordings), to "answered". Tests: 2,201 passed.
+Still refused on purpose: a claim that mixes two rows (Q10: 1,424 and 1,279) or gives a sum that is not printed.
+
+### Offline connection and settings per model (2 January)
+Built in code and tried only against a small stand-in server on this PC. Nothing was sent to Prakash's server, nothing installed or downloaded.
+Offline is a mode of its own (profile `offline`, "Offline (our own server)" under Advanced, `--provider offline`), through the same pipeline and the same checks as Gemini.
+- All settings stand per model in `config/llm.json`: address, name of the key's variable, context, prompt size, output size, pieces of evidence, questions per call,
+  time limit, tries, thinking. The ones of `offline-qwen3.8-27b` are first guesses, to be measured on the server.
+- A profile marked `offline` refuses any API model, before anything is sent. Addresses: only this PC, a private address, or a name listed in `own_hosts`; https, or
+  `private_network` when a VPN protects it. No proxy, no redirect, no Ollama cloud model. An API profile may still list the offline model as its second.
+- General rules in place of "if Ollama": `questions_per_call` (several wrong answers are now corrected one by one, before they were not corrected at all), and no
+  model is told that it is a fallback. Thinking text before a reply is removed, a reply that was cut off says so, a model the server does not have is named.
+- Ask and the run page say which model answered.
+To set it up: put the address and the server's own model name in `config/llm.json`, the key in `.env` as `OFFLINE_LLM_API_KEY`, run `scripts/db_migrate.py`
+once (013 lets the record of calls accept the new kind), then measure. Until then the choice says that it is not set up.
+The server must speak the common chat format (vLLM, llama.cpp, SGLang, LM Studio and Ollama do).
+NOT done: any answer from Qwen3.8-27B; pictures and charts offline (not sent, said so); a switch from one mode to the other by itself.
+Tests: 2,345 passed, 10 skipped. Gemini: the key of a stored reply is the same as before for every model in the config, and its prompts are built as before; no live Gemini call was made.
+
+Live test on today's code (2 January, Flash-Lite, every call fresh: 15 calls, none failed; runs `20270102T070322Z-566d2f` and ask `20270102T070732Z-d7839e`):
+Q1-Q9 all "answered" with the right figures, Q5 no longer "partly". Prompts to Gemini are the same as before the offline change. Two faults:
+- Q6 writes pounds before figures that are in thousands ("£7,410 non-voted"); only the line at the end says £000's. Not flagged.
+- Q10 ("partly") says the obligations add £54m of benefits paid; it must be taken off (1,093 + 51 - 29 - 124 - 9 - 54 = 928). The sentence is in no claim, so no check saw it.
+
+### Units rule built, and a locked test of 20 new questions (2 January)
+Rules and edge cases: `docs/13_units_and_signs.md`. Built: rule 1 (an amount of a cited row gets its size in the sentence). On 85 saved answers it changes the 5 replies
+with the fault and no status. Rule 2 (added or taken off) is only written down. Tests: 2,345 passed, 10 skipped.
+The test: sheet `Question_Sheet_2027-01-02.xlsx` in Downloads, answers read from page pictures, locked before the fix; results in `Question_Results_2027-01-02.xlsx`.
+Finance, Flash-Lite, every call fresh (56 calls): 16 right, 3 partly, 1 wrong. No wrong unit in 10 and no wrong direction in 8, one run each: the model wrote the sizes itself,
+so the new rule was not needed there.
+- F1, our own fault: the database step delivers one cell for a question that asks for three; Gemini's own answer had all three (`same_main_number` in `facts.py` looks at the first number only).
+- F12, wrong and shown as "answered": 5,000 and 6,510 (due after 1 year, p144) given as the total; right is 6,480 and 7,638 (p174, was sent). Two rows of p144 have the same name.
+- F6, F9 right but "partly". F17 leaves out the two steps. F18 does not give the subtotals asked for.
+Not run: part 2 of the sheet (46 older questions, six reports): they are not loaded, 551 pages, an estimated 4 to 5 hours on the graphics card.
+
+### The database step no longer shortens a full answer (2 January)
+Correction to F1 above: the full answer was not lost, the app showed it below as "More detail"; the headline answer had one figure of three.
+Fix (`facts.py`): a cell replaces the full answer only when its sentence covers all the question names (`_asks_more`); a direct lookup also steps back when the
+question names another row or column of the table (`_names_another`). 113 saved answers: F1 was the only one cut. F1 live: all three figures, "answered".
+Tests: full suite passed except one new test with a wrong example in it; example corrected, `test_facts.py` passes, code unchanged since.
+Q10 to Q15 asked live (Flash-Lite): Q12 "answered", the others "partly". Raw answers: `Q10_to_Q15_raw_answers_2027-01-02.md` in Downloads.
+Not scored, nothing fixed: the user reads them first.
+
+### Q10 to Q15 checked against page pictures (2 January, nothing fixed)
+List: `Q10_to_Q15_check_against_PDF_2027-01-02.md` in Downloads. Copied figures are right except one (Q11: 61 for 55). The mistakes are in what a figure is called, whose it
+is, its unit, direction or date: Q11 liabilities called maximum exposure; Q12 whole Group's net position given for the EU settlement and shown as "answered"; Q13 Pool Re's
+derivatives counted as the Bank of England's; Q14 no "million" (the cited tables print no unit) and "increased" for a fall; Q15 date of the second tranche given to the first.
+The passage that settles it was not sent to the model in Q13 (p178, Pool Re) and Q15 (p134, 6 March); in Q11 and Q12 it was.
+
+### Flash 3.6 on Q10 to Q15 (2 January, no code changed)
+Comparison: `Flash36_vs_FlashLite_2027-01-02.md`, raw answers: `Q11_to_Q15_raw_answers_Flash36_2027-01-02.md`, both in Downloads. Flash-Lite split the questions, 3.6 answered.
+The mistakes of Q11, Q12, Q13 and Q15 are gone; Q14 still has no unit and is now "answered". New: Q12 places pension payables within one year, Q15 leaves out 1,734.
+Right answers of Q11 to Q13 stay "partly" for form: "2024-25" against the column "March 2025"; Article numbers "142" and "147" taken for figures; table values without a column name.
+Q10: no answer. Of 23 tries on 3.6, 7 gave a reply: 13 errors (503 overload, and 504 at our limit of 120 s per call), 3 refused because the free calls were used up.
+With 300 s (test script only) four of four questions got a reply before that; one took 140 s. Free calls of 3.6 are back on 3 January, 13:30.
+
+### Fixes after the checks of Q10 to Q15, and Q1 to Q15 on three models (2 January)
+Comparison: `Q1_to_Q15_three_models_checked_2027-01-02.md`, raw answers: `Q10_to_Q15_raw_answers_three_models_2027-01-02.md`, both in Downloads. Rules: `13_units_and_signs.md`.
+Built: wrong direction and wrong year are caught and said first (`wording.py`); missing units come from the same rows of another table; restatement rows and a part printed in another
+size are found by the document check; the page text beside tables goes to the model; 300 s per call. Right answers are no longer refused for: both years in one claim, joined quotes,
+brackets the source prints, "Article 147", tables continued from the page before, sums shown in the text.
+3.8-flash and Helium: Q1 and Q10 to Q15 right. Q2 to Q9 not run there: Google's 20 free calls a day were used up (its 503 errors count), back 3 January 13:30.
+Flash-Lite: Q1 to Q5, Q7 to Q9 right, Q6 with one wrong side number (marked "partly"); Q11 and Q12 wrong in meaning, Q10, Q13, Q14, Q15 partly.
+Our own slip: the added page text made Flash-Lite give up on Q1, twice, with the same request. First taken for chance, wrongly. Now a question without an answer is asked once more without that text.
+Open, no safe general check found: liabilities called exposure (Q11, no warning shown), the whole Group's figure for a part (Q12), one body's figures counted as another's (Q13), a part left out
+of an answer still marked "answered" (Q15). The stronger models did not make these mistakes.
+Tests: full suite 2,423 passed, 10 skipped. Replay of 139 saved answers before the last two small fixes: no accepted claim lost, 77 more accepted.

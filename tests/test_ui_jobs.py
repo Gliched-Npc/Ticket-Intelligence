@@ -154,7 +154,7 @@ def test_ask_form_preselects_defaults_inside_advanced(env):
 
 def test_fake_and_hash_hidden_unless_ui_dev(monkeypatch):
     monkeypatch.delenv("UI_DEV", raising=False)
-    assert C.provider_options() == ("gemini", "ollama")
+    assert C.provider_options() == ("gemini", "offline", "ollama")
     assert C.embedder_options() == ("worker",)
     monkeypatch.setenv("UI_DEV", "1")
     assert "fake" in C.provider_options() and "hash" in C.embedder_options()
@@ -165,11 +165,19 @@ def test_gemini_models_come_from_config_and_ollama_is_labelled():
     assert "gemini-3.8-flash" in models and C.flash_lite_model() in models
     assert "lite" in C.flash_lite_model()
     assert C.provider_label("ollama") == "Ollama (small tickets only)"
+    assert C.provider_label("offline") == "Offline (our own server)"
+
+
+def test_helium_is_a_choice_and_no_other_run_uses_it():
+    cfg = C.load_json(C.LLM_CONFIG)
+    assert C.gemini_models()["gemini-helium"] == "live_helium"
+    assert C.load_defaults()["model"] != "gemini-helium"
+    assert [p for p, v in cfg["profiles"].items() if "gemini-helium" in v["chain"]] == ["live_helium"]
 
 
 def test_upload_dropdowns_have_no_dev_options_and_the_free_tier_note(env):
     at = goto(login(app()), "Upload")
-    assert at.selectbox(key="w_up_provider").options == ["Gemini", "Ollama (small tickets only)"]
+    assert at.selectbox(key="w_up_provider").options == ["Gemini", "Offline (our own server)", "Ollama (small tickets only)"]
     assert at.selectbox(key="w_up_embedder").options == ["worker"]
     assert C.FREE_TIER_NOTE == ("Free tier: about 20 calls a day on this model. "
                                 "Use Advanced to pick Flash-Lite for testing.")
@@ -444,3 +452,24 @@ def test_chart_reading_switch_is_in_advanced_and_off_by_default(env):
     assert not at.exception
     (cb,) = [c for c in at.checkbox if c.key == "up_read_charts"]
     assert cb.value is False and "Gemini vision" in cb.label
+
+
+# --- an Ask that ends without a result says so ----------------------------------------------------------
+
+@pytest.mark.parametrize("script,error", [
+    ("import sys; print('Traceback: out of memory'); sys.exit(3)", True),
+    ("print('UIJSON:{\\\"stopped\\\": \\\"no model\\\"}')", False)])
+def test_an_ask_that_crashes_is_an_error_not_finished(env, monkeypatch, script, error):
+    out, _, tmp = env
+    _write_pack(out)
+    fake = tmp / "fake_backend.py"
+    fake.write_text(script.replace('\\"', '"'), encoding="utf-8")
+    monkeypatch.setattr(C, "BACKEND_SCRIPT", str(fake))
+    job = C.start_ask_job(TICKET, "What is the total?", "gemini", "worker", model="gemini-3.6-flash")
+    C.wait_job(job, 30)
+    at = goto(login(app()), "Ask")
+    at.session_state["ask_job"] = job
+    at.run()
+    assert not at.exception
+    assert any("was not answered" in e.value for e in at.error) is error
+    assert ("exit code 3" in all_text(at)) is error

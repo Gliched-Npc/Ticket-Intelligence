@@ -122,3 +122,48 @@ def test_a_long_list_is_split_at_its_items_and_every_piece_keeps_the_intro():
         assert c.text.startswith("List: The works finished in the year were:\n• lock gate"), c.text[:80]
     assert all(c.token_count <= 60 + 10 for c in paras)
     assert K.check_chunks(doc, chunks, report["skipped_blocks"])["n_problems"] == 0
+
+
+def _sections(*blocks):
+    return {c.text.split("\n")[-1]: c.text.split("\n")[0] for c in _chunks(_doc([list(blocks)]))[0] if c.kind == C.K_PARAGRAPH}
+
+
+def test_a_table_title_as_large_as_the_heading_above_it_ends_that_section():
+    got = _sections(_b("b1", D.KIND_HEADING, "paragraph_title", "8. Cash", 100), _b("b2", D.KIND_PARAGRAPH, "text", "Cash rose.", 140),
+                    _b("b3", D.KIND_HEADING, "table_title", "9. Trade payables", 200), _b("b4", D.KIND_PARAGRAPH, "text", "Payables fell.", 400),
+                    _b("b5", D.KIND_HEADING, "table_title", "the amounts are shown below:", 500), _b("b6", D.KIND_PARAGRAPH, "text", "Other text.", 600))
+    assert got == {"Cash rose.": "Section: 8. Cash", "Payables fell.": "Section: 9. Trade payables", "Other text.": "Section: 9. Trade payables"}
+
+
+def test_a_small_table_title_stays_under_its_section():
+    big = _b("b1", D.KIND_HEADING, "paragraph_title", "8. Cash", 100)
+    big.bbox[3] = 160.0
+    got = _sections(big, _b("b2", D.KIND_HEADING, "table_title", "Cash by year", 200), _b("b3", D.KIND_PARAGRAPH, "text", "Cash rose.", 400))
+    assert got == {"Cash rose.": "Section: 8. Cash"}
+
+
+def test_a_running_line_down_the_side_or_seen_as_a_header_elsewhere_is_no_text():
+    def b(bid, label, text, box):
+        x = _b(bid, D.KIND_OTHER if label == "header" else D.KIND_PARAGRAPH, label, text, 0)
+        x.bbox = box
+        return x
+    tab, side = [1100.0, 20.0, 1200.0, 44.0], [20.0, 700.0, 44.0, 1100.0]
+    doc = _doc([[b(f"p{i}-1", "header" if i < 2 else "text", "Annexes", tab), b(f"p{i}-2", "aside_text", "Annual Report 2031", side),
+                 b(f"p{i}-3", "text", f"Body {'abc'[i]}", [100.0, 300.0, 900.0, 330.0])] for i in range(3)])
+    D.mark_running_headers(doc.pages)
+    assert [x.text for _, x in doc.blocks() if D.FLAG_RUNNING not in x.flags] == ["Body a", "Body b", "Body c"]
+    one = _doc([[b("p0-1", "text", "Annexes", tab)], [b("p1-1", "header", "Annexes", tab)]])
+    D.mark_running_headers(one.pages)
+    assert D.FLAG_RUNNING not in one.pages[0].blocks[0].flags                 # seen as a header only once: not enough
+
+
+def test_the_name_up_the_side_of_a_chart_says_what_its_values_are():
+    b = _b("c1", D.KIND_CHART, "chart", "", 100)
+    line = lambda text, x0, y0, x1, y1: {"text": text, "box": [x0, y0, x1, y1], "score": 0.99}
+    row = {"name": "2031", "values": [{"text": "about 5", "how": "measured", "sure": True}], "beside": []}
+    b.chart = {"caption": "Income by year", "ocr_lines": [line("Income (£m)", 100, 200, 120, 330), line("2031", 200, 400, 240, 420)],
+               "checked": {"axis": "x", "series": ["Income"], "how": "measured", "rows": [row], "left_over": []}}
+    doc = _doc([[b]])
+    chart = C.chart_chunk("t" * 8, "p" * 8, "s" * 64, doc, doc.pages[0], b)
+    text = C.chart_values_chunk("t" * 8, "p" * 8, "s" * 64, doc, doc.pages[0], b, chart).text
+    assert "The values are: Income (£m)" in text and "2031: approximately 5" in text and "approximate, not exact, because no number is printed" in text

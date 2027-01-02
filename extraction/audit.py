@@ -15,8 +15,8 @@ import common as C
 import tables_rebuild as T
 
 COUNT_TEXT_CELLS = False  # --count-text-cells: the pre-fix run's counting (numbers inside text cells too)
-RULE = ("A reading passes when it has body rows, no row-cell-count flag and its arithmetic status is not FAIL "
-        "(NOT_CHECKABLE is not a failure, but a reading with no rows has nothing checked and does not pass). "
+RULE = ("A reading passes when it has body rows, no row whose values are miscounted or misplaced, its arithmetic status is not FAIL "
+        "and no value stands in its column names (NOT_CHECKABLE is not a failure, but a reading with no rows has nothing checked and does not pass). "
         "Exactly one passes -> that reading is selected. Both pass or both fail -> 'unresolved', both kept. "
         "Tables not sent to stage 2 have one reading: 'stage 1 only (rules passed)'. Nothing is overwritten.")
 
@@ -171,7 +171,7 @@ def select(run, write):
             e = {"page": p, "printed_label": res["printed_label"], "table_id": t["table_id"],
                  "stage1": {"ref": f"pages/p{p:03d}/result.json tables[{t['table_id']}].stage1",
                             "row_flags": len(s1f), "arithmetic": a1,
-                            "passes": passes(s1f, a1, bool(t["stage1"]["rows"]))}}
+                            "passes": passes(s1f, a1, bool(t["stage1"]["rows"])) and not t["stage1"]["values_in_headings"]}}
             s2 = t["stage2"]
             if not isinstance(s2, dict):
                 e["selected"] = "stage1"; e["class"] = "stage 1 only (rules passed, no stage-2 read)"

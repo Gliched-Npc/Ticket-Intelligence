@@ -397,6 +397,8 @@ One command runs everything, from the raw email to a submission pack:
 #                  bounded retries) the run stops and reports it instead of falling back
 ```
 
+`scripts/page_list.py --ticket <id>` writes `out/<ticket>/page_list.csv` (opens in Excel): one row per page of every attached document, what the page shows, what is stored of it, and what is missing. Read-only.
+
 Stages: gate (`verify_input.py --persist`; only a GREEN ticket goes on) →
 extraction route per released PDF (a frozen run whose pinned PDF hash
 matches; else the text layer; else the extraction controller in `work/extract`
@@ -413,7 +415,7 @@ point at the newest run. A thread with no question stops with `stopped.json`
 
 LLM settings are in `config/llm.json` (model ids, digest and licence pins, profiles, daily caps,
 retries, token budgets), not in code. Profiles: `testing` = Gemini Flash-Lite
-→ Ollama `qwen2.5:7b-instruct-q4_K_M` (Apache-2.0, pinned by digest and licence hash; llama3.1:8b rejected on licence grounds); `live` = Gemini Flash → Flash-Lite → Ollama; `live_alt` = the alternative Flash → Flash-Lite → Ollama; `ollama` = Ollama only; `fake` = deterministic,
+→ Ollama `qwen2.5:7b-instruct-q4_K_M` (Apache-2.0, pinned by digest and licence hash; llama3.1:8b rejected on licence grounds); `live` = Gemini Flash → Flash-Lite → Ollama; `live_alt` = the alternative Flash → Flash-Lite → Ollama; `ollama` = Ollama only; `offline` = the model on our own server (empty address until it is set up; never an API); `fake` = deterministic,
 no network. temperature 0, no tools, JSON schema output. Every call (and
 every replay, refusal and failed attempt) is a row in the append-only
 `tg.llm_calls`; an identical request is replayed from it instead of sent.

@@ -8,9 +8,10 @@ label_pass:  printed page labels from OCR, checked against neighbouring pages' o
 finalise_page: result.json, every piece marked with its source (text_layer / ocr),
   stage-1 and stage-2 readings both kept, with the escalation reason.
 """
-import pathlib, sys
+import pathlib, re, sys
 sys.path.insert(0, str(pathlib.Path(__file__).parent))
 import common as C
+import grid_place
 import tables_rebuild as T
 
 
@@ -23,26 +24,61 @@ def analyse_page(run, p):
         from PIL import Image
         gray = np.asarray(Image.open(C.page_dir(run, p) / "page150_upright.png").convert("L"))
     tables = []
+    regions = [dict(r, text=text_in(w["lines"], r["coordinate"])) for r in s1["layout_regions"]] if s1["tables"] else []
     for t in s1["tables"]:
-        tb = T.rebuild(t["box_upright_150"], w["lines"], t["stage1_table_model_html"], gray)
+        tb = T.rebuild(t["box_upright_150"], [l for l in w["lines"] if "sideways" not in l], t["stage1_table_model_html"], gray)
         # unit: table/section titles first, then the table's own header fragments (label header,
         # column and spanning headers), then other text just above the table
         title_like = [tuple(x) for x in t["title_texts"] if x[0] != "layout:text"]
         other = [tuple(x) for x in t["title_texts"] if x[0] == "layout:text"]
         hdr = " | ".join(x for x in [tb.get("label_header", "")] + tb.get("header_spanning_labels", [])
                          + tb.get("column_header_labels", []) if x)
-        texts = title_like + [("table_header", hdr)] + other
+        texts = title_like + [("table_header", hdr)] + T.unit_lines(w["lines"], t["box_upright_150"]) + other
         unit = T.find_unit(texts)
         dec = T.escalation(tb, C.LOW_CONF)
-        tables.append({"table_id": t["table_id"], "box_upright_150": t["box_upright_150"],
+        ys = [r["y"] for r in tb["rows"] if r["n_value_cells"]] if "rows" in tb and tb["rows"] else []
+        rules = T.head_rules(gray, t["box_upright_150"], min(ys) - 12) if ys else []
+        tables.append({"head_rules": rules, "table_id": t["table_id"], "box_upright_150": t["box_upright_150"],
                        "word_extent_150": t["word_extent_150"], "layout_score": t["layout_score"],
-                       "title": title_like[0][1] if title_like else None,
+                       "title": title_of(title_like, regions, t["box_upright_150"], w["lines"]),
                        "unit": unit, "source": "ocr", "rebuild": tb, "decision": dec})
         C.log_event(run, f"p{p} table {t['table_id']}: {dec['decision']}")
     out = {"page": p, "analysis_hash": C.analysis_hash(), "stage1_hash": s1["stage1_hash"], "finished": C.now_iso(),
            "tables": tables}
     C.atomic_write(C.page_dir(run, p) / "tables.json", out)
     return out
+
+
+def text_in(lines, box):
+    return " ".join(l["text"] for l in sorted((l for l in lines if T.inside(l["box"], box)), key=lambda l: (l["box"][1], l["box"][0])))
+
+
+def title_of(titles, regions, box, lines=()):
+    """The table's title among the headings above it, nearest first. A heading over a side column of text names that column,
+    not the wider table below; a sentence that leads to the table is only taken when there is nothing better."""
+    def of_a_column(text):
+        for a in (r["coordinate"] for r in regions if r["label"] == "paragraph_title" and r["text"] == text):
+            if any(r["label"] == "text" and a[3] - 8 <= r["coordinate"][1] and r["coordinate"][3] <= box[1] + 8
+                   and r["coordinate"][2] - r["coordinate"][0] < 0.6 * (box[2] - box[0])
+                   and min(r["coordinate"][2], a[2]) > max(r["coordinate"][0], a[0]) for r in regions):
+                return True
+        return False
+    good = [t for src, t in titles if src != "layout:paragraph_title" or not of_a_column(t)]
+    def sentence(t):
+        return len(t.split()) > 20 or t.strip()[-1:] == ":" or t.strip()[-1:] == "." and len(t.split()) > 5           # "13. Derivatives" can come as "Derivatives 13."
+    return whole_sentence(next((t for t in good if not sentence(t)), good[0] if good else None), lines, regions, box)
+
+
+def whole_sentence(title, lines, regions, box):
+    """A title that is only the last line of a paragraph above the table: the whole last sentence of that paragraph, or none
+    when the paragraph is a side column or its sentence goes on elsewhere."""
+    for r in regions if title else ():
+        c = r["coordinate"]
+        inside = sorted((l for l in lines if T.inside(l["box"], c)), key=lambda l: l["box"][1]) if r["label"] == "text" else []
+        if len(inside) > 1 and " ".join(inside[-1]["text"].split()) == " ".join(title.split()):
+            last = re.split(r"(?<=[.!?])\s+(?=[A-Z])", " ".join(l["text"].strip() for l in inside))[-1]
+            return last if last[-1] in ":." and c[2] - c[0] >= 0.6 * (box[2] - box[0]) else None
+    return title
 
 
 def label_pass(run, pages, n_pages):
@@ -109,13 +145,20 @@ def finalise_page(run, p, stage2_all=False):
         res["ocr"] = {"source": s1["source"] if "source" in s1 else "ocr", "file": "words.json", "n_lines": s1["n_ocr_lines"], "orientation": s1["orientation"]}
         import stage2_worker as S2
         res["charts"] = []
+        words = C.read_json(C.page_dir(run, p) / "words.json")["lines"] if s1["charts"] else []
         for c in s1["charts"]:  # a local chart read, when there is a current one, rides along (approximate)
             r = S2.chart_read_valid(run, p, c)
             res["charts"].append(dict(c, local_read=None if r is None else {
                 "source": "ocr", "model": r["model"], "prompt": r["prompt"], "rows": r["rows"], "raw": r["raw"],
-                "flags": r["flags"], "unresolved": r["unresolved"], "file": f"charts/region{c['region']}_read.json",
+                "flags": r["flags"], "unresolved": r["unresolved"], **checked_chart(run, p, c, r, words), "file": f"charts/region{c['region']}_read.json",
                 "quality": "approximate, local model read"}))
         res["tables"] = []
+        lines = C.read_json(C.page_dir(run, p) / "words.json")["lines"] if an["tables"] else []
+        gray = None
+        if an["tables"] and (C.page_dir(run, p) / "page150_upright.png").is_file():      # a text-layer page has none
+            import numpy as np
+            from PIL import Image
+            gray = np.asarray(Image.open(C.page_dir(run, p) / "page150_upright.png").convert("L"))
         for t in an["tables"]:
             tb = t["rebuild"]
             entry = {"table_id": t["table_id"], "source": "ocr", "unit": t["unit"], "title": t["title"],
@@ -123,6 +166,8 @@ def finalise_page(run, p, stage2_all=False):
                      "stage1": {"reader": "PP-OCRv5 word boxes, columns by x-position", "rows": tb.get("rows"),
                                 "arithmetic": tb.get("arithmetic"),
                                 "header_columns_total": tb.get("header_columns_total"),
+                                "head_rules": t["head_rules"],
+                                "values_in_headings": T.values_in_headings(tb["column_header_labels"] if "column_header_labels" in tb else []),
                                 "columns_from_x_total": tb.get("columns_from_x_total"),
                                 "table_model_columns": tb.get("table_model_columns")},
                      "decision": t["decision"]}
@@ -133,8 +178,10 @@ def finalise_page(run, p, stage2_all=False):
                     entry["stage2"] = None
                 else:
                     raw = (C.page_dir(run, p) / s2["attempts"][s2["final_attempt"]]["raw_file"]).read_text(encoding="utf-8")
-                    g = max(T.otsl_grid(raw) or [[]], key=len)
-                    rows = T.grid_reading(g)
+                    here = [l for l in lines if T.inside(l["box"], t["box_upright_150"])]
+                    g = grid_place.unglue(max(T.otsl_grid(raw) or [[]], key=len), here)
+                    placed = grid_place.place(T.grid_reading(g), here, gray, t["box_upright_150"][2])
+                    rows = placed["rows"]
                     leaf = tb.get("header_leaf_value_columns")
                     n_grid = max((len(r) for r in g), default=0)
                     head_n, s2_labels = T.grid_header_labels(rows)
@@ -149,15 +196,56 @@ def finalise_page(run, p, stage2_all=False):
                         "columns_match_header": (n_grid == tb["header_columns_total"]
                                                  if "header_columns_total" in tb and n_grid else None),
                         "header_rows": head_n, "column_labels": s2_labels,
-                        "row_check": T.grid_row_check(rows[head_n:], leaf) if leaf else None,
+                        # the page itself is the judge where it can be; stage 1's column count only where the numbers were not found
+                        "row_check": placed["wrong"] if placed["located"] >= 0.8 else T.grid_row_check(rows[head_n:], leaf) if leaf else None,
+                        "placed": {k: placed[k] for k in ("located", "moved", "added", "filled", "dashes")},
                         "arithmetic": T.arithmetic(rows, s2_labels),
                         "rows": rows, "compare_with_stage1": compare(tb.get("rows", []), rows)}
             else:
                 entry["stage2"] = "skipped: stage 1 accepted, rules passed"
             res["tables"].append(entry)
     res["stage2_missing_tables"] = missing
+    res["problems"] = problems(run, p, s1, res)
     C.atomic_write(C.page_dir(run, p) / "result.json", res)
     return res
+
+
+def problems(run, p, s1, res):
+    """What went wrong while this page was read, in words for the page's own warnings; the log alone is read by nobody."""
+    out = []
+    if not s1 or s1.get("source") == "text_layer":
+        return out
+    visual = C.read_json(C.page_dir(run, p) / "visual.json") or {}
+    if visual.get("failed"):
+        out.append("the reading of colours, diagrams and drawn charts failed: what only they say is not read")
+    lost = visual.get("unread") or []
+    W, H = s1["size_upright_150"] if lost else (1, 1)
+    spots = [f"{('top', 'middle', 'bottom')[min(2, int(3 * (b[1] + b[3]) / 2 / H))]} {('left', 'centre', 'right')[min(2, int(3 * (b[0] + b[2]) / 2 / W))]}"
+             for b in lost]
+    if spots:
+        out.append(f"print in {len(spots)} place{'s' if len(spots) > 1 else ''} is not read ({', '.join(dict.fromkeys(spots))})")
+    letters = C.read_json(run / "letter_shapes.json") or {}
+    if letters.get("stage1_hash") != C.stage1_hash():
+        out.append("the letters could not be checked against their drawn shapes: that step failed")
+    for c in res.get("charts", []):
+        if c["local_read"] and "check_failed" in c["local_read"]:
+            out.append(f"the check of the chart in region {c['region']} failed: its values could not be checked")
+    return out
+
+
+def checked_chart(run, p, chart, read, lines):
+    """{"checked": the local chart read as far as the page itself confirms it (chart_check), else None}. Never costs the page."""
+    if read["unresolved"]:
+        return {"checked": None}
+    try:
+        import numpy as np
+        from PIL import Image
+        import chart_check
+        img = np.asarray(Image.open(C.page_dir(run, p) / "page150_upright.png").convert("RGB"))
+        return {"checked": chart_check.check(read["rows"], chart["box_upright_150"], lines, img)}
+    except Exception as e:
+        C.log_event(run, f"p{p} chart {chart['region']} not checked {type(e).__name__}: {e}")
+        return {"checked": None, "check_failed": True}
 
 
 def compare(s1_rows, s2_rows):

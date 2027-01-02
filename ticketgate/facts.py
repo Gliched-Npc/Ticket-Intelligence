@@ -21,8 +21,9 @@ Python copies its number and unit (hit_from_pick, answer_obj). The model never
 gives the number. The year in the question must be the cell's own year, the
 answer passes the same checks, and RAG must reach the same number on its own
 (same_number): the model sometimes names a wrong cell. When RAG adds other numbers,
-its first one must be the cell's and its answer clean (same_main_number); RAG's
-text is then kept under the database answer. Anything else stays with RAG.
+its first one must be the cell's, its answer clean and the question about this one
+figure (same_main_number); RAG's text is then kept under the database answer.
+Anything else stays with RAG.
 
 Chart readings and figure values are not used: they are model-read and
 approximate, so they stay RAG evidence with their approximate label.
@@ -56,9 +57,15 @@ def _stems(text: str) -> set:
     return {w[:-1] if w.endswith("s") else w for w in A._content_words(text)} - _ASKING
 
 
+def _names(row: dict) -> list[str]:
+    """The name of a row: its first column, and the next ones where that column does not tell the rows apart."""
+    m = row["meta"]
+    return [x for x in [m["row_label"], *(m["also_named"] if "also_named" in m else [])] if x]
+
+
 def _context(row: dict, cell: dict) -> str:
     m = row["meta"]
-    return " ".join([m["row_label"] or "", cell["column"], m["title"] if "title" in m and m["title"] else "",
+    return " ".join([*_names(row), cell["column"], m["title"] if "title" in m and m["title"] else "",
                      " ".join(m["heading_chain"]) if "heading_chain" in m else ""])
 
 
@@ -71,10 +78,41 @@ def _alternate_disagrees(row: dict, cell: dict) -> bool:
     alt = row["meta"]["alternate_row"] if "alternate_row" in row["meta"] else None
     if not alt:
         return False
+    # The other reading got no value of this row at all ("[no value read]"): nothing it says differs. Enough when every cell
+    # of the row has a value, so none can stand in the wrong column, and the numbers of the table are the printed ones.
+    if all(v == "[no value read]" for v in alt["values"]) and all(c["raw"] for c in row["meta"]["cells"]) \
+            and "every number checked against the print" in row["quality_flags"]:
+        return False
     for col, val in zip(alt["columns"], alt["values"]):
         if V.norm_label(col) == V.norm_label(cell["column"]):
             return V.parse_operand(str(val)) != V.parse_operand(cell["raw"])
-    return True                       # the other reading has no such column: not confirmed
+    # No column of that name. The other reading may have cut it short ("Whole group" for "31 March 2031 Whole
+    # group"). It is this column when it stands in the same place, or when the short name fits no other.
+    cells = row["meta"]["cells"]
+    names = [set(V.norm_label(c["column"]).split()) for c in cells]
+    here = next((k for k, c in enumerate(cells) if c is cell), None)
+    found = []
+    for j, (col, val) in enumerate(zip(alt["columns"], alt["values"])):
+        fits = [k for k, name in enumerate(names) if (short := set(V.norm_label(col).split())) and short <= name]
+        if here in fits and (len(fits) == 1 or j == here and len(alt["columns"]) == len(cells)):
+            found.append(V.parse_operand(str(val)))
+    return not found or any(v != V.parse_operand(cell["raw"]) for v in found)      # not found: not confirmed
+
+
+def _names_another(question: str, hit: dict, chunks: dict) -> bool:
+    """Does the question also name another row of the cell's table, or another column of its row?
+    One cell would then answer only a part of it."""
+    row, cell = hit["row"], hit["cell"]
+    own = {V._strip_footnote_label(x) for x in _names(row)}
+    rest = f" {V.norm_label(question)} "
+    for name in sorted({*own, V.norm_label(cell["column"])}, key=len, reverse=True):
+        rest = rest.replace(f" {name} ", " | ")
+    for other in chunks.values():
+        if other["kind"] == "table_row" and other["meta"]["table_key"] == row["meta"]["table_key"] \
+                and any(c["raw"] for c in other["meta"]["cells"]):
+            if any(_stems(x) and x not in own and f" {x} " in rest for x in map(V._strip_footnote_label, _names(other))):
+                return True
+    return any((_stems(c["column"]) - _stems(cell["column"])) & _stems(rest) for c in row["meta"]["cells"])
 
 
 def lookup(question: dict, chunks: dict) -> dict | None:
@@ -91,12 +129,14 @@ def lookup(question: dict, chunks: dict) -> dict | None:
     for cid, row in chunks.items():
         if row["kind"] != "table_row" or row["quality_class"] not in _CLEAN_QUALITY:
             continue
-        label = V._strip_footnote_label(row["meta"]["row_label"] or "")
-        if len(label) < 3 or f" {label} " not in qn or len(label) < best_len:
+        label = max((x for x in map(V._strip_footnote_label, _names(row)) if f" {x} " in qn), key=len, default="")
+        if len(label) < 3 or len(label) < best_len:
             continue
         cells = [c for c in (row["meta"]["cells"] if "cells" in row["meta"] else [])
                  if c["raw"] and V.parse_operand(c["raw"]) is not None
                  and not c["column"].endswith("header unknown")]
+        if " note " not in qn and " notes " not in qn:           # the number of a note is no amount
+            cells = [c for c in cells if not D.NOTE_COLUMN.fullmatch(c["column"])]
         if qperiods:
             cells = [c for c in cells if all(f" {p} " in f" {V.norm_period(c['column'])} " for p in qperiods)]
         if cells and not qwords <= _stems(_context(row, cells[0])):
@@ -117,7 +157,7 @@ def lookup(question: dict, chunks: dict) -> dict | None:
         return None
     if len({V.parse_operand(h["cell"]["raw"]) for h in found}) != 1:
         return None                   # same row and period, different values in different tables
-    if _count_in_money(question["quote"], found[0]["row"], found[0]["cell"]):
+    if _count_in_money(question["quote"], found[0]["row"], found[0]["cell"]) or _names_another(q, found[0], chunks):
         return None
     return found[0]
 
@@ -136,7 +176,7 @@ def _name_words(text: str) -> set:
 
 def row_names(chunks: dict) -> list[tuple[dict, set]]:
     """(row chunk, words of its name) for every table row that holds a value."""
-    out = [(c, _name_words(c["meta"]["row_label"] or "")) for c in chunks.values()
+    out = [(c, _name_words(" ".join(_names(c)))) for c in chunks.values()
            if c["kind"] == "table_row" and "cells" in c["meta"] and any(x["raw"] for x in c["meta"]["cells"])]
     return [(c, w) for c, w in out if w]
 
@@ -183,16 +223,16 @@ def candidate_tables(ids: list[str], chunks: dict) -> list[dict]:
         c = chunks[cid] if cid in chunks else None
         if c is None or c["kind"] not in ("table", "table_row"):
             continue
-        k = c["meta"]["table_chunk_id"] if c["kind"] == "table_row" and "table_chunk_id" in c["meta"] else cid
+        k = D.table_id(c)
         if k not in keys:
             keys.append(k)
     rows: dict[str, list] = {k: [] for k in keys}
     for c in chunks.values():
         if c["kind"] == "table_row" and c["quality_class"] in _CLEAN_QUALITY and "table_chunk_id" in c["meta"] \
-                and c["meta"]["table_chunk_id"] in rows and "cells" in c["meta"] and c["meta"]["cells"]:
-            rows[c["meta"]["table_chunk_id"]].append(c)
+                and D.table_id(c) in rows and "cells" in c["meta"] and c["meta"]["cells"]:
+            rows[D.table_id(c)].append(c)
     marked = D.group_tables(chunks)
-    out = [{"key": k, "rows": sorted(rows[k], key=lambda r: r["meta"]["row_index"])[:MAX_ROWS],
+    out = [{"key": k, "rows": sorted(rows[k], key=lambda r: (r["page_physical"] or 0, r["meta"]["row_index"]))[:MAX_ROWS],
             "group": D.covers_group(rows[k][0], marked)} for k in keys if rows[k]]
     return out[:MAX_TABLES]
 
@@ -290,7 +330,6 @@ def hit_from_pick(question: dict, pick: dict, tables: list[dict]) -> tuple[dict 
 
 
 _SIGNS = {"GBP": "£", "USD": "$", "EUR": "€", "JPY": "¥", "INR": "₹"}
-_SIZES = {10 ** 3: "thousand", 10 ** 6: "million", 10 ** 9: "billion"}
 
 
 def _column_sign(column: list[str], r: int) -> str:
@@ -314,7 +353,7 @@ def shown_value(row: dict, cell: dict, column_sign: str = "") -> str:
     if not sign and not re.search(r"[%A-Za-z]", raw) and not V._OWN_MEASURE.search(
             f"{row['meta']['row_label'] or ''} {cell['column']}") and (unit is None or unit[0] == "count"):
         sign = column_sign
-    size = _SIZES[int(unit[1])] if unit and int(unit[1]) in _SIZES else ""
+    size = V.SIZE_WORDS[int(unit[1])] if unit and int(unit[1]) in V.SIZE_WORDS else ""
     return (sign + re.sub(r"\s*[£$€¥₹]\s*", "", raw) + " " + size).strip()
 
 
@@ -343,13 +382,25 @@ def same_number(rag: dict, hit: dict) -> bool:
     return rag["status"] != "abstain" and bool(said) and all(ok for _, ok in said)
 
 
+_SEVERAL = re.compile(r"\b(?:both|each|every|all|respectively)\b", re.I)
+
+
+def _asks_more(question: str, sentence: str) -> bool:
+    """Does the question name something the sentence around the one number leaves out ("the Estimate and the saving")?
+    A sentence in other words counts as well: the RAG answer, shown instead, is complete and checked."""
+    def words(text: str) -> set:
+        return {w[:-1] if w.endswith("s") else w for w in re.findall(r"[a-z]{3,}", text.lower())
+                if w not in _FILLER and w not in _ASKING}
+    return bool(_SEVERAL.search(question)) or not words(question) <= words(sentence)
+
+
 def same_main_number(question: str, rag: dict, hit: dict) -> bool:
     """Is the cell's number the first one of a clean RAG answer (numbers repeated from the question aside),
-    and does the database have a clear sentence for it?
+    does the database have a clear sentence for it, and is it all the question asks for?
     An answer with a warning, a conflict or a weak source is not clean: its other numbers may matter."""
     if rag["status"] != "answered" or any(rag[k] for k in ("flags", "conflicts", "approximate_sources",
                                                              "low_confidence_sources")) \
-            or clear_sentence(question, hit) is None:
+            or clear_sentence(question, hit) is None or _asks_more(question, hit["sentence"]):
         return False
     asked = {abs(n["value"]) for n in V._quantities(question)}
     said = [ok for n, ok in _numbers_against(rag, hit) if ok or abs(n["value"]) not in asked]
@@ -381,7 +432,7 @@ def clear_sentence(question: str, hit: dict) -> str | None:
 
 
 def _plain_sentence(row: dict, cell: dict, sign: str) -> str:
-    return f'The report gives {shown_value(row, cell, sign)} for "{A.clean(row["meta"]["row_label"])}" ({A.clean(cell["column"])}).'
+    return f'The report gives {shown_value(row, cell, sign)} for "{A.clean(", ".join(_names(row)))}" ({A.clean(cell["column"])}).'
 
 
 def answer_obj(question: dict, hit: dict, label: str) -> dict:

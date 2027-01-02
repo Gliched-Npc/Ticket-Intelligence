@@ -15,7 +15,10 @@ sys.path[:0] = [HERE, os.path.join(HERE, "fixtures")]
 
 import make_fixtures as F  # noqa: E402
 import pdfbuild  # noqa: E402
+import pytest
+
 from ticketgate import adapters as A  # noqa: E402
+from ticketgate import chunking as C  # noqa: E402
 from ticketgate import docmodel as D  # noqa: E402
 
 FILL = ("lorem ipsum dolor sit amet consectetur adipiscing elit sed do eiusmod tempor "
@@ -342,6 +345,23 @@ def test_align_rows_values_never_match_different_numbers():
     assert C.align_rows(prim, alt) == [None]
 
 
+def test_the_next_column_names_a_row_only_where_the_first_does_not():
+    from ticketgate import chunking as C
+    rows = [("Price risk", ["Ferry shares", "1.3"]), ("Price risk", ["Harbour loan", "(0.2)"])]
+    assert C.also_named(_reading(rows)) == [["Ferry shares"], ["Harbour loan"]]
+    assert C.also_named(_reading([rows[0], ("Tide risk", ["Pier", "4"])])) == [[], []]             # the first column is enough
+    assert C.also_named(_reading([("", ["Boats", "4"]), ("", ["5", "6"])])) == [["Boats"], []]
+
+
+def test_the_same_words_in_other_columns_are_no_difference():
+    from ticketgate import chunking as C
+    prim = _reading([("Price risk", ["Ferry shares", "1.3"]), ("Price risk", ["Harbour loan", "(0.2)"]), ("Tide risk", ["Pier", "4"])])
+    alt = _reading([("Price risk Ferry shares", ["1.3", ""]), ("Price risk Harbour loan", ["0.2", ""]), ("Tide risk Pier", ["4", ""])])
+    # the second row lost its brackets: that is a difference and stays one
+    assert C.cut_differently(prim, alt, [None, None, None]) == {0: 0, 2: 2}
+    assert C.cut_differently(prim, alt, [0, None, None]) == {2: 2}
+
+
 # --- figure geometry: y-axis tick labels ----------------------------------------------------
 
 def _ln(text, box, score=0.99):
@@ -438,3 +458,19 @@ def test_stage2_group_span_read_too_wide_is_narrowed():
             _cells("", [None, "Base", "Extra", None, None]),
             _cells("Staff", ["10", "8", "3", "9", None])]
     assert _s2_table(rows).readings["stage2"].columns == ["Spent", "Plan Base", "Plan Extra", "Prior year"]
+
+
+@pytest.mark.parametrize("prev,nxt,joined", [
+    ("The port deals with major lines (Alba,", "Borea, Corvo), and with small ones.", True),        # a bracket closed in the next piece
+    ("Fees rose to 40 (last year: 35 and", "£38 before that).", True),
+    ("The quay is run by the", "Harbour Board of the town.", True),
+    ("It serves Northport,", "Southport and the islands.", True),
+    ("Reports on Policies and", "Procedures are kept.", True),
+    ("The board met twice", "Harbour Board", False),                                                # may be a title: nothing says it goes on
+    ("The quay is safe; and", "The cranes were tested.", False),                                    # the next item of a list
+    ("The quay is safe, and", "• the cranes were tested.", False),
+    ("It serves the town.", "Southport is next.", False),
+    ("See the note (page 4", "Harbour Board (new) meets.", False),                                  # the bracket closed there is another one
+])
+def test_a_sentence_cut_before_a_name_or_a_number_goes_on(prev, nxt, joined):
+    assert C.continues(prev, nxt) is joined
