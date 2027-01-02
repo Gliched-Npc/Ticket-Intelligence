@@ -536,7 +536,7 @@ def run(*, conn, user_id: str, ticket_id: str, retriever, client: L.LLMClient,
             if retrieval_mode == "question+asks" else []
         rows = [c for c in dict.fromkeys(rows) if c not in ids]
         ids = ids + rows
-        beside = text_beside(ids, evidence_k, chunks) if retrieval_mode == "question+asks" else []
+        beside = text_beside(ids, evidence_k, chunks) if asks else []
         ids = ids + beside                        # last: the first to go when the prompt is too long
         ranked[q["qid"]] = ids
         retrieval[q["qid"]] = {"mode": retrieval_mode, "evidence": ids, "asks": ask_recs, "tables_added": tables, "footnotes_added": notes, "named_figures_added": figs, "named_pages_added": pages,

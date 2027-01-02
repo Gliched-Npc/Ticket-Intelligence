@@ -10,7 +10,8 @@ import re
 _PLUS = re.compile(r"\+|\bplus\b", re.I)
 _MINUS = re.compile(r"(?<!\w)[-−–](?!\w)|\b(?:minus|less)\b", re.I)
 _EQUALS = re.compile(r"[=≈]|\bequals\b", re.I)
-_CHANGE = re.compile(r"\b(?:increase|decrease|difference|rise|fall|reduction|change|movement)\s+of\s*$", re.I)
+_CHANGE = re.compile(r"\b(?:increase|decrease|difference|rise|fall|reduction|change|movement)s?\s+of\s+(?:(?:approximately|about|around|roughly)\s+)?$", re.I)
+_DIFFERENCES = re.compile(r"\bdifferences?\b", re.I)
 _BREAK = re.compile(r"[;\n]|[.!?](?=\s)")
 MAX_GAP = 60             # letters between two numbers of one sum: the name of an amount, not a new thought
 
@@ -77,6 +78,15 @@ def worked_out(text: str, known) -> set[int]:
             (x, sx), (y, sy) = _amount(text, a), _amount(text, b)
             if sx == sy and _written_as(n, abs(x - y) / (_amount(text, n)[1] or 1)):
                 done.add(n["start"])
+    # "£28.9bn against £28,873m. The differences of about £27m and £31m come from rounding": each amount with its size
+    for i, n in enumerate(ns):
+        sentence = V._sentence_at(text, n["start"])
+        if n["start"] in done or _amount(text, n)[1] is None or n["value"] < 10 or not _DIFFERENCES.search(sentence):
+            continue
+        before = [(_amount(text, x), x) for x in ns[max(0, i - 8):i] if "\n" not in text[x["end"]:n["start"]]]
+        pairs = [(x, y) for k, ((x, sx), a) in enumerate(before) for (y, sy), b in before[k + 1:] if sx and sy and sx != sy and sure(a) and sure(b)]
+        if any(_written_as(n, abs(x - y) / _amount(text, n)[1]) for x, y in pairs):
+            done.add(n["start"])
     return done
 
 

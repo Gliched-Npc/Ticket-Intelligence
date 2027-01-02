@@ -22,6 +22,10 @@ def _shown(text, known):
     ("£(173)m (opening) + £36m (cash) - £34m (loss) = £(171)m", ("173", "36", "34"), ["171"]),
     ("£753m plus £1,505m equals £2.258bn", ("753", "1505"), ["2.258"]),
     ("£340m in 2031 compared to £180m in 2030 (an overall increase of £160m)", ("340", "180"), ["160"]),
+    ("It shows £28.9bn and £30.2bn; exactly £28,873m and £30,169m. The differences of about £27m and £31m are rounding.",
+     ("28.9", "30.2", "28873", "30169"), ["27", "31"]),
+    ("It shows £28.9bn; exactly £28,873m. The difference of £29m is rounding.", ("28.9", "28873"), []),
+    ("It shows £28.9bn; exactly £28,873m. Fees were £27m.", ("28.9", "28873"), []),
     ("£30m + £41m = £72m", ("30", "41"), []),                    # the sum is wrong
     ("£30m + £44m = £74m", ("30", "41"), []),                    # 44 is in no source
     ("£30m + £41bn = £71m", ("30", "41"), []),                   # two sizes
@@ -125,6 +129,12 @@ def test_a_sentence_kept_as_a_row_name_is_read_as_text():
     # a short row name and its cell still need the column
     cell = _claim("C3", "Loan", "The loan was £70bn.", "70", "Loan")
     assert _verify(chunks, "The loan was £70bn.", cell)["status"] != "answered"
+
+
+def test_a_currency_written_as_a_web_code_is_read_as_money():
+    a = _verify([_chunk("a", "The pier is worth £80m.")], "The pier is worth &pound;80m.",
+                _claim("C1", "The pier is worth £80m", "The pier is worth £80m.", "80"))
+    assert a["answer"].startswith("The pier is worth £80m.") and a["status"] == "answered"
 
 
 def test_the_sum_our_own_note_gives_is_no_unknown_number():

@@ -40,6 +40,7 @@ Nothing here trusts the model: every check reads the pack and the database.
 
 from __future__ import annotations
 
+import html
 import re
 import unicodedata
 from decimal import Decimal, InvalidOperation, ROUND_HALF_EVEN, ROUND_HALF_UP, localcontext
@@ -2717,6 +2718,7 @@ def verify_answers(obj: dict, pack: A.Pack, prompt: str, *, reduced: set, fallba
             out.append(_abstain(q, ["no answer returned for this question: abstain"], reduced, fallback))
             continue
         a = dict(by_q[q["qid"]])
+        a["answer"] = html.unescape(a["answer"])         # some models write "&pound;65", which no reader and no check knows as money
         a["model_status"] = a["status"]
         a["answer_model_text"] = a["answer"]
         # 2. citations
