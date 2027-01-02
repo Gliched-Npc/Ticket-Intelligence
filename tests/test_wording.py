@@ -195,6 +195,9 @@ _RES = ("Previously reported", "Adjustment", "Restated")
 def test_an_adjustment_that_does_not_lead_to_the_restated_amount():
     out = Q.restated_issues(table([("Reserve", ["(300)", "200", "(500)"]), ("Shares", ["1,600", "(200)", "1,400"])], cols=_RES))
     assert len(out) == 1 and "'Reserve'" in out[0]["summary"] and "add up to (100)" in out[0]["summary"] and "opposite sign" in out[0]["summary"]
+    assert "confirmed" in out[0]["details"]
+    alone = Q.restated_issues(table([("Reserve", ["(300)", "200", "(500)"])], cols=_RES))
+    assert len(alone) == 1 and "confirmed" not in alone[0]["details"]
     assert Q.restated_issues(table([("Reserve", ["(300)", "(200)", "(500)"])], cols=_RES)) == []
     assert Q.restated_issues(table([("Reserve", ["(300)", "200", "(500)"])], cols=("2031", "Adjustment", "Restated"))) == []
 
@@ -209,3 +212,12 @@ def test_an_adjustment_that_does_not_lead_to_the_restated_amount():
 ])
 def test_a_part_printed_in_another_size(text, n):
     assert len(Q.size_issues([qchunk("paragraph", text)])) == n
+
+
+def test_a_size_slip_can_be_read_again_like_any_other():
+    c = qchunk("paragraph", "The fall of £40.3bn was made up of £23.0bn of cash and £17.2m of losses.")
+    c.update(bbox=[0, 0, 9, 9], page_physical=3)
+    found = Q.size_issues([c])
+    done = Q.run_reread(found, [("text", lambda jobs: {j["key"]: {"text": j["raw"], "exact": True} for j in jobs})])
+    assert found[0]["class"] == "source_inconsistency" and done["n_jobs"] == 3
+    assert all("line" not in e["location"] or isinstance(e["location"]["line"], str) for e in found[0]["evidence"])

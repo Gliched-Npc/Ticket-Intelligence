@@ -1374,8 +1374,9 @@ _RESTATED = re.compile(r"\brestated\b", re.I)
 
 
 def restated_issues(chunks: list[dict]) -> list[dict]:
-    """A row of a restatement table whose amount before and adjustment do not add up to the restated amount."""
-    out = []
+    """A row of a restatement table whose amount before and adjustment do not add up to the restated amount. Certain when only
+    the sign is wrong and another row of the table does add up."""
+    out, good = [], set()
     for r in chunks:
         cells = r["meta"]["cells"] if r["kind"] == "table_row" and "cells" in r["meta"] else []
         names = [c["column"] or "" for c in cells]
@@ -1386,12 +1387,16 @@ def restated_issues(chunks: list[dict]) -> list[dict]:
         b, a, n = (x[0] for x in at)
         before, change, now = (cells[i]["value"] for i in (b, a, n))
         if D.near(before + change, now):
+            good.add(D.table_id(r))
             continue
         hint = "; it does with the opposite sign on the adjustment" if D.near(before - change, now) else ""
         out.append(issue("arithmetic", f"{where(_location(r))}: '{r['meta']['row_label']}' under '{names[n]}' is printed as {cells[n]['raw']}, but "
                          f"{cells[b]['raw']} and the adjustment {cells[a]['raw']} add up to {_fmt_like(before + change, cells[n]['raw'])}{hint}",
                          [_cell_ev(r, i, f"{r['meta']['row_label']} | {names[i]}") for i in (n, b, a)],
-                         details={"stated": now, "sum": before + change}))
+                         details={"stated": now, "sum": before + change, "table": D.table_id(r), "sign_only": bool(hint)}))
+    for i in out:
+        if i["details"]["sign_only"] and i["details"]["table"] in good:
+            i["details"]["confirmed"] = "another row of the table adds up, as this one does with the opposite sign"
     return out
 
 
@@ -1419,7 +1424,7 @@ def size_issues(chunks: list[dict]) -> list[dict]:
                 out.append(issue("unit", f"{where(_location(c))}: {V._with_unit(masked, ns[odd[0]][0])} is printed in another size than the amounts beside it, but {raws[0]}, "
                                  f"{raws[1]} and {raws[2]} add up only when all three have the same size",
                                  [{"raw": n["raw"], "value": str(n["value"]), "source": "text", "context": sent[:300],
-                                   "reading": _reading(c), "location": _location(c, line=i)} for i, (n, _) in enumerate(group)]))
+                                   "reading": _reading(c), "location": _location(c)} for n, _ in group]))
     return out
 
 
