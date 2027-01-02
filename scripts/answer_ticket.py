@@ -392,6 +392,12 @@ def build_report_for(ticket: str, build_id: str) -> dict | None:
     return None
 
 
+def may_send_identifier_images(cfg: dict, provider: str, replay_only: bool) -> bool:
+    """Crops of a page leave only when config/llm.json switches it on."""
+    q = cfg["document_quality"] if "document_quality" in cfg else {}
+    return provider != "fake" and not replay_only and "gemini_tiebreaker" in q and q["gemini_tiebreaker"] is True
+
+
 def conservation_summary(rep: dict | None) -> dict:
     if rep is None:
         return {"note": "build report not found on disk; the seal in tg.build_seals holds the record"}
@@ -659,8 +665,6 @@ def main() -> int:
             return pdf_cache[part_id]
 
         def tiebreak_vision(info: dict) -> dict | None:
-            if args.provider == "fake" or args.replay_only:
-                return None
             img_bytes = None
             for bk in ("image_bytes", "crop_bytes", "png_bytes"):
                 if bk in info and info[bk]:
@@ -705,7 +709,7 @@ def main() -> int:
         rr_kwargs: dict = {}
         if "pdf_bytes_fn" in rr_apply_params:
             rr_kwargs["pdf_bytes_fn"] = pdf_bytes_for
-        if args.provider != "fake" and not args.replay_only:
+        if may_send_identifier_images(client.cfg, args.provider, args.replay_only):
             for tb_name in ("tiebreaker_fn", "tiebreaker", "third_reader"):
                 if tb_name in rr_apply_params:
                     rr_kwargs[tb_name] = tiebreak_vision

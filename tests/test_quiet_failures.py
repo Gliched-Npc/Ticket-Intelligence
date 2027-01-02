@@ -122,3 +122,19 @@ def test_a_corrected_answer_keeps_the_mark_that_evidence_was_dropped():
     (a,) = res["answers"]
     assert [c["purpose"] for c in res["calls"]] == ["extract", "answer", "answer_repair_verify"]
     assert a["status"] == "answered" and V.FLAG_REDUCED in a["flags"], a["flags"]
+
+
+# --- images leave only when the setting says so -------------------------------------------------------------
+
+@pytest.mark.parametrize("setting,provider,replay,sent", [
+    (False, "gemini", False, False), (True, "gemini", False, True), (True, "ollama", False, True),
+    (True, "fake", False, False), (True, "gemini", True, False)])
+def test_an_identifier_image_is_sent_only_when_the_setting_is_on(setting, provider, replay, sent):
+    may = _answer_ticket_module().may_send_identifier_images
+    assert may({"document_quality": {"gemini_tiebreaker": setting}}, provider, replay) is sent
+
+
+def test_the_setting_is_off_in_the_config_and_off_when_it_is_missing():
+    may = _answer_ticket_module().may_send_identifier_images
+    assert may(L.load_config(), "gemini", False) is False
+    assert may({}, "gemini", False) is False
