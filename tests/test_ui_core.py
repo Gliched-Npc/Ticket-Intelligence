@@ -339,4 +339,6 @@ def test_a_long_question_is_passed_on_whole(roots, monkeypatch):
 def test_a_full_answer_still_says_that_evidence_was_dropped():
     (line,) = C.worth_knowing(["document issue: x", "reduced evidence"])
     assert "not sent to the model" in line
+    rule = "a rule in the question was not checked by Python, only the model says it was followed: be brief"
+    assert C.worth_knowing([rule]) == [rule] and C._NOT_A_REASON.search(rule)
     assert C.worth_knowing(["fallback model, reduced evidence", "units"]) == []

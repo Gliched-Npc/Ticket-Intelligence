@@ -61,6 +61,19 @@ def test_a_difference_taken_the_other_way_round_is_not_a_wrong_sum():
     assert V.FLAG_WRONG_SUM not in a["flags"] and a["status"] == "answered", a["flags"]
 
 
+# --- a rule only the model says it followed -------------------------------------------------------------
+
+def test_a_rule_python_cannot_check_is_named():
+    q = {"qid": "Q1", "message": "M1", "position": 1, "quote": "Q1. What is the total? Write it formally.",
+         "asks": [{"ask_id": "A1", "quote": "What is the total?", "ask": "the total", "kind": "deliverable"},
+                  {"ask_id": "A2", "quote": "Write it formally.", "ask": "write it formally", "kind": "constraint"}]}
+    pack, prompt = _pack([_chunk("c1", COSTS)], questions=[q])
+    asks = _asks(_claim("C1", COSTS)) + [{"ask_id": "A2", "status": "supported", "claims": []}]
+    (a,) = _verify(pack, prompt, _ans(answer="Costs were 900 in 2031. It is given formally.", citations=["C1"], asks=asks))
+    assert a["status"] == "answered", a["flags"]
+    assert f"{V.FLAG_RULE_NOT_CHECKED}: write it formally" in a["flags"]
+
+
 # --- the size limit counts the whole prompt ---------------------------------------------------------------
 
 def _long_pack():

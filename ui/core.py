@@ -584,14 +584,15 @@ def _answer_view(a: dict) -> dict:
 
 
 # flags that only tell about the sources or the run, never why an answer is not full: shown after the reasons
-_NOT_A_REASON = re.compile(r"^(?:document issue|source conflict reported|fallback model)\b|added to the citations$"
+_NOT_A_REASON = re.compile(r"^(?:document issue|source conflict reported|fallback model|a rule in the question was not checked)\b|added to the citations$"
                            r"|is a chart or image region|is figure text grouped")
 
 
 def worth_knowing(flags: list[str]) -> list[str]:
     """What the reader of a full answer must see without opening a tab."""
     return ["Some of the evidence found was not sent to the model, to stay within its size limit."
-            if f == "reduced evidence" else f for f in flags if f == "reduced evidence"]
+            if f == "reduced evidence" else f for f in flags
+            if f == "reduced evidence" or f.startswith("a rule in the question was not checked")]
 
 
 def _more_detail(d) -> dict | None:

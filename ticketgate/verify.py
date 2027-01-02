@@ -71,6 +71,8 @@ FLAG_WRONG_SIZE = "the answer gives a table's number in another unit: status dow
 WRONG_CURRENCY = "wrong currency"
 WRONG_SIGN = "lost minus sign"
 ADDED_MINUS = "minus sign not in the source"
+FLAG_RULE_NOT_CHECKED = "a rule in the question was not checked by Python, only the model says it was followed"
+NOTE_RULE_NOT_CHECKED = "constraint: not checked by Python (followed as the model states)"
 FLAG_UNSOURCED = "the answer states a number that is in no cited source: status downgraded from answered to partly"
 FLAG_WRONG_SUM = "the answer's calculation differs from Python's: status downgraded from answered to partly"
 FLAG_NO_CLAIM = "no claim could be verified against its quote: downgraded to abstain"
@@ -1794,7 +1796,7 @@ def check_constraint(k: dict, e: dict, a: dict, cited: dict, sign_flags: list[st
         checked = True
         problems += [f"constraint: {f}" for f in sign_flags]
     if not checked:
-        notes.append("constraint: not checked by Python (followed as the model states)")
+        notes.append(NOTE_RULE_NOT_CHECKED)
     status = e["status"]
     if problems and status == "supported":
         status = "partly"
@@ -3027,6 +3029,9 @@ def verify_answers(obj: dict, pack: A.Pack, prompt: str, *, reduced: set, fallba
                 f"{k['ask_id']} {k['ask']}" + (" (not dealt with in the text above)" if "left_out" in k else
                                               " (only partly)" if k["status"] == "partly" else "")
                 for k in a["unsupported_asks"]) + "."
+        if a["status"] != "abstain":
+            flags += [f"{FLAG_RULE_NOT_CHECKED}: {k['ask']}" for k in a["asks"]
+                      if k["status"] == "supported" and NOTE_RULE_NOT_CHECKED in k["notes"]]
         if q["qid"] in reduced:
             flags.append(FLAG_REDUCED)
         if fallback:
