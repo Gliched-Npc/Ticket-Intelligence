@@ -1593,3 +1593,11 @@ so the new rule was not needed there.
 - F12, wrong and shown as "answered": 5,000 and 6,510 (due after 1 year, p144) given as the total; right is 6,480 and 7,638 (p174, was sent). Two rows of p144 have the same name.
 - F6, F9 right but "partly". F17 leaves out the two steps. F18 does not give the subtotals asked for.
 Not run: part 2 of the sheet (46 older questions, six reports): they are not loaded, 551 pages, an estimated 4 to 5 hours on the graphics card.
+
+### The database step no longer shortens a full answer (2 January)
+Correction to F1 above: the full answer was not lost, the app showed it below as "More detail"; the headline answer had one figure of three.
+Fix (`facts.py`): a cell replaces the full answer only when its sentence covers all the question names (`_asks_more`); a direct lookup also steps back when the
+question names another row or column of the table (`_names_another`). 113 saved answers: F1 was the only one cut. F1 live: all three figures, "answered".
+Tests: full suite passed except one new test with a wrong example in it; example corrected, `test_facts.py` passes, code unchanged since.
+Q10 to Q15 asked live (Flash-Lite): Q12 "answered", the others "partly". Raw answers: `Q10_to_Q15_raw_answers_2027-01-02.md` in Downloads.
+Not scored, nothing fixed: the user reads them first.
