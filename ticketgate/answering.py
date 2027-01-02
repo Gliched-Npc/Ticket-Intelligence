@@ -102,6 +102,24 @@ def other_tables(ids: list[str], chunks: dict) -> list[str]:
     return [cid for cid, c in chunks.items() if c["kind"] == "table" and cid not in ids and found[page(c)] >= 2]
 
 
+BESIDE_CHARS = 12_000    # of text beside the evidence, per question: about an eighth of what a question sends already
+
+
+def text_beside(ids: list[str], best: int, chunks: dict) -> list[str]:
+    """The paragraphs not in ids of each page that ids hold two or more pieces of, or that one of the best tables stands on:
+    the sentence that explains a table ("the scheme holds these assets") seldom ranks well itself. Fullest pages first."""
+    def page(c): return c["part_id"], c["page_physical"]
+    found = Counter(page(chunks[c]) for c in ids if c in chunks and chunks[c]["page_physical"] is not None)
+    found.update({page(chunks[c]): 1 for c in ids[:best] if c in chunks and chunks[c]["kind"] in ("table", "table_row")})
+    out, left = [], BESIDE_CHARS
+    for cid, c in sorted(((cid, c) for cid, c in chunks.items() if c["kind"] == "paragraph" and cid not in ids and found[page(c)] >= 2
+                          and len(_own_text(c)) >= 60), key=lambda x: -found[page(x[1])]):
+        if len(c["text"]) <= left:
+            out.append(cid)
+            left -= len(c["text"])
+    return out
+
+
 def ask_queries(q: dict) -> list[tuple[dict, list[str]]]:
     """What to search for each deliverable ask of a question with two or more: the ask written out in full, then its
     own words, which alone can lose the topic. Nothing for an ask that only says how to present the answer (search "")."""
@@ -411,6 +429,7 @@ def run(*, conn, user_id: str, ticket_id: str, retriever, client: L.LLMClient,
 
     t0 = time.perf_counter()
     chunks = dict(retriever.chunks())      # a copy: chart readings are added to it, never to the build
+    chunks = QI.units_from_same_rows(chunks)
     if quality_issues:
         chunks = QI.annotate_chunks(chunks, quality_issues)
     emails = [c for c in chunks.values() if c["kind"] == "email_message"]
@@ -517,9 +536,11 @@ def run(*, conn, user_id: str, ticket_id: str, retriever, client: L.LLMClient,
             if retrieval_mode == "question+asks" else []
         rows = [c for c in dict.fromkeys(rows) if c not in ids]
         ids = ids + rows
+        beside = text_beside(ids, evidence_k, chunks) if retrieval_mode == "question+asks" else []
+        ids = ids + beside                        # last: the first to go when the prompt is too long
         ranked[q["qid"]] = ids
         retrieval[q["qid"]] = {"mode": retrieval_mode, "evidence": ids, "asks": ask_recs, "tables_added": tables, "footnotes_added": notes, "named_figures_added": figs, "named_pages_added": pages,
-                               "named_rows_added": rows, "top_weak": r["top_weak"], "weak_reason": r["weak_reason"] if "weak_reason" in r else None,
+                               "named_rows_added": rows, "text_beside_added": beside, "top_weak": r["top_weak"], "weak_reason": r["weak_reason"] if "weak_reason" in r else None,
                                "rounds": len(r["rounds"]),
                                "rerank": r["rerank"], "timings_ms": r["timings_ms"],
                                "round_log": [{k: v for k, v in rd.items() if k != "query"} for rd in r["rounds"]],
