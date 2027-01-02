@@ -1582,3 +1582,14 @@ Live test on today's code (2 January, Flash-Lite, every call fresh: 15 calls, no
 Q1-Q9 all "answered" with the right figures, Q5 no longer "partly". Prompts to Gemini are the same as before the offline change. Two faults:
 - Q6 writes pounds before figures that are in thousands ("£7,410 non-voted"); only the line at the end says £000's. Not flagged.
 - Q10 ("partly") says the obligations add £54m of benefits paid; it must be taken off (1,093 + 51 - 29 - 124 - 9 - 54 = 928). The sentence is in no claim, so no check saw it.
+
+### Units rule built, and a locked test of 20 new questions (2 January)
+Rules and edge cases: `docs/13_units_and_signs.md`. Built: rule 1 (an amount of a cited row gets its size in the sentence). On 85 saved answers it changes the 5 replies
+with the fault and no status. Rule 2 (added or taken off) is only written down. Tests: 2,345 passed, 10 skipped.
+The test: sheet `Question_Sheet_2027-01-02.xlsx` in Downloads, answers read from page pictures, locked before the fix; results in `Question_Results_2027-01-02.xlsx`.
+Finance, Flash-Lite, every call fresh (56 calls): 16 right, 3 partly, 1 wrong. No wrong unit in 10 and no wrong direction in 8, one run each: the model wrote the sizes itself,
+so the new rule was not needed there.
+- F1, our own fault: the database step delivers one cell for a question that asks for three; Gemini's own answer had all three (`same_main_number` in `facts.py` looks at the first number only).
+- F12, wrong and shown as "answered": 5,000 and 6,510 (due after 1 year, p144) given as the total; right is 6,480 and 7,638 (p174, was sent). Two rows of p144 have the same name.
+- F6, F9 right but "partly". F17 leaves out the two steps. F18 does not give the subtotals asked for.
+Not run: part 2 of the sheet (46 older questions, six reports): they are not loaded, 551 pages, an estimated 4 to 5 hours on the graphics card.
