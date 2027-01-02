@@ -219,6 +219,17 @@ def _all_rows(parts: list) -> set[int]:
     return set().union(set(), *({k} | _all_rows(own) for k, own in parts))
 
 
+_WHOLE = {"the", "its", "their", "all", "of", "and", "or", "total", "group", "department", "what", "which", "overall", "full"}
+
+
+def _means_the_whole(name: str, question: str) -> bool:
+    """'Assets' alone is the row 'Total assets', but not in 'net pension assets' or 'underlying assets'."""
+    if len(name.split()) != 1:
+        return True
+    before = re.findall(rf"([\w'’]+)\W+{re.escape(name.strip())}\b", question, re.I)
+    return not before or any(w.casefold() in _WHOLE or re.search(r"['’]s?$", w) for w in before)
+
+
 def _total_problems(asks: list[dict], answer: str, question: str, ctx) -> list[tuple[str, str]]:
     claims = []                                       # (ask, claim record, row chunk)
     rows_of = {}
@@ -266,7 +277,7 @@ def _total_problems(asks: list[dict], answer: str, question: str, ctx) -> list[t
         core = {n: re.sub(r"^\W*(?:sub-?\s?)?totals?\b\W*(?:(?:for|of)\b)?\s*(?:the\b)?", "", t.label(n), flags=re.I)
                 for n in range(len(rows)) if _TOTAL.search(t.label(n))}
         in_question = set().union(set(), *names_in(question, [x for x in core.values() if x.strip()]).values())
-        named = [n for n, x in core.items() if x in in_question]
+        named = [n for n, x in core.items() if x in in_question and _means_the_whole(x, question)]
         totals = named or sorted({n for _, _, n in mine if n in core})
         if not totals:                                # 'Net assets': no word says total, but the rows given add up to it
             totals = [n for n in sorted({n for _, _, n in mine})[-1:] if (p := t.parts(n))[1] and _all_rows(p[0]) & given]

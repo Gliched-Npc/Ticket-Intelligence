@@ -108,13 +108,17 @@ def unnamed_owner(asks: list[dict], answer: str, question: str, chunk_of, chunks
     for k in asks:
         for r in k["claims"]:
             c = chunk_of(r["claim"]["citation"].strip())
-            if not r["verified"] or c is None or c["kind"] not in ("table", "table_row"):
+            if not r["verified"] or c is None or c["kind"] not in ("table", "table_row") \
+                    or "continuation_of" in c["meta"] and c["meta"]["continuation_of"]:     # it began under an earlier heading
                 continue
             heading = " ".join(str(x) for x in (c["meta"]["heading_chain"] if "heading_chain" in c["meta"] else None) or [])
             names = [(a, b) for a, b in shorts.items() if re.search(rf"\b{re.escape(a)}\b", heading)]
             values = _numbers(r["claim"]["value"])
+            rows = [x["meta"]["row_label"] or "" for x in chunks.values() if x["kind"] == "table_row" and D.table_id(x) == D.table_id(c)] if names else []
             for short, full in names:
                 named = re.compile(rf"\b(?:{re.escape(short)}|{re.escape(full)})\b", re.I)
+                if any(map(named.search, rows)):        # a row of its own: the table is about more than this body
+                    continue
                 if named.search(k["quote"]):
                     continue
                 for i, s in enumerate(sentences):

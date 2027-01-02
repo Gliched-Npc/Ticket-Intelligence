@@ -118,8 +118,10 @@ def wrong_direction(text: str) -> list[tuple[str, str, str, bool]]:
 
 
 _YEARS = re.compile(r"\b((?:19|20)\d\d)(?:\s*[-/–]\s*(\d{2,4})\b)?")
-_OTHER_TIME = re.compile(r"\b(?:opening|brought\s+forward|previous\w*|prior|restated|beginning|start|since|until|by\s+(?:19|20)\d\d)\b|\bdue\b", re.I)
+_OTHER_TIME = re.compile(r"\b(?:opening|brought\s+forward|previous\w*|prior|restated|beginning|start|since|until|expir\w+|matur\w+|by\s+(?:19|20)\d\d)\b|\bdue\b", re.I)
 
+# "Article 147", "Articles 136, 140 & 147": the number is a name
+_NUMBERED = re.compile(r"\b(?:articles?|annex(?:es)?|chapters?|clauses?|levels?|phases?|footnotes?|schedules?)\s+(?:\d+\s*(?:,|&|and|to|[-–])\s*(?:and\s+)?)*$", re.I)
 _ITS_OWN_YEAR = re.compile(r"[(\[]\s*(?:in\s+)?(?:19|20)\d\d(?:\s*[-/–]\s*\d{2,4})?\s*[:,]?\s*[-−–(]*[£$€]?[-−–(]*\d")      # "£67m (2030: £70m)"
 
 
@@ -154,7 +156,7 @@ def wrong_year(answer: str, rows: list[dict], prose: set) -> list[tuple[str, int
     out = []
     for s in V._SENTENCE_END.split(answer):
         masked = V.mask_non_quantities(s)[0]
-        ns = [n for n in V.numbers_in(masked) if n["value"] is not None]
+        ns = [n for n in V.numbers_in(masked) if n["value"] is not None and not _NUMBERED.search(masked[:n["start"]])]
         for n in ns:
             got = cells[n["value"]] if n["value"] in cells and _BOTH_YEARS.match(s[n["end"]:]) else []
             printed = set().union(set(), *(y for y, _ in got))

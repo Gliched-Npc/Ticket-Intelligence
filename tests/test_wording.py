@@ -231,3 +231,96 @@ def test_a_size_slip_can_be_read_again_like_any_other():
     done = Q.run_reread(found, [("text", lambda jobs: {j["key"]: {"text": j["raw"], "exact": True} for j in jobs})])
     assert found[0]["class"] == "source_inconsistency" and done["n_jobs"] == 3
     assert all("line" not in e["location"] or isinstance(e["location"]["line"], str) for e in found[0]["evidence"])
+
+
+# --- right answers our own checks refused ----------------------------------------------------------
+def test_a_quote_that_joins_two_sentences():
+    src = "The pier is a net asset of £246m.\nIn addition the quay\ncost £118m. It is old."
+    assert V.quote_in("The pier is a net asset of £246m.…In addition the quay…cost £118m.", src)
+    assert V.quote_in("net asset of £246m....It is old", src)
+    assert not V.quote_in("net asset of £246m.…It is new", src)
+
+
+def _two_years(value, text, row="Harbour scheme", quote="Harbour scheme: 61 | 55"):
+    chunks = _table([("Harbour scheme", ["61", "55"]), ("Mill scheme", ["45", "44"])])
+    c = _claim("C1", quote, text, value, row, "2031-32 | 2030-31", "2031-32")
+    return _verify(chunks, text, c)["asks"][0]["claims"][0]["verified"]
+
+
+def test_one_claim_may_give_the_values_of_both_years():
+    text = "The Harbour scheme was £61m in 2031-32 and £55m in 2030-31."
+    assert _two_years("61 | 55", text) and _two_years("61…55", text)
+    assert not _two_years("61 | 54", text)                                            # not printed
+    assert not _two_years("61 | 55", text, row="Mill scheme", quote="61 | 55")        # another row
+    assert not _two_years("61 | 55", "The Harbour scheme was £55m in 2031-32 and £61m in 2030-31.")      # years swapped
+
+
+def test_another_column_of_the_row_by_its_name():
+    chunks = _table([("Reserve", ["(3,728)", "2,162", "(5,890)"])], cols=("Previously reported", "Adjustment", "Restated"))
+
+    def ok(text):
+        return _verify(chunks, text, _claim("C2", "(5,890)", text, "(5,890)", "Reserve", "Restated"))["asks"][0]["claims"][0]["verified"]
+    assert ok("The row shows previously reported (3,728), adjustment 2,162 and restated (5,890).")
+    assert not ok("The row shows adjustment (3,728), previously reported 2,162 and restated (5,890).")
+
+
+def test_a_quote_of_our_own_note_counts_as_our_finding():
+    def claims(notes):
+        chunks = _table([("Provisions", ["(10,544)", "(9,530)"])])
+        chunks[0]["meta"]["quality_issues"] = notes
+        q = "'Provisions' is printed as (10,544), but the rows above it add up to (10,554)"
+        a = _verify(chunks, "Provisions are printed as (10,544).", _claim("C1", q, q, "(10,544)…(10,554)", value_type="text"))
+        return a["asks"][0]["claims"][0]
+    got = claims(["'Provisions' is printed as (10,544), but the rows above it add up to (10,554)"])
+    assert got["verified"] and "our own check" in got["notes"][0]
+    assert not claims([])["verified"]
+
+
+def test_the_sign_of_a_result():
+    def differs(answer, operation, *ops, unit="£m", result=""):
+        chunks = [_chunk("a", "Payables (623). Cost 403 and 220. Income 90 and 70.")]
+        pack, prompt = _pack(chunks)
+        calc = {"description": "c", "operation": operation, "result": result, "operands": [
+            {"role": r, "value": v, "chunk": "C1", "unit": unit} for r, v in ops]}
+        got = V.verify_answers({"answers": [_ans(answer=answer, citations=["C1"], calculations=[calc])]}, pack, prompt, reduced=set(), fallback=False)[0]
+        return got["calculations"][0]["sign_differs"]
+    add = ("sum", ("addend", "403"), ("addend", "220"))
+    assert not differs("Payables are £(623)m.", *add)                      # the source prints it in brackets
+    assert differs("Together they are £-623m.", "sum", ("addend", "403"), ("addend", "220")) is False
+    fall = ("difference", ("a", "70"), ("b", "90"))
+    assert differs("The movement is £20m.", *fall)
+    assert not differs("The balance is £90m − £20m.", "sum", ("addend", "70"), ("addend", "90"))
+
+
+@pytest.mark.parametrize("text", [
+    "Article 61 of the treaty was £45m in 2030-31.",
+    "Articles 45, 61 and 147 were added in 2030-31.",
+    "The Harbour scheme, expiring March 2033, is £61m.",
+])
+def test_a_number_that_is_a_name_or_a_later_date_is_no_year_slip(text):
+    assert W.wrong_year(text, _year_rows(), set()) == []
+
+
+def test_whose_figure_is_not_asked_of_a_table_about_more_than_one_body():
+    from ticketgate import told as T
+
+    def owners(rows, cont=None):
+        chunks = _table(rows, heading_chain=["Statements", "ABC guarantees"])
+        for c in chunks:
+            c["meta"]["continuation_of"] = cont
+        chunks.append(_chunk("s", "Short names\nABC = Alpha Bridge Company"))
+        ch = {c["chunk_id"]: c for c in chunks}
+        ask = {"quote": "the guarantees", "claims": [{"verified": True, "claim": _claim("r0", "", "", "61")}]}
+        return T.unnamed_owner([ask], "Guarantees were £61m.", "The group's guarantees?", lambda c: ch[c], ch)
+    assert owners([("Harbour", ["61", "55"])])
+    assert owners([("Harbour", ["61", "55"]), ("Total for ABC", ["45", "45"])]) == []
+    assert owners([("Harbour", ["61", "55"])], cont="t0") == []
+
+
+@pytest.mark.parametrize("question, whole", [
+    ("Explain the composition of its net pension assets and the underlying assets.", False),
+    ("What are the parts of the assets?", True), ("Explain the Group's assets.", True), ("List total assets.", True),
+])
+def test_a_short_total_is_meant_only_without_another_word_before_it(question, whole):
+    from ticketgate import completeness as CP
+    assert CP._means_the_whole("assets", question) is whole

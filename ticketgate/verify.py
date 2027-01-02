@@ -139,6 +139,9 @@ _DECREASE_BEFORE = re.compile(
     re.I)
 
 
+_AFTER_AMOUNT = re.compile(r"[\d)](?:\s*(?:m|bn|k|%|million|billion|thousand)\)?)?\s*$", re.I)
+
+
 def states_decrease_before(text: str, start: int) -> bool:
     return bool(_DECREASE_BEFORE.search(text[max(0, start - 40):start]))
 
@@ -730,7 +733,7 @@ def _quote_match(q: str, t: str, *, allow_tokens: bool) -> bool:
         return False
     if q in t:
         return True
-    frags = [f.strip() for f in q.split("...") if f.strip()]
+    frags = [f.strip() for f in re.split(r"\.{3,}", q) if f.strip()]      # "the end....The next": the full stop goes with the ellipsis
     if not frags:
         return False
     # Ellipsis fragment order match
@@ -1002,6 +1005,36 @@ def _names_its_row(cl: dict, ch: dict, ctx: _Ctx, value: str) -> bool:
     want = norm_label(cl["row_label"])
     rows = [r for r in ctx.table_rows(ch) if norm_label(r["meta"]["row_label"] or "") == want]
     return bool(want and rows) and norm_label(value) == want and not any(_match_row_cells(r, cl["column_header"])[0] for r in rows)
+
+
+_JOINED = re.compile(r"\s*(?:…|\.{3,}|[|;])\s*")
+
+
+def _several_values(value: str) -> list[str]:
+    """The values of a claim that gives two or more at once ("61 | 55", "61…55"), each one number or a dash."""
+    parts = [x for x in _JOINED.split(value.strip()) if x]
+    numbers = [x for x in parts if not is_dash(x)]
+    one_each = all(len([n for n in numbers_in(norm_quote(join_spaced(x))) if n["value"] is not None]) == 1
+                   and len(x.split()) <= 3 for x in numbers)
+    return parts if len(parts) > 1 and numbers and one_each else []
+
+
+def _check_several(cl: dict, ch: dict, ctx: _Ctx, values: list[str]) -> list[str]:
+    """Each value must stand in a row the claim names, and for no other year than the one the claim's text gives it."""
+    rows = ctx.table_rows(ch)
+    label = cl["row_label"]
+    names = {norm_label(x) for x in [label, *_JOINED.split(label), *label.split(" / ")]} - {""}
+    quoted = f" {norm_label(cl['quote'])} "
+    named = [r for r in rows if not names or (x := norm_label(r["meta"]["row_label"] or "")) in names
+             or _strip_footnote_label(r["meta"]["row_label"] or "") in names or len(x) > 3 and f" {x} " in quoted]
+    held = {abs(v) for r in named for x in _cells(r) if x["raw"] is not None and not is_dash(x["raw"])
+            and (v := parse_operand(x["raw"])) is not None}
+    return [f"value {x!r} is in no row of the cited table that the claim names" for x in values
+            if not is_dash(x) and ((v := parse_operand(x)) is None or abs(v) not in held)] + _wrong_years(cl["text"], rows)
+
+
+def _wrong_years(text: str, rows: list[dict]) -> list[str]:
+    return [f'the claim gives {x} for {said}, but "{row}" prints it for {printed}' for x, said, printed, row, _ in W.wrong_year(text, rows, set())]
 
 
 def _is_sentence_of_row(quote: str, value: str, ch: dict, ctx: _Ctx) -> bool:
@@ -1636,7 +1669,12 @@ def check_claim(cl: dict, ctx: _Ctx, computed: list) -> dict:
     vt = cl["value_type"] if "value_type" in cl and cl["value_type"] in A.VALUE_TYPES else (
         "number" if value else "none")
     qp: list[str] = []                       # quote problems (forgiven by a verified cell)
-    if not norm_quote(q) and vt == "page":
+    several = _several_values(value) if vt in ("number", "text") else []
+    own_notes = "\n".join(ch["meta"]["quality_issues"]) if ch is not None and "quality_issues" in ch["meta"] else ""
+    from_notes = bool(own_notes and norm_quote(q)) and not quote_in(q, src) and quote_in(q, own_notes)
+    if from_notes:
+        rec["notes"].append("the quote is the finding of our own check of this table, not words of the document")
+    elif not norm_quote(q) and vt == "page":
         pass                                 # a page claim is checked on page metadata; no quote needed
     elif not norm_quote(q):
         qp.append("quote missing")
@@ -1670,6 +1708,11 @@ def check_claim(cl: dict, ctx: _Ctx, computed: list) -> dict:
                 p.append(f"value {value!r} is typed as a date but is not a date")
             elif norm_quote(value).casefold() not in nq:
                 qp.append(f"date {value!r} is not in the quote")
+        elif several:
+            for x in several:
+                vq = [n for n in numbers_in(norm_quote(join_spaced(x))) if n["value"] is not None]
+                if vq and not _number_supported(vq[0], qkeys, qvals, []):
+                    qp.append(f"value {x!r} is not in the quote")
         elif vt == "text":
             # B6: a value spanning fragments joins them with "…", fragments in order in the quote
             if norm_quote(value).casefold() not in nq and not quote_in(value.casefold(), q.casefold()):
@@ -1689,10 +1732,15 @@ def check_claim(cl: dict, ctx: _Ctx, computed: list) -> dict:
         vt in ("number", "none")
         or (vt == "text" and (is_dash(value) or bool(cl["row_label"].strip()) or bool(cl["column_header"].strip())))
     )
+    if run_cell and (from_notes or several):
+        run_cell = False
+        if not from_notes:
+            p += _check_several(cl, ch, ctx, several)
+            rec["notes"].append("several values of the table at once: each is in the quote and in a named row; the columns were only checked by year")
     if run_cell and vt == "text" and not qp and not _quantities(cl["text"]) and _names_its_row(cl, ch, ctx, value):
         run_cell = False                     # 'the table has a row X', with the heading of the name column: no cell to find
         rec["notes"].append(f"names the row {value!r} of the table; no value of it is claimed")
-    if run_cell and not cl["column_header"].strip() and not qp and _is_sentence_of_row(q, value, ch, ctx):
+    if run_cell and (not (cl["row_label"].strip() and cl["column_header"].strip()) or "header unknown" in cl["column_header"]) and not qp and _is_sentence_of_row(q, value, ch, ctx):
         run_cell = False
         rec["notes"].append("the quote is a sentence that the table holds as the name of a row: checked as text")
     if run_cell:
@@ -1729,6 +1777,8 @@ def check_claim(cl: dict, ctx: _Ctx, computed: list) -> dict:
     # numbers the claim states must be in its own quote (or the checked cell,
     # or a Python result); every number of the quote counts
     stated = norm_quote(join_spaced(cl["text"]))
+    beside = {(norm_label(x["column"]), n["value"]) for x in _cells(ctx.pack.chunks[rec["cell"]["chunk_id"]])
+              for n in numbers_in(norm_quote(x["raw"] or ""))} if cell_ok else set()
     shown = W.worked_out(mask_non_quantities(stated)[0], lambda n: _number_supported(n, qkeys, qvals, computed))
     for n in _quantities(stated):
         if n["start"] in shown or _is_name_in_report(n, stated, ctx):
@@ -1740,6 +1790,8 @@ def check_claim(cl: dict, ctx: _Ctx, computed: list) -> dict:
         if unit is not None and n["value"] in stored and _said_in(n, stated, unit) == "other":
             p.append(f"the claim states {_with_unit(stated, n)}, but the cell {rec['cell']['stored']} is in {unit[2]}")
             continue
+        if any(v == n["value"] and col and norm_label(stated[:n["start"]]).endswith(col) for col, v in beside):
+            continue                         # "previously reported 90, adjustment 5": another column of the checked row, by its name
         if not _number_supported(n, qkeys, qvals, computed) and not _is_page_count(n, stated, [ch] if ch else []):
             p.append(f"the claim states {n['raw']}{NOT_IN_QUOTE}")
     # a stated currency against the one its evidence states: the checked cell, else the quote, else the cited item
@@ -2765,6 +2817,7 @@ def verify_answers(obj: dict, pack: A.Pack, prompt: str, *, reduced: set, fallba
         calcs = []
         computed_exact: list[Decimal] = []
         amounts = {c: ctx.amounts(c) for c in cites}
+        as_printed = {(n["value"], n["neg"]) for ch in cited_chunks.values() if ch is not None for n in numbers_in(ch["text"])}
         for k, calc in enumerate(a["calculations"]):
             rec = compute_spec(calc, cites, cited_chunks, amounts)
             rec["sign_differs"] = False
@@ -2780,20 +2833,30 @@ def verify_answers(obj: dict, pack: A.Pack, prompt: str, *, reduced: set, fallba
                     flags.append(f"calculation {k + 1}: model result {calc['result']!r} differs from "
                                  f"Python {rec['python_result']}; Python's result is shown")
                 masked = mask_non_quantities(a["answer"])[0]
+                percent = "%" in (rec["unit"] or "") or "percent" in calc["operation"]
+                other_sign, best = [], 0
                 for n in numbers_in(masked):
-                    if n["value"] is None:
+                    if n["value"] is None or percent != ("%" in (n["suffix"] or "") or masked[n["end"]:].lstrip().startswith("per")):
                         continue
+                    if n["value"] >= 10 and (n["value"], n["neg"]) in as_printed:
+                        continue                    # the source itself prints it with this sign
+                    places = _places_of(n["num_raw"])
+                    q_dec = Decimal(1).scaleb(-places)
+                    if r == 0 or n["value"] not in (abs(r).quantize(q_dec, rounding=ROUND_HALF_EVEN), abs(r).quantize(q_dec, rounding=ROUND_HALF_UP)):
+                        continue
+                    best = max(best, places)
+                    if n["raw"][0] in "-−–" and _AFTER_AMOUNT.search(masked[:n["start"]]):
+                        continue                    # "£90m − £20m" takes away, it is no minus amount
                     if r < 0 and not n["neg"] and states_decrease_before(masked, n["start"]):
                         continue                    # "a decrease of 92" agrees with -92
                     if r < 0 and n["raw"].startswith("(") and _UNIT_THEN_BRACKET.match(masked, n["end"]):
                         continue                    # "(£92m)": the unit stands inside the minus brackets
-                    places = _places_of(n["num_raw"])
-                    q_dec = Decimal(1).scaleb(-places)
-                    if (abs(r).quantize(q_dec, rounding=ROUND_HALF_EVEN) == n["value"]
-                            or abs(r).quantize(q_dec, rounding=ROUND_HALF_UP) == n["value"]) \
-                            and r != 0 and n["neg"] != (r < 0):
+                    if n["neg"] != (r < 0):
+                        other_sign.append((places, n["raw"]))
+                for places, raw in other_sign:
+                    if places == best:        # "1%" is not the same amount when "0.91%" stands there too
                         rec["sign_differs"] = True
-                        flags.append(f"calculation {k + 1}: the answer text writes {n['raw']} but Python's "
+                        flags.append(f"calculation {k + 1}: the answer text writes {raw} but Python's "
                                      f"result is {rec['python_result']} (sign differs)")
             calcs.append(rec)
         a["calculations"] = calcs
@@ -3003,7 +3066,11 @@ def verify_answers(obj: dict, pack: A.Pack, prompt: str, *, reduced: set, fallba
         flags += [f'{WRONG_DIRECTION}: the answer says "{w} from {x} to {y}"' for w, x, y, _ in turned]
         cited_rows = {r["chunk_id"]: r for ch in cited_chunks.values() if ch["kind"] in ("table", "table_row")
                       for r in ctx.table_rows(ch)}
-        elsewhere = {n["value"] for ch in cited_chunks.values() if ch["kind"] not in ("table", "table_row") for n in numbers_in(ch["text"])}
+        in_prompt_chunks = [pack.chunks[labels[c]] for c in in_prompt if c in labels and labels[c] in pack.chunks]
+        elsewhere = {n["value"] for ch in in_prompt_chunks if ch["kind"] not in ("table", "table_row") for n in numbers_in(ch["text"])}
+        elsewhere |= {n["value"] for ch in in_prompt_chunks if ch["kind"] in ("table", "table_row") for r in ctx.table_rows(ch)
+                      for t in [r["meta"]["row_label"], *(x["raw"] for x in _cells(r))] if len((t or "").split()) > 8
+                      for n in numbers_in(t)}        # a sentence kept as a row or in a cell
         other_year = W.wrong_year(wrote, list(cited_rows.values()),
                                   elsewhere | {k[1] for k in q_keys | computed_keys if k[0] == "num"})
         flags += [f'{WRONG_YEAR}: the answer gives {x} for {said}, but "{row}" (page {page}) prints it for {printed_for}'
