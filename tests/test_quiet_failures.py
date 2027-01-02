@@ -54,6 +54,16 @@ def test_a_percentage_with_the_wrong_direction_makes_the_answer_partly():
     assert a["status"] == "answered", a["flags"]
 
 
+@pytest.mark.parametrize("text,status", [
+    ("The total is (£920m).", "answered"), ("The total is (920).", "answered"), ("The total is (£920 million).", "answered"),
+    ("The total is £920m.", "partly"), ("The total (£920m at year end) is given.", "partly")])
+def test_a_minus_in_brackets_with_its_unit_is_a_minus(text, status):
+    pack, prompt = _pack([_chunk("c1", "Costs (900) and (20), together (920)")])
+    calc = _calc("sum", _op("item", "(900)"), _op("item", "(20)"), result="(920)")
+    (a,) = _verify(pack, prompt, _ans(answer=text, citations=["C1"], calculations=[calc]))
+    assert a["status"] == status and (V.FLAG_WRONG_SUM in a["flags"]) == (status == "partly"), a["flags"]
+
+
 def test_a_difference_taken_the_other_way_round_is_not_a_wrong_sum():
     pack, prompt = _pack([_chunk("c1", "Costs 900 and 920")])
     calc = _calc("difference", _op("a", "900"), _op("b", "920"), result="20")

@@ -1550,3 +1550,7 @@ differ stay open. An Ask that ends without a result is an error. The model's set
 sends new calls; `--replay-only` still finds the old ones.
 Tests: 2,259 passed. 26 saved asks replayed without sending: 23 keep their status; 3 are not found, before these changes either.
 NOT done: a right number with a wrong meaning in a sentence; a page that search never sent; anything for the offline model.
+
+Live test after these fixes (2 January, Flash-Lite, every call fresh): Q1-Q9 word for word as in the three rounds of 1 January, 8 answered, Q5 still wrongly
+"partly". Q10 "partly", the main figures are right and UKAR's income is named as UKAR's. The test showed one false alarm: "(£877.6m)" was not read as a minus, because the unit stands
+inside the bracket; fixed in the sign check only.

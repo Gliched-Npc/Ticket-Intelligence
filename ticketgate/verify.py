@@ -92,6 +92,7 @@ _NUM_TOKEN = re.compile(
     r"(?<![\w.])(?P<neg>[(\-−–])?\s?(?P<cur>[£$€¥₹])?\s?(?P<neg2>[(\-−])?"
     r"(?P<num>\d{1,3}(?:,\d{3})+(?:\.\d+)?|\d+(?:\.\d+)?)"
     r"(?P<close>\))?(?P<suf>%|bn|mn|m|k|p)?(?![\w])", re.I)
+_UNIT_THEN_BRACKET = re.compile(r"\s?(?:thousand|million|billion|trillion)?\)", re.I)
 _YEAR_RANGE = re.compile(r"(?<!\d)(\d{4})\s?[-/–]\s?(\d{2,4})(?!\d)")
 
 # Spans that hold numbers which are not quantities (rule 5).
@@ -2729,6 +2730,8 @@ def verify_answers(obj: dict, pack: A.Pack, prompt: str, *, reduced: set, fallba
                         continue
                     if r < 0 and not n["neg"] and states_decrease_before(masked, n["start"]):
                         continue                    # "a decrease of 92" agrees with -92
+                    if r < 0 and n["raw"].startswith("(") and _UNIT_THEN_BRACKET.match(masked, n["end"]):
+                        continue                    # "(£92m)": the unit stands inside the minus brackets
                     places = _places_of(n["num_raw"])
                     q_dec = Decimal(1).scaleb(-places)
                     if (abs(r).quantize(q_dec, rounding=ROUND_HALF_EVEN) == n["value"]
