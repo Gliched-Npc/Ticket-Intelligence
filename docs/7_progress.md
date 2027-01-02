@@ -1577,3 +1577,8 @@ once (013 lets the record of calls accept the new kind), then measure. Until the
 The server must speak the common chat format (vLLM, llama.cpp, SGLang, LM Studio and Ollama do).
 NOT done: any answer from Qwen3.8-27B; pictures and charts offline (not sent, said so); a switch from one mode to the other by itself.
 Tests: 2,345 passed, 10 skipped. Gemini: the key of a stored reply is the same as before for every model in the config, and its prompts are built as before; no live Gemini call was made.
+
+Live test on today's code (2 January, Flash-Lite, every call fresh: 15 calls, none failed; runs `20270102T070322Z-566d2f` and ask `20270102T070732Z-d7839e`):
+Q1-Q9 all "answered" with the right figures, Q5 no longer "partly". Prompts to Gemini are the same as before the offline change. Two faults:
+- Q6 writes pounds before figures that are in thousands ("£7,410 non-voted"); only the line at the end says £000's. Not flagged.
+- Q10 ("partly") says the obligations add £54m of benefits paid; it must be taken off (1,093 + 51 - 29 - 124 - 9 - 54 = 928). The sentence is in no claim, so no check saw it.
