@@ -1607,3 +1607,10 @@ List: `Q10_to_Q15_check_against_PDF_2027-01-02.md` in Downloads. Copied figures 
 is, its unit, direction or date: Q11 liabilities called maximum exposure; Q12 whole Group's net position given for the EU settlement and shown as "answered"; Q13 Pool Re's
 derivatives counted as the Bank of England's; Q14 no "million" (the cited tables print no unit) and "increased" for a fall; Q15 date of the second tranche given to the first.
 The passage that settles it was not sent to the model in Q13 (p178, Pool Re) and Q15 (p134, 6 March); in Q11 and Q12 it was.
+
+### Flash 3.6 on Q10 to Q15 (2 January, no code changed)
+Comparison: `Flash36_vs_FlashLite_2027-01-02.md`, raw answers: `Q11_to_Q15_raw_answers_Flash36_2027-01-02.md`, both in Downloads. Flash-Lite split the questions, 3.6 answered.
+The mistakes of Q11, Q12, Q13 and Q15 are gone; Q14 still has no unit and is now "answered". New: Q12 places pension payables within one year, Q15 leaves out 1,734.
+Right answers of Q11 to Q13 stay "partly" for form: "2024-25" against the column "March 2025"; Article numbers "142" and "147" taken for figures; table values without a column name.
+Q10: no answer. Of 23 tries on 3.6, 7 gave a reply: 13 errors (503 overload, and 504 at our limit of 120 s per call), 3 refused because the free calls were used up.
+With 300 s (test script only) four of four questions got a reply before that; one took 140 s. Free calls of 3.6 are back on 3 January, 13:30.
