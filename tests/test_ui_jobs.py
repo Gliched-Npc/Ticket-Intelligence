@@ -451,3 +451,24 @@ def test_chart_reading_switch_is_in_advanced_and_off_by_default(env):
     assert not at.exception
     (cb,) = [c for c in at.checkbox if c.key == "up_read_charts"]
     assert cb.value is False and "Gemini vision" in cb.label
+
+
+# --- an Ask that ends without a result says so ----------------------------------------------------------
+
+@pytest.mark.parametrize("script,error", [
+    ("import sys; print('Traceback: out of memory'); sys.exit(3)", True),
+    ("print('UIJSON:{\\\"stopped\\\": \\\"no model\\\"}')", False)])
+def test_an_ask_that_crashes_is_an_error_not_finished(env, monkeypatch, script, error):
+    out, _, tmp = env
+    _write_pack(out)
+    fake = tmp / "fake_backend.py"
+    fake.write_text(script.replace('\\"', '"'), encoding="utf-8")
+    monkeypatch.setattr(C, "BACKEND_SCRIPT", str(fake))
+    job = C.start_ask_job(TICKET, "What is the total?", "gemini", "worker", model="gemini-3.6-flash")
+    C.wait_job(job, 30)
+    at = goto(login(app()), "Ask")
+    at.session_state["ask_job"] = job
+    at.run()
+    assert not at.exception
+    assert any("was not answered" in e.value for e in at.error) is error
+    assert ("exit code 3" in all_text(at)) is error

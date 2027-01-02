@@ -279,6 +279,10 @@ def job_panel(job_key: str) -> None:
                     except ValueError:
                         res = None
                     break
+            if res is None:
+                _box("error", "The question was not answered: the run ended without a result.")
+                st.text(C.transient_error(log) or prog["failure"] or
+                        (f"exit code {rc}" if rc != -999 else "the dashboard was restarted while the job ran"))
             # the result is drawn by the page, outside this fragment: redraw the page once when it arrives
             changed = ("ask_result" not in st.session_state) or st.session_state["ask_result"] != res
             st.session_state["ask_result"] = res
