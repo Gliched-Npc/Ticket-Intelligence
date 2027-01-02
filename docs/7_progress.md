@@ -1554,3 +1554,10 @@ NOT done: a right number with a wrong meaning in a sentence; a page that search 
 Live test after these fixes (2 January, Flash-Lite, every call fresh): Q1-Q9 word for word as in the three rounds of 1 January, 8 answered, Q5 still wrongly
 "partly". Q10 "partly", the main figures are right and UKAR's income is named as UKAR's. The test showed one false alarm: "(£877.6m)" was not read as a minus, because the unit stands
 inside the bracket; fixed in the sign check only.
+
+### One claim with two years of the same row (2 January)
+Q5 was "partly" although right: its claim gives 28,873 and 30,169, the quote holds only the first. `cells_prove` can confirm the second from the stored row, but
+stopped at harmless words. Now "exact", two or more words that repeat a heading over the table, and words after the last number that are in its own column name
+count as explained. Swapped years, another column or row, "not restated", another month, unit or sign are still refused.
+Rechecked on the 78 stored answers of the finance report: only Q5 changes (its 3 wordings), to "answered". Tests: 2,201 passed.
+Still refused on purpose: a claim that mixes two rows (Q10: 1,424 and 1,279) or gives a sum that is not printed.

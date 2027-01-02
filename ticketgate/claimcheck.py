@@ -22,7 +22,7 @@ _WORD = re.compile(r"[^\W\d_]+")
 # Words that say nothing about which cell a number is.
 _GLUE = frozenset("a an and are as at be by for from in is it its of on that the this to was were which while with "
                   "amount amounts amounted figure figures value stated reported shown year years ended ending "
-                  "used calculation total totals".split())
+                  "used calculation total totals exact exactly".split())
 _PLUS, _MINUS, _EQUALS = frozenset({"plus"}), frozenset({"minus", "less"}), frozenset({"equals", "equal", "gives", "sum"})
 _MONEY = frozenset("gbp usd eur jpy chf inr pounds dollars euros thousand thousands million millions billion billions "
                    "m mn bn k".split())
@@ -30,8 +30,12 @@ _NOT = re.compile(r"\b(?:not|rather than|instead of|as opposed to)\s+(?:(?:an?|t
 _ANY_NOT = re.compile(r"\b(?:not|nor|neither|never|no|cannot|without|rather|instead|opposed)\b|n't\b")
 
 
+def _word_list(text: str) -> list[str]:
+    return _WORD.findall(V.norm_quote(text or "").casefold().replace("'", ""))
+
+
 def _words(text: str) -> set[str]:
-    return set(_WORD.findall(V.norm_quote(text or "").casefold().replace("'", "")))
+    return set(_word_list(text))
 
 
 def _around(row: dict) -> list[str]:
@@ -109,6 +113,27 @@ def _value(raw: str | None) -> Decimal | None:
     return None if raw is None or V.is_dash(raw) else V.parse_operand(raw)
 
 
+def _beside_heading(words: list[str], row: dict, rows: list[dict]) -> set[str]:
+    """The words without those that only repeat a heading over the table ("the financial-statement amount"). It takes two
+    words of the heading together, which are in no row or column name of the table: one word, or a name, may mean a cell."""
+    def stems(ws):
+        return [w.rstrip("s") for w in ws]
+
+    def inside(run, names):
+        return any(run == n[k:k + len(run)] for n in names for k in range(len(n) - len(run) + 1))
+    heads = [stems(_word_list(h)) for h in _around(row)[1:]]
+    names = [stems(_word_list(x)) for r in rows for x in [r["meta"]["row_label"], *(c["column"] for c in V._cells(r))]]
+    never = set(stems(_word_list(row["meta"]["row_label"]))) | _PLUS | set(stems(_MINUS | _EQUALS))
+    said, keep = stems(words), set(range(len(words)))
+    for i in range(len(words)):
+        for j in range(i + 2, len(words) + 1):
+            run = said[i:j]
+            if len(set(words[i:j]) - _GLUE) > 1 and not never & set(run) and not _ANY_NOT.search(" ".join(words[i:j])) \
+                    and inside(run, heads) and not inside(run, names):
+                keep -= set(range(i, j))
+    return {words[k] for k in keep}
+
+
 def cells_prove(rec: dict, ctx, cited_rows: set[str], calcs: list[dict]) -> bool:
     """Every number of the claim is the cell of the claim's own table that the words before it name, in a row the
     answer cites; every word is explained by that row and column. A claim that does arithmetic must be
@@ -125,9 +150,10 @@ def cells_prove(rec: dict, ctx, cited_rows: set[str], calcs: list[dict]) -> bool
         return False
     own_words, row, col, left, at = _words(rec["cell"]["column"]), None, None, set(), 0
     result = None                                    # the last number, when the claim does arithmetic
-    clauses = []
+    clauses, spoken = [], []
     for n in numbers + [None]:
-        clauses.append(_words(text[at:n["start"] if n else len(text)]) - _MONEY)
+        spoken.append(_word_list(text[at:n["start"] if n else len(text)]))
+        clauses.append(set(spoken[-1]) - _MONEY)
         at = n["end"] if n else at
     arithmetic = bool(re.search(r"[=+×÷]", text))
     for i, n in enumerate(numbers):
@@ -138,7 +164,8 @@ def cells_prove(rec: dict, ctx, cited_rows: set[str], calcs: list[dict]) -> bool
             if len(named) > 1:
                 return False                         # two rows of this name: which one is not known
             row = named[0]
-        rest = clause - _GLUE - (_words(row["meta"]["row_label"]) if row and named else set())
+        rest = clause & _beside_heading(spoken[i], row, rows) if row else clause
+        rest = rest - _GLUE - (_words(row["meta"]["row_label"]) if row and named else set())
         arithmetic = arithmetic or bool(rest & (_PLUS | _MINUS | _EQUALS))
         left |= rest & (_PLUS | _MINUS)
         rest -= _PLUS | _MINUS | _EQUALS
@@ -163,7 +190,7 @@ def cells_prove(rec: dict, ctx, cited_rows: set[str], calcs: list[dict]) -> bool
         if (V._said_in(n, text, unit) == "other" if unit else size is not None and size[1] != 1) \
                 or (said is not None and V._contradicts(said, stated)):
             return False
-    if clauses[-1] - _GLUE:
+    if clauses[-1] - _GLUE - (_words(col["column"]) if col and not arithmetic else set()):
         return False                                 # words after the last number may change what it is
     if not arithmetic:
         return True
