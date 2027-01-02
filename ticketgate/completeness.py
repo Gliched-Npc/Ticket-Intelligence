@@ -15,6 +15,7 @@ from decimal import Decimal
 
 from ticketgate import docmodel as D
 from ticketgate import verify as V
+from ticketgate import wording as W
 
 # "makes up", "comprises", "is split into": the words say that the parts are given
 _PARTS = re.compile(r"\b(?:ma(?:ke|kes|king) (?:\w+ ){0,3}?up|made up|compris\w+|consist\w* of|compos(?:ed|ition)\b|constitut\w+|"
@@ -246,6 +247,10 @@ def _total_problems(asks: list[dict], answer: str, question: str, ctx) -> list[t
         bare = answer                                 # without the names: the 7 of 'Grade 7' is no amount
         for name in sorted(in_answer, key=len, reverse=True):
             bare = re.sub(r"\b" + r"\W+".join(map(re.escape, name.split())) + r"\b", " ", bare, flags=re.I)
+        masked = V.mask_non_quantities(answer)[0]
+        written = [x for x in V.numbers_in(masked) if x["value"] is not None]
+        stored = {abs(Decimal(str(t.value(m, c)))) for m in range(len(rows)) for c in t.cols if t.value(m, c) is not None}
+        worked = W.worked_out(masked, lambda x: x["value"] in stored)
         numbers = [float(x["value"]) for x in V.numbers_in(V.mask_non_quantities(bare)[0]) if x["value"] is not None]
         in_answer = set().union(set(), *in_answer.values())
         about = [(k, ask_text(k)) for k in asks]
@@ -317,6 +322,8 @@ def _total_problems(asks: list[dict], answer: str, question: str, ctx) -> list[t
             total, foreign = t.named(n, col), [m for m in foreign if m not in in_any]
             if not missing and not foreign:
                 continue
+            if not sure and any(x["start"] in worked and float(x["value"]) == abs(t.value(n, col)) for x in written):
+                continue                              # the answer shows the sum that makes this total, and it is right
             if not sure:
                 out.append((ask_id, f"the parts given for {total} could not be confirmed: no group of rows in the table "
                                     "clearly adds up to it"))

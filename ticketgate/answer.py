@@ -219,7 +219,10 @@ RULES_ANSWER = """Rules:
 14. Writing style in "answer": write "answer" in clear, natural, grammatically correct English for a human reader. Keep raw internal chunk or message tags (such as C1, M1), verbose schema labels (such as row_label/column_header parentheticals), and clipped leading punctuation from OCR titles out of "answer" prose — put verbatim quotes, chunk IDs, and exact row/column headers in citations[] and claims[] instead, and refer to sources naturally by document/section name and page number. Avoid double negatives or grammar errors on changes (for example write "a decrease of £100m (5.0%)", never "an decrease of -5.0%"), and use clean short bullet points when listing several figures from a table. When noting approximate chart readings or low-confidence tables in prose, phrase it briefly and naturally.
 15. Every ask is dealt with in the text of "answer". An ask the text says nothing on is not "supported".
 16. Discrepancies: when discrepancies, inconsistencies or unexplained differences are asked for, give each one named in known_source_issues of the items you use, with both amounts and the page. These were found by a check of the document, so never write that the document notes, flags or states them. Also compare the same or a closely related figure across the pages you use (a statement against its note or annex): where they differ, give both amounts, each with its page and whose figure it is, and say whether the report explains the difference; figures of different bodies or measures may differ without an error. What an auditor or the report says about its own checks does not answer this. When you find none, write that none were found in the pages checked, never that there are none.
-17. Whose figure: say which body a figure belongs to. The figures of a section about one body are that body's, even when a table title there mentions the group; for the group give the figure of the group's own statement or note. When it is not clear whose figure it is, say so."""
+17. Whose figure: say which body a figure belongs to. The figures of a section about one body are that body's, even when a table title there mentions the group; for the group give the figure of the group's own statement or note. When it is not clear whose figure it is, say so.
+18. What a figure covers: a total of a whole statement or body is not the figure of one named part of it, and a part is not the total. When the question is about a part, use the rows of that part, or say that no figure of its own is printed. Never give one measure under the name of another (a liability as an exposure, an amount due later as due within one year).
+19. Words for changes: "increased" only when the later amount is higher than the earlier one, with its sign: from (5) to (8) is a fall, unless you say that a deficit or debt grew. Write the year of every amount; never one amount for two years unless both are printed so. In a walk from an opening to a closing balance, say of each step whether it makes the balance larger or smaller, so that the steps lead to the closing balance.
+20. An amount you work out that is not printed: list it in "calculations" and show the sum in the answer ("£3m + £4m = £7m")."""
 if DASH_PHRASE not in RULES_ANSWER:
     raise RuntimeError("RULES_ANSWER must quote DASH_PHRASE")
 if OUT_OF_SCOPE_ANSWER not in RULES_ANSWER:
@@ -723,6 +726,8 @@ def chunk_label_text(c: dict, *, has_chart_reading: bool = False) -> dict:
         e["table_title"] = m["title"] if "title" in m else None
         e["unit"] = (m["unit_raw"] if "unit_raw" in m and m["unit_raw"] else
                      m["unit"] if "unit" in m else None)
+        if "unit_page" in m:
+            e["unit_note"] = f"not printed here; page {m['unit_page']} prints the same rows and figures in this unit"
     if "row_label" in m:
         e["row"] = m["row_label"]
     if c["kind"] == "table_row" and "cells" in m:

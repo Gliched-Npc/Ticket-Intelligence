@@ -38,3 +38,33 @@ If they differ, the answer becomes "partly" and says which step does not fit. Py
 
 The hard part is reading the steps from a sentence: a false alarm on a right answer is as bad as a miss. Safer: the model lists every step as a calculation with its
 direction, which Python already computes. That changes the prompt, so every stored reply would be asked again.
+
+## Rule 3, right answers that were refused (built, 2 Jan 2027)
+
+| Case | What happens |
+|---|---|
+| "2030-31" and a column headed "31 March 2031" | the same year, when no other column of the row can be that year; October to December never fit |
+| "Article 142", "Level 3" in a claim | a name, not an amount, when the report prints that name; else still refused |
+| A number right after "…" in a quote | read |
+| A sentence of a text box that was stored as a table row | checked as text: eight words or more, and the value is in the quote |
+| "£3m + £4m = £7m", "£7m (£3m + £4m)", "an increase of £3m" after the two amounts | accepted when each amount has a source and Python gets the same result; a wrong sum or two sizes: refused |
+| The sum that our own note on the table gives | a known number |
+
+## Rule 4, a table without a unit (built)
+It gets the unit of another table of the same report that prints two or more of the same rows with the same amounts (100 or more). Nothing is taken when two such
+tables have different units. The answer says from which page the unit is.
+
+## Rule 5, right digits in a wrong sentence (built)
+
+| Case | What happens |
+|---|---|
+| "increased from 90 to 70", "fell from 70 to 90" | partly, and the answer starts with a warning |
+| Both amounts are a minus ("increased from (3) to (5)") | only the warning; nothing when the sentence speaks of a deficit, debt, loss or cost |
+| Two sizes ("from £900k to £1.2m") | not checked |
+| An amount given for a year, and every cited cell with it is of another year | partly, and the warning names the row and the page |
+| "£61m for both years", printed for one of them | the same |
+| "£67m (2030: £70m)", "opening", "restated", "due in" | not checked: which amount the year belongs to is not certain |
+
+## The report's own slips, two new checks (built, in ticketgate/quality.py)
+- A restatement row: the amount before and the adjustment do not add up to the restated amount.
+- An amount and its two parts in one sentence that add up only when all three have the same size ("£40.3bn", "£23.0bn", "£17.2m").

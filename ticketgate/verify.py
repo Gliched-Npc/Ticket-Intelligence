@@ -51,6 +51,7 @@ from ticketgate import docmodel as D
 from ticketgate import ragstore as R
 from ticketgate import rowgroup as RG
 from ticketgate import told as T
+from ticketgate import wording as W
 from ticketgate.lanes import FLAG_PREFIX as AMBER_FLAG_PREFIX
 
 FLAG_LOW_CONF = "low-confidence source reading"
@@ -71,6 +72,8 @@ FLAG_WRONG_SIZE = "the answer gives a table's number in another unit: status dow
 WRONG_CURRENCY = "wrong currency"
 WRONG_SIGN = "lost minus sign"
 ADDED_MINUS = "minus sign not in the source"
+WRONG_DIRECTION = "wrong direction"
+WRONG_YEAR = "wrong year"
 FLAG_RULE_NOT_CHECKED = "a rule in the question was not checked by Python, only the model says it was followed"
 NOTE_RULE_NOT_CHECKED = "constraint: not checked by Python (followed as the model states)"
 FLAG_UNSOURCED = "the answer states a number that is in no cited source: status downgraded from answered to partly"
@@ -89,7 +92,7 @@ KIND_CHART_READING = "chart_reading"
 # A number token: optional currency, optional bracket/minus, digits with
 # separators, optional decimals, optional % or a scale suffix.
 _NUM_TOKEN = re.compile(
-    r"(?<![\w.])(?P<neg>[(\-−–])?\s?(?P<cur>[£$€¥₹])?\s?(?P<neg2>[(\-−])?"
+    r"(?<!\w)(?<!(?<!\.\.)\.)(?P<neg>[(\-−–])?\s?(?P<cur>[£$€¥₹])?\s?(?P<neg2>[(\-−])?"
     r"(?P<num>\d{1,3}(?:,\d{3})+(?:\.\d+)?|\d+(?:\.\d+)?)"
     r"(?P<close>\))?(?P<suf>%|bn|mn|m|k|p)?(?![\w])", re.I)
 _UNIT_THEN_BRACKET = re.compile(r"\s?(?:thousand|million|billion|trillion)?\)", re.I)
@@ -114,7 +117,7 @@ _NOT_QUANTITY = [
     ("date", re.compile(r"\b\d{4}-\d{2}-\d{2}\b")),
     ("date", re.compile(r"\b\d{1,2}[/.]\d{1,2}[/.]\d{2,4}\b")),
     ("time", re.compile(r"\b\d{1,2}:\d{2}(?::\d{2})?\b")),
-    ("list marker", re.compile(r"(?m)^\s*\(?\d{1,2}[.)](?=\s)")),
+    ("list marker", re.compile(r"(?m)^[\s#*>]*\(?\d{1,2}[.)](?=\s|$)")),
     ("year range", _YEAR_RANGE),
     ("year", re.compile(r"(?<![\w.,£$€\-−(])(?:19|20)\d{2}(?![\w%]|[.,]\d)")),
 ]
@@ -939,6 +942,23 @@ def _row_names_period(np_want: str, cell: dict, row: dict) -> bool:
     return not any(_DATE_PART.fullmatch(t) for t in before.split()[-1:] + after.split()[:1])
 
 
+_MONTH_YEAR = re.compile(r"\b(?:\d{1,2}\s+)?" + _MONTH + r",?\s+((?:19|20)\d\d)\b", re.I)
+
+
+def _year_ends_in_column(period_raw: str, cell: dict, row: dict) -> bool:
+    """A financial year ("2030-31") and a column headed with the month it ends in ("31 March 2031"), when no other column of
+    the row can be that year. The last months of a year belong to the next financial year, so they never fit."""
+    years = {b if len(b) == 4 else a[:2] + b for a, b in _YEAR_RANGE.findall(period_raw) if int(b[-2:]) == (int(a) + 1) % 100}
+    dates = _MONTH_YEAR.findall(cell["column"])
+    if len(years) != 1 or set(dates) != years or set(_YEAR.findall(_YEAR_RANGE.sub(" ", cell["column"]))) != years \
+            or re.search(r"\b(?:oct|nov|dec)[a-z]*\.?,?\s+\d{4}", cell["column"], re.I):
+        return False
+    (year,) = years
+    return sum(year in x["column"] or any(year[2:] == b[-2:] for _, b in _YEAR_RANGE.findall(x["column"]))
+               for x in _cells(row) if _MONTH_YEAR.sub(" ", x["column"]).split() == _MONTH_YEAR.sub(" ", cell["column"]).split()
+               or _YEAR_RANGE.search(x["column"])) == 1
+
+
 def _period_matches_cell(period_raw: str, cell: dict, row: dict, meta: dict) -> tuple[bool, bool]:
     """Returns (ok, used_token_fallback) for a single-column period check."""
     np_want = norm_period(period_raw)
@@ -953,7 +973,7 @@ def _period_matches_cell(period_raw: str, cell: dict, row: dict, meta: dict) -> 
     p_toks = [tok for tok in np_want.split() if tok not in _PERIOD_FILLER]
     if not p_toks:
         return False, False
-    if _row_names_period(np_want, cell, row):
+    if _row_names_period(np_want, cell, row) or _year_ends_in_column(period_raw, cell, row):
         return True, False
     all_where = where + " " + " ".join(norm_period(str(x["column"])) for x in _cells(row))
     where_set = set(where.split())
@@ -981,6 +1001,15 @@ def _names_its_row(cl: dict, ch: dict, ctx: _Ctx, value: str) -> bool:
     want = norm_label(cl["row_label"])
     rows = [r for r in ctx.table_rows(ch) if norm_label(r["meta"]["row_label"] or "") == want]
     return bool(want and rows) and norm_label(value) == want and not any(_match_row_cells(r, cl["column_header"])[0] for r in rows)
+
+
+def _is_sentence_of_row(quote: str, value: str, ch: dict, ctx: _Ctx) -> bool:
+    """The quote is running text that stands in the name of a row and holds the value: a text box stored as a table. It
+    proves the value as any sentence of the page does, and the value is in no cell."""
+    q = norm_quote(quote)
+    if len(q.split()) < 8 or value and not number_keys(value) <= number_keys(q):
+        return False
+    return any(quote_in(quote, r["meta"]["row_label"] or "") for r in ctx.table_rows(ch))
 
 
 def _check_cell(cl: dict, ch: dict, ctx: _Ctx, value_raw: str, rec: dict) -> None:
@@ -1567,6 +1596,19 @@ def added_minus(answer: str, question: str, chunks: list[dict]) -> list[str]:
                         for n in bracketed + signed if key(n) in plus - minus - in_words])
 
 
+_NAMED_BY_NUMBER = re.compile(r"\b(articles?|levels?|tiers?|stages?|phases?|tranches?|grades?|clauses?|schedules?|chapters?|annex(?:es)?|"
+                              r"regulations?|categor(?:y|ies)|class(?:es)?|bands?|zones?|groups?|types?)\s+$", re.I)
+
+
+def _is_name_in_report(n: dict, text: str, ctx: _Ctx) -> bool:
+    """The number is part of a name ("Level 3", "Article 142") that the report prints: no amount, so no quote has to hold it."""
+    m = _NAMED_BY_NUMBER.search(text[:n["start"] + len(n["raw"]) - len(n["raw"].lstrip("-−–( "))])
+    if m is None or n["neg"] or not n["raw"].isdigit():
+        return False
+    name = re.compile(rf"\b{re.escape(m.group(1).rstrip('s'))}\w{{0,2}}\s+{n['raw']}\b(?![.,]\d)", re.I)
+    return any(name.search(c["text"] or "") for c in ctx.pack.chunks.values())
+
+
 def _is_page_count(n: dict, text: str, chunks: list[dict]) -> bool:
     """n is written as the page count of one of these chunks' attachment ("page 12 of 12", "a 12-page report")."""
     return any(A.page_count(ch) == n["value"] for ch in chunks) and (
@@ -1649,6 +1691,9 @@ def check_claim(cl: dict, ctx: _Ctx, computed: list) -> dict:
     if run_cell and vt == "text" and not qp and not _quantities(cl["text"]) and _names_its_row(cl, ch, ctx, value):
         run_cell = False                     # 'the table has a row X', with the heading of the name column: no cell to find
         rec["notes"].append(f"names the row {value!r} of the table; no value of it is claimed")
+    if run_cell and not cl["column_header"].strip() and not qp and _is_sentence_of_row(q, value, ch, ctx):
+        run_cell = False
+        rec["notes"].append("the quote is a sentence that the table holds as the name of a row: checked as text")
     if run_cell:
         vraw = value
         if not vraw:
@@ -1683,7 +1728,10 @@ def check_claim(cl: dict, ctx: _Ctx, computed: list) -> dict:
     # numbers the claim states must be in its own quote (or the checked cell,
     # or a Python result); every number of the quote counts
     stated = norm_quote(join_spaced(cl["text"]))
-    for n in _quantities(cl["text"]):
+    shown = W.worked_out(mask_non_quantities(stated)[0], lambda n: _number_supported(n, qkeys, qvals, computed))
+    for n in _quantities(stated):
+        if n["start"] in shown or _is_name_in_report(n, stated, ctx):
+            continue
         if unit is not None and _is_cell_in_full(n, stated, stored, unit):
             if n["value"] not in stored:
                 rec["notes"].append(f"{n['raw']} is the stored cell {rec['cell']['stored']} in {unit[2]}")
@@ -2847,6 +2895,14 @@ def verify_answers(obj: dict, pack: A.Pack, prompt: str, *, reduced: set, fallba
         plain |= {v for v, _, u in computed_with_units if u is not None
                   and any(cu is not None and u[1] != cu[1] for us in (cell_units, row_units) if v in us for cu in us[v])}
         plain |= {v * u[1] for v, us in cell_units.items() for u in us if u[1] != 1}
+        # amounts our own check of a cited table names, as the sum its rows really add up to
+        noted = {("num", x) for ch in cited_chunks.values() if "contradictions" in ch["meta"]
+                 for note in ch["meta"]["contradictions"] for x in T._numbers(note)}
+
+        def has_source(n) -> bool:
+            key = ("num", n["value"])
+            return key in cited_keys or key in q_keys or key in computed_keys or key in noted
+        shown = W.worked_out(masked, has_source)
         no_unit, no_currency, wrong_size, wrong_currency, sizes = {}, {}, False, False, []
         printed = [x for c in cites for x in amounts[c]] + ctx.computed
         asked = _text_amounts(q["quote"])
@@ -2876,8 +2932,7 @@ def verify_answers(obj: dict, pack: A.Pack, prompt: str, *, reduced: set, fallba
             elif n["value"] in row_units and n["value"] not in plain and None not in row_units[n["value"]]:
                 if size := _missing_size(n, a["answer"], row_units[n["value"]]):
                     sizes.append((_size_goes_at(n), size))
-            key = ("num", n["value"])
-            if key in cited_keys or key in q_keys or key in computed_keys \
+            if has_source(n) or n["start"] in shown or _is_name_in_report(n, a["answer"], ctx) \
                     or _is_page_count(n, a["answer"], list(cited_chunks.values())):
                 continue
             src = next((raw for v, raw, _ in cited_nums if _rounds_to(n, v)), None)
@@ -2940,6 +2995,19 @@ def verify_answers(obj: dict, pack: A.Pack, prompt: str, *, reduced: set, fallba
         flags += [f"{ADDED_MINUS}: the answer states {x} but the source prints it without a minus" for x in too_many]
         if too_many and a["status"] == "answered":
             flags.append(f"{ADDED_MINUS}: status downgraded from answered to partly")
+            a["status"] = "partly"
+        # a wrong "increased" or a wrong year is right digits in a wrong sentence: no number check sees it
+        turned = W.wrong_direction(wrote)
+        flags += [f'{WRONG_DIRECTION}: the answer says "{w} from {x} to {y}"' for w, x, y, _ in turned]
+        cited_rows = {r["chunk_id"]: r for ch in cited_chunks.values() if ch["kind"] in ("table", "table_row")
+                      for r in ctx.table_rows(ch)}
+        elsewhere = {n["value"] for ch in cited_chunks.values() if ch["kind"] not in ("table", "table_row") for n in numbers_in(ch["text"])}
+        other_year = W.wrong_year(wrote, list(cited_rows.values()),
+                                  elsewhere | {k[1] for k in q_keys | computed_keys if k[0] == "num"})
+        flags += [f'{WRONG_YEAR}: the answer gives {x} for {said}, but "{row}" (page {page}) prints it for {printed_for}'
+                  for x, said, printed_for, row, page in other_year]
+        if (other_year or any(sure for *_, sure in turned)) and a["status"] == "answered":
+            flags.append(f"{WRONG_YEAR if other_year else WRONG_DIRECTION}: status downgraded from answered to partly")
             a["status"] = "partly"
         a["numbers_unsupported"] = unsupported
         a["numbers_rounded"] = rounded
@@ -3018,12 +3086,23 @@ def verify_answers(obj: dict, pack: A.Pack, prompt: str, *, reduced: set, fallba
                 a["answer"] = f"{a['answer'][:end]} {size}{a['answer'][end:]}"
         if a["answer"] and no_unit and a["status"] != "abstain":
             a["answer"] += "\n\nUnit in the table: " + "; ".join(f"{x} is in {u}" for x, u in no_unit.items()) + "."
+        unit_pages = sorted({(ch["page_physical"], ch["meta"]["unit_page"], _unit_of(ch)) for ch in cited_chunks.values()
+                             if "unit_page" in ch["meta"]})
+        if a["answer"] and unit_pages and a["status"] != "abstain":
+            a["answer"] += "\n\nUnit: " + "; ".join(f"the table on page {p} prints no unit; page {o} prints the same rows and figures in {u}"
+                                                    for p, o, u in unit_pages) + "."
         if a["answer"] and no_currency and a["status"] != "abstain":
             a["answer"] += "\n\nCurrency in the source: " + "; ".join(f"{x} is in {u}" for x, u in no_currency.items()) + "."
         if a["answer"] and (no_minus or too_many):   # first, so that nobody reads a wrong "yes" without it
             a["answer"] = "Careful about plus and minus: " + "; ".join(_dedup_strs(
                 [f'"{row}" is printed as {raw}, which is a minus amount' for _, raw, row in no_minus]
                 + [f"{x} is written as a minus below, but the source prints it without one" for x in too_many])) + ".\n\n" + a["answer"]
+        if a["answer"] and (turned or other_year) and a["status"] != "abstain":
+            a["answer"] = "Careful with the wording below: " + "; ".join(_dedup_strs(
+                [f'it says "{w} from {x} to {y}", but {y} is {"lower" if re.match(W._UP, w, re.I) else "higher"} than {x}'
+                 + ("" if sure else " (both are minus amounts)") for w, x, y, sure in turned]
+                + [f'it gives {x} for {said}, but "{row}" on page {page} prints it for {printed_for}'
+                   for x, said, printed_for, row, page in other_year])) + ".\n\n" + a["answer"]
         if a["answer"] and a["status"] != "abstain":
             if gap_notes:
                 a["answer"] += "\n\nAlso found by our own check of the tables used: " + "; ".join(gap_notes) + "."
